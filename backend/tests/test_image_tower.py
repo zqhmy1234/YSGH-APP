@@ -22,7 +22,7 @@ from app.services.image_tower import (
     current_image_space,
     encode_image_vector,
 )
-from app.services.vector_store import VectorStore
+from app.infra.vector_store import VectorStore
 
 _STUB = [0.01] * 1024
 

@@ -15,7 +15,7 @@ from sqlalchemy import String, cast, or_, select
 from app.db.models import Content, ContentPerson, Event, EventItem
 from app.schemas.search import SearchQuery
 from app.infra.query_helpers import alive_clause
-from app.services.search_filters import (
+from app.infra.search_filters import (
     HANDLED_BY_PG,
     assert_full_coverage,
     normalize_filters,
@@ -76,7 +76,7 @@ def _pg_exact_search(
         or_(content_text_match, tag_text_match, ci_tag_match),
     )
     if q.content_types:
-        from app.services.vector_store import CONTENT_TYPE_ALIASES
+        from app.infra.vector_store import CONTENT_TYPE_ALIASES
 
         stmt = stmt.where(
             Content.content_type.in_(
@@ -229,7 +229,7 @@ def _pg_fallback_search(
     cts = filters.get("content_types")
     if cts:
         # FIX-1 同口径："image" 别名 → 规范 "photo"（生产 photo 点即 "photo"）
-        from app.services.vector_store import CONTENT_TYPE_ALIASES
+        from app.infra.vector_store import CONTENT_TYPE_ALIASES
 
         stmt = stmt.where(Content.content_type.in_([CONTENT_TYPE_ALIASES.get(c, c) for c in cts]))
     if filters.get("content_class"):

@@ -24,7 +24,7 @@ import pytest
 from app.db.models import Content
 from app.schemas.search import SearchQuery
 from app.domain.search import search as rag_search  # 与 api/search.py:17 同一导入方式（函数名是 search）
-from app.services.vector_store import default_collection, get_store, point_id_for
+from app.infra.vector_store import default_collection, get_store, point_id_for
 
 pytestmark = pytest.mark.integration
 

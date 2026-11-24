@@ -57,8 +57,8 @@ from app.domain.search.rewrite import _TIME_PATTERNS, _rewrite_query
 from app.ports.search import SearchHit, SearchQuery, SearchResult
 from app.infra.embedding import encode_query
 from app.infra.rerank import rerank, rerank_auto_enabled
-from app.services.search_filters import normalize_filters
-from app.services.vector_store import CONTENT_TYPE_PHOTO, get_store
+from app.infra.search_filters import normalize_filters
+from app.infra.vector_store import CONTENT_TYPE_PHOTO, get_store
 
 logger = logging.getLogger("yishu.rag")
 

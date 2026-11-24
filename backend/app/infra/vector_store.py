@@ -21,7 +21,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models
 
 from app.core.config import settings
-from app.services.search_filters import (
+from app.infra.search_filters import (
     HANDLED_BY_QDRANT,
     assert_full_coverage,
     normalize_filters,

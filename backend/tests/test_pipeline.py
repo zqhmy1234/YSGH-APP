@@ -449,7 +449,7 @@ class TestPhotoPipeline:
     def test_photo_writes_image_vec(self, db_user, monkeypatch):
         """P2-07 以图搜图接线：photo 处理后将 caption 向量写入 image_vec（生产检索可用）"""
         from app.services.external import dashscope as ds_mod
-        from app.services.vector_store import get_store, point_id_for
+        from app.infra.vector_store import get_store, point_id_for
 
         db, user = db_user
         self._seed_photo()
@@ -665,7 +665,7 @@ class TestR2StagedCommit:
         handler 写入文本后抛异常（未分类 → 回写 failed + re-raise）；
         向量库不应出现该内容点（此前 Qdrant 写发生在事务内，提交失败留孤儿）。
         """
-        from app.services.vector_store import get_store, point_id_for
+        from app.infra.vector_store import get_store, point_id_for
 
         db, user = db_user
         c = _content(db, user.id, "text", "测试内容")

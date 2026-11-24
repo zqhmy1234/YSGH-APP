@@ -340,7 +340,7 @@ def vector_collection(monkeypatch):
     请求本 fixture 的测试，其 pipeline 索引/搜索默认写 test_ 前缀集合，
     不污染生产 yishu_contents（TD-P1C 高危项）。
     """
-    from app.services.vector_store import test_collection_name
+    from app.infra.vector_store import test_collection_name
 
     name = test_collection_name()
     monkeypatch.setenv("QDRANT_COLLECTION", name)

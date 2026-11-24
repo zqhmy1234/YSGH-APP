@@ -78,15 +78,14 @@ BASELINE: dict[str, frozenset[str]] = {
     "domain/person/backfill.py": frozenset(['sqlalchemy', 'sqlalchemy.dialects.postgresql', 'sqlalchemy.dialects.postgresql.insert', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "domain/person/service.py": frozenset(['sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "domain/profile/projection.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.DIGEST_MAX_CHARS', 'app.services.profile_digest.ProfileDigestOut', 'app.services.profile_digest.SECTIONS', 'app.services.profile_digest.build_agent_digest']),
-    "domain/search/__init__.py": frozenset(['app.services.external.sensitive_words', 'app.services.external.sensitive_words.filter_sensitive_rule', 'app.services.llm_ops.rerank', 'app.services.llm_ops.rerank.llm_rerank', 'app.services.search_filters', 'app.services.search_filters.normalize_filters', 'app.services.vector_store', 'app.services.vector_store.CONTENT_TYPE_PHOTO', 'app.services.vector_store.get_store', 'sqlalchemy', 'sqlalchemy.select']),
+    "domain/search/__init__.py": frozenset(['app.services.external.sensitive_words', 'app.services.external.sensitive_words.filter_sensitive_rule', 'app.services.llm_ops.rerank', 'app.services.llm_ops.rerank.llm_rerank', 'sqlalchemy', 'sqlalchemy.select']),
     "domain/search/audio.py": frozenset(['app.services.external.asr', 'app.services.external.asr.AsrError', 'app.services.external.asr.transcribe']),
-    "domain/search/image.py": frozenset(['app.services.external.sensitive_words', 'app.services.external.sensitive_words.filter_sensitive_rule', 'app.services.llm_ops', 'app.services.llm_ops.image_caption', 'app.services.vector_store', 'app.services.vector_store.CONTENT_TYPE_PHOTO', 'app.services.vector_store.get_store']),
-    "domain/search/pg_fallback.py": frozenset(['app.services.search_filters', 'app.services.search_filters.HANDLED_BY_PG', 'app.services.search_filters.assert_full_coverage', 'app.services.search_filters.normalize_filters', 'app.services.vector_store', 'app.services.vector_store.CONTENT_TYPE_ALIASES', 'sqlalchemy', 'sqlalchemy.String', 'sqlalchemy.cast', 'sqlalchemy.or_', 'sqlalchemy.select']),
-    "domain/search/recall.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_urls', 'app.services.vector_store', 'app.services.vector_store.CONTENT_TYPE_PHOTO', 'sqlalchemy', 'sqlalchemy.select']),
+    "domain/search/image.py": frozenset(['app.services.external.sensitive_words', 'app.services.external.sensitive_words.filter_sensitive_rule', 'app.services.llm_ops', 'app.services.llm_ops.image_caption']),
+    "domain/search/pg_fallback.py": frozenset(['sqlalchemy', 'sqlalchemy.String', 'sqlalchemy.cast', 'sqlalchemy.or_', 'sqlalchemy.select']),
+    "domain/search/recall.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_urls', 'sqlalchemy', 'sqlalchemy.select']),
     "domain/search/rewrite.py": frozenset(['app.services.llm_ops', 'app.services.llm_ops.rewrite_query', 'app.services.ner', 'app.services.ner.extract_entities']),
     "schemas/content.py": frozenset(['app.services.storage_keys', 'app.services.storage_keys.CONTENT_KEY_PATTERN']),
 }
-
 
 def _forbidden_imports(path: Path) -> frozenset[str]:
     """AST 解析所有 import 形态，返回命中的完整模块名（非顶层根）。

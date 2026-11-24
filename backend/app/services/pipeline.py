@@ -102,7 +102,7 @@ def _get_classifier():
 def _index_content(db: Session, content: Content, text: str | None = None) -> None:
     """内容入向量库（B2：dense+sparse 索引进 yishu_contents）"""
     from app.infra.embedding import encode_dense, encode_sparse
-    from app.services.vector_store import get_store
+    from app.infra.vector_store import get_store
 
     payload_text = text or content.text
     if not payload_text:
@@ -342,7 +342,7 @@ def _index_after_commit(db: Session, content: Content) -> None:
         return
     try:
         from app.services.image_tower import encode_image_vector
-        from app.services.vector_store import get_store
+        from app.infra.vector_store import get_store
 
         # R-4：图片向量统一走图片塔适配层（默认 bge_caption，与改动前等价）；
         # vision 后端需要图片本体，这里按 cos_key 回源（拿不到则降级用 caption 嵌入）。

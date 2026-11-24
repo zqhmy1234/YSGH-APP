@@ -14,7 +14,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from app.services.search_filters import (
+from app.infra.search_filters import (
     FILTER_KEYS,
     HANDLED_BY_PG,
     HANDLED_BY_QDRANT,
@@ -64,7 +64,7 @@ def test_assert_full_coverage_detects_missing_key():
 
 
 def test_to_filter_raises_on_unknown_key():
-    from app.services.vector_store import VectorStore
+    from app.infra.vector_store import VectorStore
 
     with pytest.raises(UnknownFilterKey):
         VectorStore._to_filter({"user_ids": "u1"})
@@ -72,7 +72,7 @@ def test_to_filter_raises_on_unknown_key():
 
 def test_to_filter_isolates_by_user_id():
     """**隔离回归**：user_id 必须真的变成一条 FieldCondition（而非被链尾丢掉）。"""
-    from app.services.vector_store import VectorStore
+    from app.infra.vector_store import VectorStore
 
     f = VectorStore._to_filter({"user_id": "u-1"})
     assert f is not None and f.must
@@ -84,7 +84,7 @@ def test_to_filter_isolates_by_user_id():
 @pytest.mark.parametrize("key", FILTER_KEYS)
 def test_to_filter_handles_every_declared_key(key):
     """每个声明键都必须被 `_to_filter` 真正消费（否则 = 声明与实现漂移）。"""
-    from app.services.vector_store import VectorStore
+    from app.infra.vector_store import VectorStore
 
     values = {
         "content_types": ["photo"],
@@ -106,7 +106,7 @@ def test_to_filter_handles_every_declared_key(key):
 
 
 def test_to_filter_empty_returns_none():
-    from app.services.vector_store import VectorStore
+    from app.infra.vector_store import VectorStore
 
     assert VectorStore._to_filter(None) is None
     assert VectorStore._to_filter({}) is None

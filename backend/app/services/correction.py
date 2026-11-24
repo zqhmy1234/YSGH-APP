@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import CorrectionLog
 from app.infra.embedding import encode_dense
-from app.services.vector_store import VECTOR_SIZE, get_qdrant_client
+from app.infra.vector_store import VECTOR_SIZE, get_qdrant_client
 
 logger = logging.getLogger("yishu.correction")
 

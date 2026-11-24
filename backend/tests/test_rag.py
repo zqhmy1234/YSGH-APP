@@ -19,7 +19,7 @@ from app.db.session import SessionLocal
 from app.schemas.search import SearchQuery
 from app.infra.embedding import encode_dense, encode_query
 from app.domain.search import _rewrite_query, _route_query, search
-from app.services.vector_store import get_store
+from app.infra.vector_store import get_store
 from qdrant_client.http import models  # noqa: F401
 from sqlalchemy import delete as sa_delete
 

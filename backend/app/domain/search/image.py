@@ -14,7 +14,7 @@ import time
 
 from app.domain.search.recall import _assemble_hits, _fuse_recalls_rrf, _search_semaphore
 from app.schemas.search import SearchQuery, SearchResult
-from app.services.vector_store import CONTENT_TYPE_PHOTO, get_store
+from app.infra.vector_store import CONTENT_TYPE_PHOTO, get_store
 
 logger = logging.getLogger("yishu.rag")
 

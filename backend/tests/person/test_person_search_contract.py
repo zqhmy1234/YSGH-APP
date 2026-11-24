@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.schemas.search import SearchQuery
-from app.services.search_filters import FILTER_KEYS, normalize_filters
+from app.infra.search_filters import FILTER_KEYS, normalize_filters
 
 
 def test_person_id_is_in_the_single_filter_key_set():
