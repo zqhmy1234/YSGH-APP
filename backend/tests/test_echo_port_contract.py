@@ -10,6 +10,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from app.api.rules.echo import get_today_echo, peek_today_echo
 from app.infra.echo_port import DbEchoAdapter, get_echo_port
 from app.ports.echo import EchoPort
 
@@ -52,8 +53,8 @@ def test_negative_disabled_returns_none(db_user):
     _last_year_content(db, uid)
     port = DbEchoAdapter(db)
     port.set_preference(uid, {"max_per_day": 0})
-    assert port.today(uid) is None
-    assert port.peek(uid) is None
+    assert get_today_echo(db, uid) is None
+    assert peek_today_echo(db, uid) is None
 
 
 def test_negative_peek_has_no_side_effect(db_user):
@@ -66,19 +67,21 @@ def test_negative_peek_has_no_side_effect(db_user):
     _last_year_content(db, uid)
     port = DbEchoAdapter(db)
     n_before = db.scalar(select(func.count()).select_from(EchoHistory).where(EchoHistory.user_id == uid))
-    result = port.peek(uid)
+    result = peek_today_echo(db, uid)
     n_after = db.scalar(select(func.count()).select_from(EchoHistory).where(EchoHistory.user_id == uid))
     assert n_after == n_before, "peek 写了展示记录"
     if result is not None:
         # peek 后 today 仍应能选出候选（名额没被消耗）
-        assert port.today(uid) is not None
+        assert get_today_echo(db, uid) is not None
 
 
-def test_negative_role_placeholder_ignored(db_user):
-    """负向探针3：role 是 B8 预留占位，本期必须忽略（不假装做权限判定）。"""
-    db, user = db_user
-    uid = str(user.id)
-    port = DbEchoAdapter(db)
-    port.set_preference(uid, {"max_per_day": 0})
-    assert port.today(uid, role="family_member") is None
-    assert port.peek(uid, role="family_member") is None
+def test_negative_role_not_implemented():
+    """负向探针3：B8 角色可见未实现——契约与规则均不提供 role 判定（不假装）。"""
+    from app.ports.echo import EchoPort
+
+    assert not hasattr(EchoPort, "today"), "today 是 L3 判定编排，不应在 Port 契约"
+    assert not hasattr(EchoPort, "peek"), "peek 是 L3 判定编排，不应在 Port 契约"
+    import inspect
+
+    assert "role" not in inspect.signature(get_today_echo).parameters
+    assert "role" not in inspect.signature(peek_today_echo).parameters

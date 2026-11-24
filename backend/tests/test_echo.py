@@ -17,7 +17,8 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from app.db.models import Content, EchoHistory, EchoPreference, ProfileSensitive
 from app.infra import echo as echo_svc
-from app.infra.echo import dismiss_echo, get_today_echo, peek_today_echo
+from app.api.rules.echo import _in_quiet_window, get_today_echo, peek_today_echo
+from app.infra.echo import dismiss_echo
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -507,4 +508,4 @@ def test_preference_api_put_get(db_user):
 def test_quiet_window_boundaries(now_hour, start, end, expected):
     """闸2 边界：跨午夜与开始/结束时刻的判定（纯函数，不依赖 DB）。"""
     now = datetime(2026, 1, 2, now_hour, 30, tzinfo=echo_svc._local_now().tzinfo)
-    assert echo_svc._in_quiet_window(now, start, end) is expected
+    assert _in_quiet_window(now, start, end) is expected

@@ -12,13 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import EchoHistory, EchoPreference
 from app.db.session import get_db
-from app.infra.echo import (
-    _fingerprint,
-    _load_preference,
-    dismiss_echo,
-    get_today_echo,
-    peek_today_echo,
-)
+from app.infra.echo import _fingerprint, _load_preference, dismiss_echo
 from app.ports.echo import EchoPort
 
 
@@ -33,14 +27,7 @@ class DbEchoAdapter:
     def __init__(self, db: Session) -> None:
         self._db = db
 
-    def today(self, user_id: str, *, role: str = "owner") -> dict | None:
-        # 闸4 role_visibility 是 B8 预留占位，本期实现忽略（不假装做权限判定）
-        del role
-        return get_today_echo(self._db, user_id)
-
-    def peek(self, user_id: str, *, role: str = "owner") -> dict | None:
-        del role
-        return peek_today_echo(self._db, user_id)
+    # today/peek 是 L3 判定+编排（api/rules/echo.py），不在 Port 契约里。
 
     def dismiss(self, user_id: str, content_id: str) -> bool:
         """幂等：同内容重复划掉不加记录（审判 P1：幂等属于 port 承诺，不在 L3）。

@@ -9,6 +9,15 @@
 
 ---
 
+### 2026-11-25 03:37 · commit 91736ac · ts=1795549075
+- **错误**：Echo 返工时多个测试 monkeypatch 目标因模块搬迁打空靶，且一处 import 替换丢了缩进导致 AST 门禁崩溃
+- **根因**：判定函数搬到 api/rules/echo.py 后，测试仍 patch infra.echo；批量字符串替换产生无缩进的 import 行，py_compile 才暴露
+- **修复**：rules 用模块引用 echo_data._local_now() 让 patch infra 生效；_screen_text 的 patch 单独指向 rules 模块；修复缩进并用 py_compile 扫描所有测试文件。教训：跨模块搬迁后必须逐个核对 monkeypatch 目标
+- **相关文件**：-
+- **教训**：（无）
+
+---
+
 ### 2026-11-25 03:22 · commit 26983db · ts=1795548130
 - **错误**：infra/person.py 里 list/create 各定义两次，Python 后者覆盖前者掩盖问题
 - **根因**：早先用 Python 字符串替换编辑时误插入重复方法；测试全绿因为行为一致，静态检查(ruff)也不报重复方法

@@ -127,7 +127,7 @@ def test_pending_recheck_blocks_active_mention(db_user, monkeypatch):
     不能再交给环境（详见 test_detector_unavailable_marks_pending_recheck）。
     """
     from app.core.config import settings
-    from app.infra.echo import _is_sensitive
+    from app.api.rules.echo import _is_sensitive
     from app.services.llm_ops import guard
 
     monkeypatch.setattr(settings, "mock_external_ai", False)

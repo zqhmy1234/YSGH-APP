@@ -20,12 +20,9 @@ class EchoPort(Protocol):
 
     闸4「角色可见」占位参数 ``role``：**本期不实现**（依赖 B8 家庭域），
     实现须忽略该参数，不得假装做了权限判定。默认 "owner"（本人端唯一形态）。
-    ``peek`` 是只读候选（不写 EchoHistory、不消耗当天名额），供 agent 回响意图用。
+    2026-11-25 返工：today/peek 是"判定+编排"（L3 业务规则，
+    api/rules/echo.py），不在 Port 契约里——Port 只暴露数据操作能力。
     """
-
-    def today(self, user_id: str, *, role: str = "owner") -> EchoToday | None: ...
-
-    def peek(self, user_id: str, *, role: str = "owner") -> EchoToday | None: ...
 
     def dismiss(self, user_id: str, content_id: str) -> bool: ...  # 幂等：False=已划过
 

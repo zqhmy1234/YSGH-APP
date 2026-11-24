@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.api import make_router
 from app.api.deps import agent_service_user
+from app.api.rules.echo import peek_today_echo
 from app.db.models import User, UserProfile
 from app.db.session import get_db
 from app.domain.person import PersonRuleError
@@ -161,7 +162,7 @@ def echo_for_agent(
     Reuses the same selection rules as ``get_today_echo`` but via
     ``peek_today_echo``: no EchoHistory row and no message is written here.
     """
-    result = echo.peek(str(user.id))
+    result = peek_today_echo(db, str(user.id))
     items: list[EchoAgentCandidate] = []
     if result:
         items.append(

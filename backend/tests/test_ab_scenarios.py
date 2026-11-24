@@ -61,6 +61,7 @@ import app.api.contents as contents_api
 import app.core.queue as queue_mod
 import app.services.ai_tagging as ai_tagging_mod
 import app.infra.echo as echo_svc
+from app.api.rules.echo import get_today_echo
 import app.services.pipeline as pipeline_mod
 import app.workers.capsule_scan as capsule_scan_mod
 import pytest
@@ -863,7 +864,7 @@ class TestS5EchoChain:
     def test_echo_hit_creates_history_and_message(self, chain, db):
         """建发：get_today_echo 命中即建发——EchoHistory 恰 1 + echo 消息恰 1
         （payload 与 content_id 列双断言，R9-B3 守卫加列校验）"""
-        resp = echo_svc.get_today_echo(db, chain["user_id"])
+        resp = get_today_echo(db, chain["user_id"])
         assert resp is not None and resp["content_id"] == chain["content_id"], (
             f"回响应命中去年今日内容: {resp}"
         )
@@ -886,7 +887,7 @@ class TestS5EchoChain:
 
     def test_messages_out_contract(self, chain, client, db):
         """消息中心：GET /messages 出参字段契约 + echo 消息 content_id 直出"""
-        echo_svc.get_today_echo(db, chain["user_id"])
+        get_today_echo(db, chain["user_id"])
         r = client.get("/api/v1/messages", headers=chain["headers"])
         assert r.status_code == 200, r.text
         items = r.json()["data"]["items"]

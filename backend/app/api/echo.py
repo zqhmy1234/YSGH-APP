@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api import make_router
 from app.api.deps import get_current_user, load_alive_content
+from app.api.rules.echo import get_today_echo
 from app.core.errors import ERR_ECHO_001, ApiError
 from app.db.models import User
 from app.db.session import get_db
@@ -61,10 +62,10 @@ def echo_preference_put(
 
 @router.get("/today", response_model=ApiResponse[EchoTodayOut])
 def echo_today(
-    port: EchoPort = Depends(get_echo_port),
+    db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    result = port.today(str(user.id))
+    result = get_today_echo(db, str(user.id))
     return ApiResponse(data=result)
 
 
