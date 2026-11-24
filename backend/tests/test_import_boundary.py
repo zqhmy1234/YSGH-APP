@@ -10,8 +10,8 @@
 baseline 只减不增：新文件、已知文件的新模块、幽灵条目都会 FAIL。
 
 切片进度：SLICED_PORTS 记录已完成的端口；其模块名不得出现在任何 baseline 值中
-（test_sliced_ports_never_regress）。ConsentPort 切片已完成，app.services.consent
-已从全部 baseline 条目消失。
+（test_sliced_ports_never_regress）。已完成 6 刀：Consent / Vault / Export /
+Lifecycle / Crisis / Memory，对应 service 模块已从全部 baseline 条目消失。
 """
 from __future__ import annotations
 
