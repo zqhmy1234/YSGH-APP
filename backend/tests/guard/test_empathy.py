@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.domain.crisis.scan import scan, t2_reply, t3_reply
+from app.api.rules.crisis import scan, t2_reply, t3_reply
 from app.domain.guard.empathy import GLOBAL_TABOO, check_empathy
 
 

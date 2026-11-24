@@ -1,6 +1,6 @@
 """Crisis rules: T3 fixed reply, no contact claims, no model."""
 
-from app.domain.crisis.scan import RESOURCE_LINES, scan, t3_reply
+from app.api.rules.crisis import RESOURCE_LINES, scan, t3_reply
 
 
 def test_t3_triggers_with_resources():

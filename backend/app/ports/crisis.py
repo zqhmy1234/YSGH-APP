@@ -24,6 +24,10 @@ class CrisisRecord:
 
 @runtime_checkable
 class CrisisPort(Protocol):
-    def scan(self, text: str) -> CrisisSignal: ...
+    """CrisisPort 只暴露持久化能力（2026-11-25 返工）。
+
+    T1/T2/T3 等级判定是业务规则，归 L3（api/rules/crisis.py），不在契约里——
+    Port 只描述"能做什么"（记一条危机事件），不描述"怎么判定"。
+    """
 
     def record(self, user_id: str, signal: CrisisSignal) -> CrisisRecord: ...

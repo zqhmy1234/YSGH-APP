@@ -1,4 +1,7 @@
-"""Crisis scan rules (T1/T2/T3) with a fixed T3 script.
+"""L3 危机判定规则（T1/T2/T3）与固定话术。
+
+从 domain/crisis/scan.py 上移（2026-11-25 返工）：按用户分层定义，
+等级判定与安全话术是业务规则，归 L3；L0 只保留事件持久化。
 
 The hotline number is deliberately kept in this backend-only module. The agent
 package must never contain it (G8), because T3 short-circuits in L3 before any

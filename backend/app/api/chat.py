@@ -46,6 +46,7 @@ from app.api.chat_helpers import (
     _to_reply,
 )
 from app.api.deps import get_current_user
+from app.api.rules import crisis as crisis_rules
 from app.core.errors import (
     ERR_CHAT_001,
     ERR_CHAT_002,
@@ -94,7 +95,7 @@ def post_message(
 
     # 1.5) B7-04: T2/T3 在 L3 短路 —— 固定话术、0 次 LLM、不拼角色卡。
     # 先落用户消息再短路，保证"问了但没进模型"也可复盘；危机事件单独留痕。
-    signal = crisis.scan(req.content)
+    signal = crisis_rules.scan(req.content)
     if signal.level in ("t2", "t3"):
         reply_row = _crisis_reply(
             db, user_id=str(user.id), conversation_id=conversation_id, signal=signal,
@@ -255,7 +256,7 @@ def post_message_stream(
             started = time.monotonic()
             preview = ""
             # B7-04: T2/T3 在 L3 短路 —— 不建立 agent 连接、不跑模型。
-            signal = crisis.scan(req.content)
+            signal = crisis_rules.scan(req.content)
             if signal.level in ("t2", "t3"):
                 session = SessionLocal()
                 try:

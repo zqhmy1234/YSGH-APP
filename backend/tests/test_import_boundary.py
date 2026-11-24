@@ -176,6 +176,25 @@ def test_schemas_no_new_violations():
         assert not extra, f"schema 新增越界 import：{path} → {sorted(extra)}"
 
 
+def test_l3_rules_not_imported_by_lower_layers():
+    """R4：业务规则在 L3(api/rules)，L0/L1 不得反向依赖（用户分层定义）。"""
+    from app.api import rules as rules_mod  # 仅用于定位路径，不做运行时检查
+
+    rules_path = Path(rules_mod.__file__).parent.relative_to(APP).as_posix()
+    offenders = []
+    for root in (APP / "domain", APP / "infra"):
+        for path in root.rglob("*.py"):
+            if "__pycache__" in path.parts:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module == "app.api.rules":
+                    offenders.append(path.relative_to(APP).as_posix())
+    assert not offenders, (
+        f"下层不得 import L3 规则层 {rules_path}/：{sorted(set(offenders))}"
+    )
+
+
 def test_baseline_is_exact_and_shrinks_only():
     """Ratchet：baseline 每条真实存在且精确；幽灵/漂移/新增都 FAIL。"""
     actual = _scan(APP)

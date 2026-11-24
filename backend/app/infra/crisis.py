@@ -1,9 +1,7 @@
 """L0 infrastructure adapter for CrisisPort (L2 slice 5).
 
-scan() is pure rule evaluation (no DB); record() persists the crisis event.
-Both were previously split across domain/crisis/{scan,record}.py with DUPLICATE
-CrisisSignal/CrisisRecord dataclasses. The L2 contract in ports/crisis.py is
-now the single source of truth; this adapter implements the complete port.
+record() persists the crisis event. Level scan (T1/T2/T3) is an L3 business
+rule (api/rules/crisis.py); this adapter only owns DB persistence.
 
 Safety invariants (B7-04, never relax):
   - T2/T3 short-circuit before the agent; no LLM call, no role-card assembly.
@@ -18,8 +16,6 @@ from sqlalchemy.orm import Session
 
 from app.db.models.crisis import CrisisEvent
 from app.db.session import get_db
-from app.domain.crisis.scan import RESOURCE_LINES
-from app.domain.crisis.scan import scan as _scan_rules
 from app.ports.crisis import CrisisPort, CrisisRecord, CrisisSignal
 
 
@@ -29,8 +25,7 @@ class DbCrisisAdapter:
     def __init__(self, db: Session) -> None:
         self._db = db
 
-    def scan(self, text: str) -> CrisisSignal:
-        return _scan_rules(text)
+    # 等级判定是 L3 业务规则（api/rules/crisis.scan），本适配器只做持久化。
 
     def record(self, user_id: str, signal: CrisisSignal) -> CrisisRecord:
         if signal.level == "none":
@@ -63,4 +58,4 @@ def get_crisis_port(db: Session = Depends(get_db)) -> CrisisPort:
     return DbCrisisAdapter(db)
 
 
-__all__ = ["DbCrisisAdapter", "get_crisis_port", "RESOURCE_LINES"]
+__all__ = ["DbCrisisAdapter", "get_crisis_port"]

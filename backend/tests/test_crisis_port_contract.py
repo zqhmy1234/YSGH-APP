@@ -9,7 +9,8 @@ Safety invariants (B7-04 / G8):
 from __future__ import annotations
 
 import pytest
-from app.infra.crisis import RESOURCE_LINES, DbCrisisAdapter, get_crisis_port
+from app.api.rules.crisis import RESOURCE_LINES, scan
+from app.infra.crisis import DbCrisisAdapter, get_crisis_port
 from app.ports.crisis import CrisisPort, CrisisSignal
 
 pytestmark = pytest.mark.integration
@@ -18,15 +19,15 @@ pytestmark = pytest.mark.integration
 def test_adapter_implements_crisis_port(db_user):
     db, _ = db_user
     assert isinstance(get_crisis_port(db), CrisisPort)
+    assert not hasattr(CrisisPort, "scan"), "scan 是 L3 规则，不应在 Port 契约里"
 
 
 def test_scan_levels_and_resources(db_user):
     db, _ = db_user
-    port = DbCrisisAdapter(db)
-    assert port.scan("今天心情不错").level == "none"
-    assert port.scan("我好累啊").level == "t1"
-    assert port.scan("活着没有意义").level == "t2"
-    t3 = port.scan("我不想活了")
+    assert scan("今天心情不错").level == "none"
+    assert scan("我好累啊").level == "t1"
+    assert scan("活着没有意义").level == "t2"
+    t3 = scan("我不想活了")
     assert t3.level == "t3" and tuple(RESOURCE_LINES) == t3.resources
 
 
@@ -36,7 +37,7 @@ def test_record_success(db_user):
 
     db, user = db_user
     port = DbCrisisAdapter(db)
-    sig = port.scan("我不想活了")
+    sig = scan("我不想活了")
     rec = port.record(str(user.id), sig)
     assert rec.level == "t3" and rec.record_status == "recorded"
     row = db.execute(

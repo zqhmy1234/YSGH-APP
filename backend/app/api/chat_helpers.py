@@ -11,9 +11,9 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.rules.crisis import t2_reply, t3_reply
 from app.core.errors import ERR_CHAT_003, ApiError
 from app.db.models import ChatMessage, UserAIPersona
-from app.domain.crisis.scan import t2_reply, t3_reply
 from app.domain.persona import relationship_note, snapshot_from_row
 from app.ports.crisis import CrisisPort, CrisisSignal
 from app.schemas.chat import ChatReplyOut
