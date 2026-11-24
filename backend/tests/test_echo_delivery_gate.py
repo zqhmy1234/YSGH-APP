@@ -36,8 +36,8 @@ from app.db.models import (
     EchoPreference,
     ProfileSensitive,
 )
-from app.services import echo as echo_svc
-from app.services.echo import get_today_echo, peek_today_echo
+from app.infra import echo as echo_svc
+from app.infra.echo import get_today_echo, peek_today_echo
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -120,7 +120,7 @@ def _history(
 
 def _profile(db, user_id: str, topic: str, disposition: str) -> ProfileSensitive:
     """通过生产 upsert 落画像敏感行（密文 topic + blind index）。"""
-    from app.services.echo import upsert_profile_sensitive
+    from app.infra.echo import upsert_profile_sensitive
 
     return upsert_profile_sensitive(db, user_id, topic, disposition)
 

@@ -12,33 +12,29 @@ from sqlalchemy.orm import Session
 from app.api import make_router
 from app.api.deps import get_current_user, load_alive_content
 from app.core.errors import ERR_ECHO_001, ApiError
-from app.db.models import EchoHistory, EchoPreference, User
+from app.db.models import EchoHistory, User
 from app.db.session import get_db
+from app.infra.echo import _fingerprint, get_echo_port
+from app.ports.echo import EchoPort
 from app.schemas.common import ApiResponse
 from app.schemas.echo import EchoDismissOut, EchoPreferenceIn, EchoPreferenceOut, EchoTodayOut
-from app.services.echo import (
-    _fingerprint,
-    _load_preference,
-    dismiss_echo,
-    get_today_echo,
-)
 
 router = make_router(prefix="/api/v1/echo", tags=["echo"])
 
 
 @router.get("/preference", response_model=ApiResponse[EchoPreferenceOut])
 def echo_preference_get(
-    db: Session = Depends(get_db),
+    port: EchoPort = Depends(get_echo_port),
     user: User = Depends(get_current_user),
 ):
     """读回响设置（缺行时返回建表默认，不写库）。"""
-    return ApiResponse(data=EchoPreferenceOut(**_load_preference(db, str(user.id))))
+    return ApiResponse(data=EchoPreferenceOut(**port.get_preference(str(user.id))))
 
 
 @router.put("/preference", response_model=ApiResponse[EchoPreferenceOut])
 def echo_preference_put(
     payload: EchoPreferenceIn,
-    db: Session = Depends(get_db),
+    port: EchoPort = Depends(get_echo_port),
     user: User = Depends(get_current_user),
 ):
     """写回响设置：字段白名单（enabled/quiet_start/quiet_end/max_per_day），用户隔离。
@@ -46,10 +42,7 @@ def echo_preference_put(
     channels 与 role_visibility 不接受写入：前者服务端白名单，后者 B8 家庭域预留。
     """
     uid = str(user.id)
-    row = db.get(EchoPreference, uid)
-    if row is None:
-        row = EchoPreference(user_id=uid)
-        db.add(row)
+
     def _reject(message: str):
         # 统一错误信封（ApiError → api_error_handler → {code,message,request_id,details}）
         raise ApiError(ERR_ECHO_001, message, http=422)
@@ -69,25 +62,22 @@ def echo_preference_put(
             except (ValueError, AttributeError):
                 _reject(f"{key} 非法：{val!r}，须为 00:00–23:59 的 HH:MM")
     data = payload.model_dump(exclude_unset=True)
-    for k, v in data.items():
-        setattr(row, k, v)
-    db.commit()
-    db.refresh(row)
-    return ApiResponse(data=EchoPreferenceOut(**_load_preference(db, uid)))
+    return ApiResponse(data=EchoPreferenceOut(**port.set_preference(uid, data)))
 
 
 @router.get("/today", response_model=ApiResponse[EchoTodayOut])
 def echo_today(
-    db: Session = Depends(get_db),
+    port: EchoPort = Depends(get_echo_port),
     user: User = Depends(get_current_user),
 ):
-    result = get_today_echo(db, user.id)
+    result = port.today(str(user.id))
     return ApiResponse(data=result)
 
 
 @router.post("/{content_id}/dismiss", response_model=ApiResponse[EchoDismissOut])
 def echo_dismiss(
     content_id: str,
+    port: EchoPort = Depends(get_echo_port),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -111,7 +101,7 @@ def echo_dismiss(
     if not already:
         from sqlalchemy.exc import IntegrityError
         try:
-            dismiss_echo(db, user.id, content_id)
+            port.dismiss(str(user.id), content_id)
         except IntegrityError:  # 并发双请求：唯一索引兜底，后到者视为已划掉
             db.rollback()
     return ApiResponse(data={"dismissed": True, "content_id": content_id})

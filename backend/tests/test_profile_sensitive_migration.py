@@ -6,7 +6,7 @@ import pytest
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from app.db.session import engine
-from app.services.echo import delete_profile_sensitive, list_profile_sensitive, upsert_profile_sensitive
+from app.infra.echo import delete_profile_sensitive, list_profile_sensitive, upsert_profile_sensitive
 from migrations.versions.b3a1c2d3e4f5_encrypt_profile_sensitive_topic import upgrade
 from sqlalchemy import text
 from sqlalchemy.orm import Session

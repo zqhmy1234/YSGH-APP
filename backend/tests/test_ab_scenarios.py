@@ -60,7 +60,7 @@ from datetime import UTC, datetime, time, timedelta
 import app.api.contents as contents_api
 import app.core.queue as queue_mod
 import app.services.ai_tagging as ai_tagging_mod
-import app.services.echo as echo_svc
+import app.infra.echo as echo_svc
 import app.services.pipeline as pipeline_mod
 import app.workers.capsule_scan as capsule_scan_mod
 import pytest

@@ -16,8 +16,8 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from app.db.models import Content, EchoHistory, EchoPreference, ProfileSensitive
-from app.services import echo as echo_svc
-from app.services.echo import dismiss_echo, get_today_echo, peek_today_echo
+from app.infra import echo as echo_svc
+from app.infra.echo import dismiss_echo, get_today_echo, peek_today_echo
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -249,7 +249,7 @@ def test_echo_profile_allow_passes(db_user):
 
 def test_profile_sensitive_crud(db_user):
     """画像敏感对话式增删查（B1-6）：upsert → 更新 → 查 → 删 → 幂等"""
-    from app.services.echo import (
+    from app.infra.echo import (
         delete_profile_sensitive,
         list_profile_sensitive,
         upsert_profile_sensitive,
@@ -271,7 +271,7 @@ def test_profile_sensitive_crud(db_user):
 
 
 def test_profile_sensitive_normalized_upsert_and_user_isolation(db_user, make_user):
-    from app.services.echo import delete_profile_sensitive, list_profile_sensitive, upsert_profile_sensitive
+    from app.infra.echo import delete_profile_sensitive, list_profile_sensitive, upsert_profile_sensitive
 
     db, user = db_user
     other = make_user(db, "profile-crypto")
@@ -294,7 +294,7 @@ def test_profile_sensitive_upsert_race_no_500(db_user):
     import threading
 
     from app.db.session import SessionLocal
-    from app.services.echo import upsert_profile_sensitive
+    from app.infra.echo import upsert_profile_sensitive
 
     db, user = db_user
     results: dict = {}

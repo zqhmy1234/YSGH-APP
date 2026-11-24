@@ -248,7 +248,7 @@ class TestL6SearchChain:
 
 
 def _last_year_content(db, user_id: str, text: str) -> Content:
-    from app.services import echo as echo_svc
+    from app.infra import echo as echo_svc
 
     today = echo_svc._local_now().date()
     try:
@@ -284,7 +284,7 @@ class TestL7EchoChain:
     def test_process_message_payload_snapshot(self, db_user):
         """处理：get_today_echo 命中时建发 echo 消息且 payload 含 content_id（R9-B3）"""
         from app.db.models import Message
-        from app.services.echo import get_today_echo
+        from app.infra.echo import get_today_echo
 
         db, user = db_user
         c = _last_year_content(db, str(user.id), "L7消息payload断言")
@@ -300,7 +300,7 @@ class TestL7EchoChain:
 
     def test_output_dismiss_frees_quota(self, db_user):
         """输出：dismiss 后当日回响为空（名额释放，UNIQUE 部分索引语义）"""
-        from app.services.echo import dismiss_echo, get_today_echo
+        from app.infra.echo import dismiss_echo, get_today_echo
 
         db, user = db_user
         uid = str(user.id)

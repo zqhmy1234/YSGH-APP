@@ -2,45 +2,33 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Literal, Protocol, runtime_checkable
 
 EchoStatus = Literal["ok", "suppressed", "no_candidate", "unavailable"]
 
 
-@dataclass(frozen=True)
-class EchoCandidate:
-    echo_id: str
-    title: str
-    reason: str
-    sensitivity: str
-    score: float
-    why_now: str
-
-
-@dataclass(frozen=True)
-class EchoResult:
-    status: EchoStatus
-    candidate: EchoCandidate | None = None
-    suppressed_reason: str = ""
+# 契约修正（2026-11-25）：原 EchoCandidate/EchoResult 是设计幻想——真实实现
+# ``get_today_echo`` 返回 7 字段 dict（对齐 schemas.echo.EchoTodayOut）或 None，
+# 没有 score/why_now/suppressed_reason。按实现修正，不造幻想 DTO。
+EchoToday = dict  # {content_id, content_type, text, taken_at, place, echo_date, fingerprint}
+EchoPreference = dict  # {enabled, quiet_start, quiet_end, max_per_day, channels, role_visibility}
 
 
 @runtime_checkable
 class EchoPort(Protocol):
     """B4 回响端口（合并八闸，2026-11-24）。
 
-    闸4「角色可见」在此留占位参数 ``role``：**本期不实现**。
-    依赖 B8 家庭域（家庭组/成员/角色矩阵）落地后才生效；当前实现须忽略该参数
-    并在文档标注，不得假装做了权限判定。默认 "owner"（本人端唯一形态）。
-
-    preference get/set 对应闸1/2/3 的状态源（echo_preference 表），本期已实现
-    于 services/echo.py 与 api/echo.py，端口签名在此登记。
+    闸4「角色可见」占位参数 ``role``：**本期不实现**（依赖 B8 家庭域），
+    实现须忽略该参数，不得假装做了权限判定。默认 "owner"（本人端唯一形态）。
+    ``peek`` 是只读候选（不写 EchoHistory、不消耗当天名额），供 agent 回响意图用。
     """
 
-    def today(self, user_id: str, *, role: str = "owner") -> EchoResult: ...
+    def today(self, user_id: str, *, role: str = "owner") -> EchoToday | None: ...
 
-    def dismiss(self, user_id: str, echo_id: str) -> bool: ...
+    def peek(self, user_id: str, *, role: str = "owner") -> EchoToday | None: ...
 
-    def get_preference(self, user_id: str) -> dict: ...
+    def dismiss(self, user_id: str, content_id: str) -> None: ...
 
-    def set_preference(self, user_id: str, patch: dict) -> dict: ...
+    def get_preference(self, user_id: str) -> EchoPreference: ...
+
+    def set_preference(self, user_id: str, patch: dict) -> EchoPreference: ...

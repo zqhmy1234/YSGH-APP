@@ -18,6 +18,8 @@ from app.db.models import User, UserProfile
 from app.db.session import get_db
 from app.domain.person import PersonRuleError, create_person, list_persons
 from app.infra.consent import get_consent_port
+from app.infra.echo import get_echo_port
+from app.ports.echo import EchoPort
 from app.ports.ports_extra import ConsentPort
 from app.schemas.agent_digest import (
     AgentDigestOut,
@@ -31,7 +33,6 @@ from app.schemas.agent_digest import (
     PersonAgentOut,
 )
 from app.schemas.common import ApiResponse
-from app.services.echo import peek_today_echo
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +147,7 @@ def create_person_for_agent(
 )
 def echo_for_agent(
     req: EchoAgentRequest,
+    echo: EchoPort = Depends(get_echo_port),
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
 ):
@@ -154,7 +156,7 @@ def echo_for_agent(
     Reuses the same selection rules as ``get_today_echo`` but via
     ``peek_today_echo``: no EchoHistory row and no message is written here.
     """
-    result = peek_today_echo(db, user.id)
+    result = echo.peek(str(user.id))
     items: list[EchoAgentCandidate] = []
     if result:
         items.append(
