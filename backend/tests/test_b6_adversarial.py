@@ -37,12 +37,12 @@ from app.db.models import (
     VaultEntry,
 )
 from app.db.session import SessionLocal
+from app.infra.audit import AUDIT_ACTIONS, list_audit
 from app.infra.consent import DbConsentAdapter
+from app.infra.export import build_export_payload, encode_cursor
 from app.infra.vault import DbVaultAdapter
 from app.main import app
 from app.ports.ports_extra import VALID_CONSENT_SCOPES
-from app.services.audit import AUDIT_ACTIONS, list_audit
-from app.services.export import build_export_payload, encode_cursor
 from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select
 
@@ -511,7 +511,7 @@ def test_pagination_with_vault_filter_no_loss_no_duplicate(db_user, monkeypatch,
 
     锁定条目位于首/中/尾三处，逐页拉全量；导出集合应恰好等于未锁定集合。
     """
-    import app.services.export as export_svc
+    import app.infra.export as export_svc
 
     db, user = db_user
     uid = str(user.id)
@@ -608,17 +608,18 @@ def test_unlocked_photo_media_link_restored(db_user, monkeypatch):
 
 
 def test_export_port_page_shape(db_user):
-    """DbExportPort.page 返回 ExportPage，status/cursor/items 结构正确。"""
-    from app.ports.ports_extra import ExportPage
-    from app.services.b6_ports import DbExportPort
+    """L2 切片3：DbExportAdapter.payload 返回结构化 ExportPayload（非 ORM dict）。"""
+    from app.infra.export import DbExportAdapter
+    from app.ports.ports_extra import ExportPayload
 
     db, user = db_user
     uid = str(user.id)
     _content(db, uid)
-    page = DbExportPort(db).page(uid)
-    assert isinstance(page, ExportPage)
-    assert page.status == "ok" and page.cursor == ""
-    assert isinstance(page.items, tuple) and len(page.items) == 1
+    payload = DbExportAdapter(db).payload(uid)
+    assert isinstance(payload, ExportPayload)
+    assert payload.truncated is False and payload.next_cursor == ""
+    assert isinstance(payload.contents, tuple) and len(payload.contents) == 1
+    assert payload.as_dict()["schema_version"] == "1.0"
 
 
 # =========================================================================== #
@@ -829,7 +830,7 @@ def test_audit_ordering_and_timezone(db_user):
     db, user = db_user
     uid = str(user.id)
     for action in ("vault_lock", "vault_unlock", "export_requested"):
-        from app.services.audit import record_audit
+        from app.infra.audit import record_audit
         record_audit(db, uid, action=action, target="t")
     db.commit()
     items = list_audit(db, uid)

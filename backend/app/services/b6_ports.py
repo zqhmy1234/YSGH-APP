@@ -1,8 +1,7 @@
 """B6 端口适配器（IN-PLACE，逐切片迁往 infra/）。
 
-L2 切片 1/2（ConsentPort、VaultPort）已完成：实现搬入 app/infra/，
-转发壳已删除。剩余两个仍在此处，标注 IN-PLACE，待各自切片按同模式迁出：
-  ExportPort   → services/export.py（IN-PLACE）
+L2 切片 1/2/3（ConsentPort、VaultPort、ExportPort）已完成：实现搬入
+app/infra/，转发壳已删除。剩余一个仍在此处，标注 IN-PLACE，待切片迁出：
   LifecyclePort→ domain/memory/purge.py（IN-PLACE）
 
 LifecyclePort 按审判结论补了 restore 方法（原签名只有 request_delete/purge_status，
@@ -18,23 +17,6 @@ from sqlalchemy.orm import Session
 
 from app.db.models import User
 from app.domain.memory.purge import account_undo_until, request_account_purge, restore_account_purge
-from app.ports.ports_extra import ExportPage
-from app.services.export import build_export_payload
-
-
-class DbExportPort:
-    """导出端口实现：把 build_export_payload 的分页结果包成 ExportPage。"""
-
-    def __init__(self, db: Session):
-        self._db = db
-
-    def page(self, user_id: str, *, cursor: str = "") -> ExportPage:
-        payload = build_export_payload(self._db, user_id, cursor or None)
-        return ExportPage(
-            status="truncated" if payload.get("truncated") else "ok",
-            cursor=payload.get("next_cursor") or "",
-            items=(payload.get("contents") or (),),  # 单页负载，供上层消费
-        )
 
 
 class DbLifecyclePort:
@@ -44,7 +26,7 @@ class DbLifecyclePort:
         self._db = db
 
     def request_delete(self, user_id: str) -> str:
-        from app.services.audit import record_audit
+        from app.infra.audit import record_audit
         try:
             receipt = request_account_purge(self._db, user_id, actor_id=user_id)
             # 端口是独立入口，必须自带审计（HTTP 路径另行记，二者不会重复走同一调用链）
@@ -56,7 +38,7 @@ class DbLifecyclePort:
         return str(receipt.undo_until or "")
 
     def restore(self, user_id: str) -> bool:
-        from app.services.audit import record_audit
+        from app.infra.audit import record_audit
         try:
             receipt = restore_account_purge(self._db, user_id)
             record_audit(self._db, user_id, action="account_restored", target="account")
@@ -79,4 +61,4 @@ class DbLifecyclePort:
         return "scheduled" if until > datetime.now(UTC) else "purging"
 
 
-__all__ = ["DbExportPort", "DbLifecyclePort"]  # IN-PLACE; consent/vault → infra/
+__all__ = ["DbLifecyclePort"]  # IN-PLACE; consent/vault/export → infra/

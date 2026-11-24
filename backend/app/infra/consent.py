@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import ConsentGrant
 from app.db.session import get_db
+from app.infra.audit import record_audit
 from app.ports.ports_extra import (
     CONSENT_SCOPES,
     VALID_CONSENT_SCOPES,
@@ -27,7 +28,6 @@ from app.ports.ports_extra import (
     ConsentPort,
     ConsentState,
 )
-from app.services.audit import record_audit
 
 
 def _require_scope(scope: str) -> None:

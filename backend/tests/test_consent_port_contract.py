@@ -14,7 +14,7 @@ import pytest
 from app.infra.consent import DbConsentAdapter, get_consent_port
 from app.main import app
 from app.ports.ports_extra import VALID_CONSENT_SCOPES, ConsentPort
-from app.services.audit import list_audit
+from app.infra.audit import list_audit
 from fastapi.testclient import TestClient
 
 pytestmark = pytest.mark.integration

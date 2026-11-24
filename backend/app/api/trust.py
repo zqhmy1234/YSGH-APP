@@ -17,6 +17,7 @@ from app.api import make_router
 from app.api.deps import get_current_user
 from app.core.errors import ERR_ECHO_001, ApiError
 from app.db.session import get_db
+from app.infra.audit import list_audit
 from app.infra.consent import get_consent_port
 from app.infra.vault import get_vault_port
 from app.ports.ports_extra import ConsentPort, VaultPort
@@ -30,7 +31,6 @@ from app.schemas.trust import (
     VaultTokenOut,
     VaultUnlockIn,
 )
-from app.services.audit import list_audit
 
 router = make_router(prefix="/api/v1/trust", tags=["trust"])
 

@@ -19,6 +19,7 @@ import json
 import zipfile
 from datetime import UTC, datetime
 
+from fastapi import Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -32,6 +33,8 @@ from app.db.models import (
     ProfileSensitive,
     UserProfile,
 )
+from app.db.session import get_db
+from app.ports.ports_extra import ExportPayload, ExportPort
 
 # 每块取数上限（分页防护：单查询不一次全表）
 _CHUNK = 500
@@ -385,3 +388,42 @@ def build_export_zip(
         if warnings:
             payload["zip_warnings"] = warnings
     return buf.getvalue(), truncated
+
+
+# --- L2 adapter ----------------------------------------------------------- #
+class DbExportAdapter:
+    """Persistence-backed ExportPort. Session-bound per request via DI."""
+
+    def __init__(self, db: Session) -> None:
+        self._db = db
+
+    def payload(
+        self, user_id: str, *, cursor: str = "", include_media_links: bool = False
+    ) -> ExportPayload:
+        raw = build_export_payload(
+            self._db, user_id, cursor or None, include_media_links=include_media_links
+        )
+        # datetime → ISO 字符串（契约层 DTO 不暴露 datetime 实现细节）
+        exported_at = raw.get("exported_at")
+        return ExportPayload(
+            schema_version=str(raw.get("schema_version") or "1.0"),
+            exported_at=(
+                exported_at.isoformat() if hasattr(exported_at, "isoformat")
+                else str(exported_at or "")
+            ),
+            user_id_hashed=str(raw.get("user_id_hashed") or ""),
+            contents=tuple(raw.get("contents") or ()),
+            events=tuple(raw.get("events") or ()),
+            profile=dict(raw.get("profile") or {}),
+            corrections=tuple(raw.get("corrections") or ()),
+            memory=tuple(raw.get("memory") or ()),
+            persons=tuple(raw.get("persons") or ()),
+            truncated=bool(raw.get("truncated")),
+            next_cursor=str(raw.get("next_cursor") or ""),
+        )
+
+
+def get_export_port(db: Session = Depends(get_db)) -> ExportPort:
+    """FastAPI dependency provider — binds the request session to the port."""
+
+    return DbExportAdapter(db)

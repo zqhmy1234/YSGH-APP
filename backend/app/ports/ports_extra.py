@@ -112,16 +112,48 @@ class LifecyclePort(Protocol):
     def purge_status(self, request_id: str) -> Literal["scheduled", "purging", "done", "failed"]: ...
 
 
+# --- export contract (L2, slice 3) ---------------------------------------- #
+# 原 §3.2 的 ExportPage(status/cursor/items) 与实际全量导出负载结构不符：
+# build_export_payload 返回 contents/events/profile/corrections/memory/persons
+# 六段 + truncated/next_cursor。按真实能力修正为 ExportPayload DTO。
+# build_export_zip 是纯函数（收 payload → bytes，无 DB/外部依赖），不属于端口，
+# L3 直接调用即可。
 @dataclass(frozen=True)
-class ExportPage:
-    status: Literal["ok", "truncated", "failed"]
-    cursor: str = ""
-    items: tuple[dict, ...] = field(default_factory=tuple)
+class ExportPayload:
+    schema_version: str
+    exported_at: str
+    user_id_hashed: str
+    contents: tuple[dict, ...] = ()
+    events: tuple[dict, ...] = ()
+    profile: dict = field(default_factory=dict)
+    corrections: tuple[dict, ...] = ()
+    memory: tuple[dict, ...] = ()
+    persons: tuple[dict, ...] = ()
+    truncated: bool = False
+    next_cursor: str = ""
+
+    def as_dict(self) -> dict:
+        """转回 L3 既有 API shape（zip 纯函数与 JSON 响应都吃这个结构）。"""
+        return {
+            "schema_version": self.schema_version,
+            "exported_at": self.exported_at,
+            "user_id_hashed": self.user_id_hashed,
+            "contents": list(self.contents),
+            "events": list(self.events),
+            "profile": self.profile,
+            "corrections": list(self.corrections),
+            "memory": list(self.memory),
+            "persons": list(self.persons),
+            "truncated": self.truncated,
+            "next_cursor": self.next_cursor,
+        }
 
 
 @runtime_checkable
 class ExportPort(Protocol):
-    def page(self, user_id: str, *, cursor: str = "") -> ExportPage: ...
+    def payload(
+        self, user_id: str, *, cursor: str = "", include_media_links: bool = False
+    ) -> ExportPayload: ...
 
 
 @runtime_checkable

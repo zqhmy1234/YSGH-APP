@@ -31,7 +31,8 @@ from app.api import make_router
 from app.api.deps import get_current_user
 from app.db.models import User
 from app.db.session import get_db
-from app.services.export import build_export_payload, build_export_zip
+from app.infra.export import build_export_zip, get_export_port
+from app.ports.ports_extra import ExportPort
 
 router = make_router(prefix="/api/v1", tags=["export"])
 
@@ -73,6 +74,7 @@ def export_user_data(
     format: str = Query("json", pattern="^(json|zip)$", description="导出格式：json 元数据 / zip 归档"),
     cursor: str | None = Query(None, max_length=2048, description="上一页返回的 next_cursor"),
     db: Session = Depends(get_db),
+    port: ExportPort = Depends(get_export_port),
     user: User = Depends(get_current_user),
 ):
     """全量数据导出（US-42）：contents + events + profile + corrections 元数据，
@@ -97,9 +99,10 @@ def export_user_data(
         )
 
     try:
-        payload = build_export_payload(
-            db, str(user.id), cursor, include_media_links=(format == "zip")
+        export_payload = port.payload(
+            str(user.id), cursor=cursor or "", include_media_links=(format == "zip")
         )
+        payload = export_payload.as_dict()
     except ValueError:
         return Response(
             status_code=422,
@@ -113,7 +116,7 @@ def export_user_data(
 
     # B6 审计：只在真实导出成功后留痕；必须显式 commit——get_db 依赖不会自动提交，
     # 只 flush 的审计行会随会话关闭回滚（四路审判 P0-1：导出审计从未落库）。
-    from app.services.audit import record_audit
+    from app.infra.audit import record_audit
     record_audit(db, str(user.id), action="export_requested", target=format)
     try:
         db.commit()

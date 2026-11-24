@@ -16,10 +16,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from app.api import deps
 from app.db.models import AuditLog, ConsentGrant, Content, VaultEntry
+from app.infra.audit import list_audit, record_audit
 from app.infra.consent import DbConsentAdapter
 from app.infra.vault import DbVaultAdapter
 from app.main import app
-from app.services.audit import list_audit, record_audit
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -270,21 +270,21 @@ def test_audit_no_sensitive_text_in_detail(db_user):
 
 # ---------------------------------------------------------------- 端口与注销
 def test_b6_ports_wire_existing_implementations(db_user):
-    """L2 切片 1/2：ConsentPort、VaultPort 已由 infra/ 直接实现（无转发壳）。
+    """L2 切片 1/2/3：Consent/Vault/Export 已由 infra/ 直接实现（无转发壳）。
 
-    Export/Lifecycle 两个适配器尚未切片，仍留在 services/b6_ports.py
-    并标注 IN-PLACE；待各自切片落地后按同模式搬入 infra/。
+    Lifecycle 适配器尚未切片，仍留在 services/b6_ports.py 并标注 IN-PLACE。
     """
     from app.infra.consent import DbConsentAdapter
+    from app.infra.export import DbExportAdapter
     from app.infra.vault import DbVaultAdapter
     from app.ports.ports_extra import ConsentPort, ExportPort, LifecyclePort, VaultPort
-    from app.services.b6_ports import DbExportPort, DbLifecyclePort
+    from app.services.b6_ports import DbLifecyclePort
 
     db, user = db_user
     for impl, proto in (
         (DbConsentAdapter(db), ConsentPort),
         (DbVaultAdapter(db), VaultPort),
-        (DbExportPort(db), ExportPort),
+        (DbExportAdapter(db), ExportPort),
         (DbLifecyclePort(db), LifecyclePort),
     ):
         assert isinstance(impl, proto), f"{type(impl).__name__} 未实现 {proto.__name__}"
@@ -326,7 +326,7 @@ def test_account_purge_clears_b6_tables(db_user):
 
 def test_vaulted_content_excluded_from_export(db_user):
     """保险箱接入导出：锁住的内容不进导出包，解锁后恢复。"""
-    from app.services.export import build_export_payload
+    from app.infra.export import build_export_payload
 
     db, user = db_user
     uid = str(user.id)

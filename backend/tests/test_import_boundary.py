@@ -26,10 +26,11 @@ FORBIDDEN_ROOTS = ("sqlalchemy", "qdrant", "httpx", "app.services")
 SLICED_PORTS: dict[str, str] = {
     "ConsentPort": "app.services.consent",
     "VaultPort": "app.services.vault",
+    "ExportPort": "app.services.export",
 }
 
 BASELINE: dict[str, frozenset[str]] = {
-    "api/agent_profile.py": frozenset(['app.services.audit', 'app.services.audit.record_audit', 'app.services.echo', 'app.services.echo.peek_today_echo', 'app.services.profile_digest', 'app.services.profile_digest.build_agent_digest', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
+    "api/agent_profile.py": frozenset(['app.services.echo', 'app.services.echo.peek_today_echo', 'app.services.profile_digest', 'app.services.profile_digest.build_agent_digest', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/asr.py": frozenset(['app.services.external.asr', 'app.services.external.asr.AsrError', 'app.services.external.asr.temporary_suffix', 'app.services.external.asr.transcribe', 'app.services.external.asr.validate_audio_bytes', 'app.services.llm_ops.moderate', 'app.services.llm_ops.moderate.moderate', 'app.services.llm_ops.moderate.verdict_action', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/auth.py": frozenset(['app.services.auth', 'app.services.auth.auth', 'app.services.auth.auth._hash_refresh_token', 'app.services.auth.auth._rotate_refresh_token', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/capsules.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_urls', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
@@ -49,7 +50,7 @@ BASELINE: dict[str, frozenset[str]] = {
     "api/echo.py": frozenset(['app.services.echo', 'app.services.echo._fingerprint', 'app.services.echo._load_preference', 'app.services.echo.dismiss_echo', 'app.services.echo.get_today_echo', 'sqlalchemy', 'sqlalchemy.exc', 'sqlalchemy.exc.IntegrityError', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/event_items.py": frozenset(['app.services.errors', 'app.services.errors.NotFoundError', 'sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/events.py": frozenset(['app.services.errors', 'app.services.errors.ConflictError', 'app.services.errors.NotFoundError', 'app.services.errors.ValidationError', 'app.services.events', 'app.services.events.confirm_event', 'app.services.events.encode_timeline_cursor', 'app.services.events.get_event_items', 'app.services.events.get_event_last_activity', 'app.services.events.get_timeline', 'app.services.events.get_timeline_page', 'app.services.events.l3_lifecycle', 'app.services.events.merge_events', 'app.services.events.set_event_cover', 'app.services.events.split_event', 'app.services.events.sync_client_events_safe', 'app.services.external.media_url', 'app.services.external.media_url.content_urls', 'sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/export.py": frozenset(['app.services.audit', 'app.services.audit.record_audit', 'app.services.export', 'app.services.export.build_export_payload', 'app.services.export.build_export_zip', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
+    "api/export.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/interview.py": frozenset(['app.services.interview', 'app.services.interview.QUESTIONS', 'app.services.interview.get_profile', 'app.services.interview.submit_answers', 'app.services.profile_admin', 'app.services.profile_admin.clear_profile', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/media.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_type_for', 'app.services.external.media_url.verify_media', 'app.services.external.storage', 'app.services.external.storage.StorageError', 'app.services.external.storage.get_storage_backend', 'app.services.storage_keys', 'app.services.storage_keys.is_media_key_allowed', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/memory.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
@@ -60,9 +61,9 @@ BASELINE: dict[str, frozenset[str]] = {
     "api/stats.py": frozenset(['sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/sync.py": frozenset(['app.services.reconcile', 'app.services.reconcile.reconcile_snapshot', 'app.services.sync', 'app.services.sync.pull_changes', 'app.services.sync.push_ops_safe', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/thumbnails.py": frozenset(['app.services', 'app.services.thumbnails', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/trust.py": frozenset(['app.services.audit', 'app.services.audit.list_audit', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
+    "api/trust.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/upload.py": frozenset(['app.services', 'app.services.errors', 'app.services.errors.ConflictError', 'app.services.errors.NotFoundError', 'app.services.errors.TooLargeError', 'app.services.external.storage', 'app.services.external.storage.cos_sts_configured', 'app.services.external.storage.get_storage_backend', 'app.services.upload', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/users.py": frozenset(['app.services.audit', 'app.services.audit.record_audit', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
+    "api/users.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/wechat.py": frozenset(['app.services.wechat.bind_code', 'app.services.wechat.bind_code.CODE_TTL_SECONDS', 'app.services.wechat.bind_code.issue_code', 'app.services.wechat.binding', 'app.services.wechat.binding.AlreadyBoundToOtherUser', 'app.services.wechat.binding.bind', 'app.services.wechat.binding.list_bindings', 'app.services.wechat.binding.resolve_user_id', 'app.services.wechat.binding.unbind', 'app.services.wechat.gateway', 'app.services.wechat.gateway.handle_message', 'app.services.wechat.gateway.verify_url', 'app.services.wechat.service', 'app.services.wechat.service.bind_by_code', 'app.services.wechat.service.find_memories', 'app.services.wechat.service.process_incoming', 'app.services.wechat.service.soft_delete_by_msg', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "domain/crisis/record.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "domain/memory/ledger.py": frozenset(['sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
@@ -73,6 +74,8 @@ BASELINE: dict[str, frozenset[str]] = {
     "domain/profile/projection.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.DIGEST_MAX_CHARS', 'app.services.profile_digest.ProfileDigestOut', 'app.services.profile_digest.SECTIONS', 'app.services.profile_digest.build_agent_digest']),
     "schemas/content.py": frozenset(['app.services.storage_keys', 'app.services.storage_keys.CONTENT_KEY_PATTERN']),
 }
+
+
 def _forbidden_imports(path: Path) -> frozenset[str]:
     """AST 解析所有 import 形态，返回命中的完整模块名（非顶层根）。
 
@@ -104,16 +107,31 @@ def _forbidden_imports(path: Path) -> frozenset[str]:
             for alias in node.names:
                 add(f"{base}.{alias.name}" if base else alias.name)
         elif isinstance(node, ast.Call):
-            # 动态 import：importlib.import_module("...") / __import__("...")
+            # 动态 import：import_module / __import__，含 getattr 变体
+            # （审判 P1：getattr(importlib,'import_module')(...) 曾漏检）。
             fname = ""
             if isinstance(node.func, ast.Name):
                 fname = node.func.id
             elif isinstance(node.func, ast.Attribute):
                 fname = node.func.attr
+            elif isinstance(node.func, ast.Call) and isinstance(node.func.func, ast.Name) \
+                    and node.func.func.id == "getattr":
+                # getattr(mod, 'import_module') → 取第二个常量参数
+                if len(node.func.args) >= 2:
+                    attr = node.func.args[1]
+                    if isinstance(attr, ast.Constant) and isinstance(attr.value, str):
+                        fname = attr.value
             if fname in {"import_module", "__import__"} and node.args:
                 arg = node.args[0]
                 if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                     add(arg.value)
+            # eval/exec 的常量字符串是源码片段，按「含禁用模块名」判定
+            if fname in {"eval", "exec"} and node.args:
+                arg = node.args[0]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    for root in FORBIDDEN_ROOTS:
+                        if root in arg.value:
+                            found.add(root)
     return frozenset(found)
 
 

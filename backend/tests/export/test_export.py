@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from app.services import export as module
+from app.infra import export as module
 
 
 class _Scalars:

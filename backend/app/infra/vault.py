@@ -26,8 +26,8 @@ from sqlalchemy.orm import Session
 from app.core.errors import ERR_CONTENT_010, ApiError
 from app.db.models import Content, VaultEntry
 from app.db.session import get_db
+from app.infra.audit import record_audit
 from app.ports.ports_extra import VaultItemView, VaultPort
-from app.services.audit import record_audit
 from app.services.profile_sensitive_crypto import validate_profile_field_keys
 from app.services.query_helpers import alive_clause  # 结构棘轮：软删过滤走公共 helper
 

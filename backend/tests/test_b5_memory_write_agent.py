@@ -90,7 +90,7 @@ def test_write_audits_each_success(ctx):
     db, user, uid = ctx
     c = _client(user)
     c.post("/api/v1/memory/agent", json=_payload("m_666666666666"))
-    from app.services.audit import list_audit
+    from app.infra.audit import list_audit
     rows = list_audit(db, uid, action="memory_written")
     assert any((r.get("target") if isinstance(r, dict) else r.target) == "m_666666666666" for r in rows)
 

@@ -55,11 +55,11 @@ from app.domain.person.service import (
     soft_delete_person,
     validate_epistemic,
 )
+from app.infra import export as export_svc
 from app.infra.consent import DbConsentAdapter
+from app.infra.export import build_export_payload, decode_cursor, encode_cursor
 from app.infra.vault import DbVaultAdapter
 from app.main import app
-from app.services import export as export_svc
-from app.services.export import build_export_payload, decode_cursor, encode_cursor
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, event, func, select
 from sqlalchemy.exc import IntegrityError

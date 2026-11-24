@@ -196,7 +196,7 @@ def write_memory_for_agent(
     from datetime import UTC, datetime
 
     from app.db.models.memory import MemoryEntry
-    from app.services.audit import record_audit
+    from app.infra.audit import record_audit
 
     existing = db.get(MemoryEntry, req.entry_id)
     if existing is not None:
