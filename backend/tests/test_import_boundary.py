@@ -9,9 +9,10 @@
 任何**新增**违规立刻 FAIL。存量违规逐条冻结在 BASELINE（精确到 文件→完整模块名），
 baseline 只减不增：新文件、已知文件的新模块、幽灵条目都会 FAIL。
 
-切片进度：SLICED_PORTS 记录已完成的端口；其模块名不得出现在任何 baseline 值中
-（test_sliced_ports_never_regress）。已完成 9 刀：Consent / Vault / Export /
-Lifecycle / Crisis / Memory / Echo / Person / Search，对应 service 模块已从全部 baseline 条目消失。
+切片进度：SLICED_PORTS 记录已完成的端口，按 RETIRED_MODULES（已删模块，
+test_retired_modules_stay_deleted）与 L3_MUST_USE_PORT（L3 直调检查，
+test_l3_uses_port_not_domain_impl）两类做真防倒退。已完成 9 刀：Consent /
+Vault / Export / Lifecycle / Crisis / Memory / Echo / Person / Search。
 """
 from __future__ import annotations
 
@@ -193,14 +194,16 @@ def test_baseline_is_exact_and_shrinks_only():
 # 对那几条是永真断言（假防倒退）。拆成两类做真检查：
 #   RETIRED_MODULES  = 已删除的模块：文件不得重建、全仓不得 import
 #   L3_MUST_USE_PORT = 仍在的 domain 实现：L3 不得越过 port 直接 import
-RETIRED_MODULES: dict[str, str] = {
-    "ConsentPort": "app/services/consent.py",
-    "VaultPort": "app/services/vault.py",
-    "ExportPort": "app/services/export.py",
-    "LifecyclePort": "app/services/b6_ports.py",
-    "CrisisPort": "app/domain/crisis/record.py",
-    "EchoPort": "app/services/echo.py",
-    "SearchPort": "app/services/rag/__init__.py",
+# 值 = (路径, 模块根)。包级删除（SearchPort）用目录路径 + 模块根，
+# 这样 from app.services.rag.recall import ... 这类子模块倒退也能抓到（审判 P1-1）。
+RETIRED_MODULES: dict[str, tuple[str, str]] = {
+    "ConsentPort": ("app/services/consent.py", "app.services.consent"),
+    "VaultPort": ("app/services/vault.py", "app.services.vault"),
+    "ExportPort": ("app/services/export.py", "app.services.export"),
+    "LifecyclePort": ("app/services/b6_ports.py", "app.services.b6_ports"),
+    "CrisisPort": ("app/domain/crisis/record.py", "app.domain.crisis.record"),
+    "EchoPort": ("app/services/echo.py", "app.services.echo"),
+    "SearchPort": ("app/services/rag", "app.services.rag"),
 }
 # 值 = (具体模块, 被 port 接管的符号集)：父包 re-export 时按符号精确判定，
 # 不误伤 `from app.domain.memory import unavailable_snapshot` 这类合法 L1 公共 API。
@@ -235,15 +238,14 @@ def _imports_module(path: Path, module: str, symbols: frozenset[str] = frozenset
 
 
 def test_retired_modules_stay_deleted():
-    """已删除的旧实现不得重建、不得被任何代码重新 import。"""
-    for port, rel in RETIRED_MODULES.items():
+    """已删除的旧实现不得重建、不得被任何代码重新 import（含包的子模块）。"""
+    for port, (rel, module) in RETIRED_MODULES.items():
         assert not (APP.parent / rel).exists(), f"{port} 的旧实现被重建：{rel}"
-        module = rel[len("app/"):-len(".py")].replace("/", ".")
         offenders = [
             p.relative_to(APP.parent).as_posix()
             for p in APP.parent.rglob("*.py")
             if "__pycache__" not in p.parts and "test_import_boundary" not in p.name
-            and _imports_module(p, f"app.{module}")
+            and _imports_module(p, module)
         ]
         assert not offenders, f"{port} 旧模块被重新 import：{offenders}"
 
