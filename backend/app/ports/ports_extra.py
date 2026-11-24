@@ -43,11 +43,40 @@ class IngestPort(Protocol):
     def progress(self, job_id: str) -> IngestJob: ...
 
 
+# --- consent contract (L2, slice 1) --------------------------------------- #
+ConsentState = Literal["ok", "not_granted", "revoked"]
+
+# 用途白名单单一真源：契约层持有，infra 与 schema 都从这里引用，
+# 避免 schema → service 的反向依赖（L3 只认 L2）。
+CONSENT_SCOPES: dict[str, str] = {
+    "model_training": "用我的内容训练或微调模型",
+    "family_share": "允许家庭成员查看我共享的内容",
+    "support_access": "允许客服在工单中调阅我的记录",
+    "personalization": "用我的内容做个性化推荐与画像",
+    "research_analysis": "用于匿名统计分析或产品研究",
+}
+VALID_CONSENT_SCOPES = frozenset(CONSENT_SCOPES)
+
+
+@dataclass(frozen=True)
+class ConsentGrantView:
+    """L3 可见的授权视图：不暴露 infra 的 ORM 行。"""
+    scope: str
+    label: str
+    state: ConsentState
+    granted: bool
+    updated_at: Any = None
+
+
 @runtime_checkable
 class ConsentPort(Protocol):
-    def get(self, user_id: str, scope: str) -> Literal["ok", "not_granted", "revoked"]: ...
+    def get(self, user_id: str, scope: str) -> ConsentState: ...
+
+    def is_granted(self, user_id: str, scope: str) -> bool: ...
 
     def set(self, user_id: str, scope: str, granted: bool) -> None: ...
+
+    def list(self, user_id: str) -> tuple[ConsentGrantView, ...]: ...
 
 
 @runtime_checkable

@@ -17,6 +17,8 @@ from app.api import make_router
 from app.api.deps import get_current_user
 from app.core.errors import ERR_ECHO_001, ApiError
 from app.db.session import get_db
+from app.infra.consent import get_consent_port
+from app.ports.ports_extra import ConsentPort
 from app.schemas.common import ApiResponse
 from app.schemas.trust import (
     AuditListOut,
@@ -28,7 +30,6 @@ from app.schemas.trust import (
     VaultUnlockIn,
 )
 from app.services.audit import list_audit
-from app.services.consent import list_consents, set_consent
 from app.services.vault import (
     list_vault,
     lock_content,
@@ -44,21 +45,27 @@ def _iso(dt):
 
 
 @router.get("/consents", response_model=ApiResponse[ConsentListOut])
-def consents_get(db: Session = Depends(get_db), user=Depends(get_current_user)):
-    items = list_consents(db, str(user.id))
+def consents_get(
+    port: ConsentPort = Depends(get_consent_port),
+    user=Depends(get_current_user),
+):
+    items = port.list(str(user.id))
     return ApiResponse(data=ConsentListOut(
-        items=[{**i, "updated_at": _iso(i["updated_at"])} for i in items]
+        items=[{
+            "scope": i.scope, "label": i.label, "state": i.state,
+            "granted": i.granted, "updated_at": _iso(i.updated_at),
+        } for i in items]
     ))
 
 
 @router.put("/consents", response_model=ApiResponse[dict])
 def consents_put(
     payload: ConsentSetIn,
-    db: Session = Depends(get_db),
+    port: ConsentPort = Depends(get_consent_port),
     user=Depends(get_current_user),
 ):
     try:
-        return ApiResponse(data=set_consent(db, str(user.id), payload.scope, payload.granted))
+        return ApiResponse(data=port.set(str(user.id), payload.scope, payload.granted))
     except ValueError as exc:
         raise ApiError(ERR_ECHO_001, str(exc), http=422) from exc
 

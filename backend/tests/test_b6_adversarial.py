@@ -25,9 +25,6 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from fastapi.testclient import TestClient
-from sqlalchemy import event, func, select
-
 from app.api import deps
 from app.db.models import (
     AuditLog,
@@ -39,11 +36,14 @@ from app.db.models import (
     VaultEntry,
 )
 from app.db.session import SessionLocal
+from app.infra.consent import DbConsentAdapter
 from app.main import app
-from app.services import consent as consent_svc
+from app.ports.ports_extra import VALID_CONSENT_SCOPES
 from app.services import vault as vault_svc
 from app.services.audit import AUDIT_ACTIONS, list_audit
 from app.services.export import build_export_payload, encode_cursor
+from fastapi.testclient import TestClient
+from sqlalchemy import event, func, select
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("profile_crypto_keys")]
 
@@ -305,21 +305,21 @@ def test_sequential_double_unlock_has_no_second_audit(db_user):
 # =========================================================================== #
 # 3. 撤回后重新授予 / 重复审计
 # =========================================================================== #
-@pytest.mark.parametrize("scope", sorted(consent_svc.VALID_SCOPES))
+@pytest.mark.parametrize("scope", sorted(VALID_CONSENT_SCOPES))
 def test_regrant_lifecycle_all_scopes(db_user, scope):
     """5 个 scope 各自走 grant → revoke → re-grant，状态与时间戳语义一致。"""
     db, user = db_user
     uid = str(user.id)
-    first = consent_svc.set_consent(db, uid, scope, True)
+    first = DbConsentAdapter(db).set(uid, scope, True)
     assert first["state"] == "granted" and first["granted"] is True
     row_id = db.execute(
         select(ConsentGrant).where(ConsentGrant.user_id == uid, ConsentGrant.scope == scope)
     ).scalar_one().id
-    consent_svc.set_consent(db, uid, scope, False)
-    assert not consent_svc.is_granted(db, uid, scope)
-    again = consent_svc.set_consent(db, uid, scope, True)
+    DbConsentAdapter(db).set(uid, scope, False)
+    assert not DbConsentAdapter(db).is_granted(uid, scope)
+    again = DbConsentAdapter(db).set(uid, scope, True)
     assert again["granted"] is True
-    assert consent_svc.get_consent(db, uid, scope) == "ok"
+    assert DbConsentAdapter(db).get(uid, scope) == "ok"
     row = db.get(ConsentGrant, row_id)
     assert row.revoked_at is None, "重新授予必须清掉 revoked_at"
     assert row.granted_at is not None
@@ -338,7 +338,7 @@ def test_repeated_grant_no_duplicate_audit(db_user, scope):
     db, user = db_user
     uid = str(user.id)
     for _ in range(3):
-        consent_svc.set_consent(db, uid, scope, True)
+        DbConsentAdapter(db).set(uid, scope, True)
     n = _audit_count(db, uid, "consent_grant")
     assert n == 1, f"重复授予产生 {n} 条 consent_grant 审计（consent.py:104），应为 1"
 
@@ -351,9 +351,9 @@ def test_repeated_revoke_no_duplicate_audit(db_user):
     """
     db, user = db_user
     uid = str(user.id)
-    consent_svc.set_consent(db, uid, "research_analysis", True)
+    DbConsentAdapter(db).set(uid, "research_analysis", True)
     for _ in range(3):
-        consent_svc.set_consent(db, uid, "research_analysis", False)
+        DbConsentAdapter(db).set(uid, "research_analysis", False)
     n = _audit_count(db, uid, "consent_revoke")
     assert n == 1, f"重复撤回产生 {n} 条 consent_revoke 审计（consent.py:104），应为 1"
 
@@ -376,9 +376,10 @@ def test_audit_failure_must_rollback_consent(db_user, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("audit store down")
 
-    monkeypatch.setattr(consent_svc, "record_audit", boom)
+    import app.infra.consent as consent_infra
+    monkeypatch.setattr(consent_infra, "record_audit", boom)
     with pytest.raises(RuntimeError):
-        consent_svc.set_consent(db, uid, "model_training", True)
+        DbConsentAdapter(db).set(uid, "model_training", True)
     # 调用方继续提交（模拟未显式 rollback 的常规用法）
     db.commit()
     leaked = _fresh_count(ConsentGrant, uid, scope="model_training")
@@ -442,7 +443,7 @@ def test_audit_success_is_committed_with_operation(db_user):
     """成功路径：授权变更与对应审计都可在独立 Session 查到。"""
     db, user = db_user
     uid = str(user.id)
-    consent_svc.set_consent(db, uid, "personalization", True)
+    DbConsentAdapter(db).set(uid, "personalization", True)
     assert _fresh_count(ConsentGrant, uid, scope="personalization") == 1
     assert _fresh_count(AuditLog, uid, action="consent_grant") == 1
 
@@ -575,7 +576,7 @@ def test_locked_photo_has_no_download_url(db_user, monkeypatch):
         def get_download_url(self, key, user_id="", ttl=900):
             return f"https://cdn.example/{key}?uid={user_id}"
 
-    monkeypatch.setattr(storage_mod, "get_storage_backend", lambda: FakeStorage())
+    monkeypatch.setattr(storage_mod, "get_storage_backend", lambda: FakeStorage())  # noqa: PLW0108
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid, content_type="photo", cos_key="photos/secret.jpg")
@@ -593,7 +594,7 @@ def test_unlocked_photo_media_link_restored(db_user, monkeypatch):
         def get_download_url(self, key, user_id="", ttl=900):
             return f"https://cdn.example/{key}?uid={user_id}"
 
-    monkeypatch.setattr(storage_mod, "get_storage_backend", lambda: FakeStorage())
+    monkeypatch.setattr(storage_mod, "get_storage_backend", lambda: FakeStorage())  # noqa: PLW0108
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid, content_type="photo", cos_key="photos/open.jpg")
@@ -629,7 +630,7 @@ def test_request_delete_keeps_b6_tables(db_user):
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
-    consent_svc.set_consent(db, uid, "model_training", True)
+    DbConsentAdapter(db).set(uid, "model_training", True)
     vault_svc.lock_content(db, uid, c.id)
     assert DbLifecyclePort(db).request_delete(uid)
     assert _fresh_count(ConsentGrant, uid) == 1
@@ -644,12 +645,12 @@ def test_restore_keeps_b6_tables(db_user):
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
-    consent_svc.set_consent(db, uid, "research_analysis", True)
+    DbConsentAdapter(db).set(uid, "research_analysis", True)
     vault_svc.lock_content(db, uid, c.id)
     port = DbLifecyclePort(db)
     port.request_delete(uid)
     assert port.restore(uid) is True
-    assert consent_svc.is_granted(db, uid, "research_analysis")
+    assert DbConsentAdapter(db).is_granted(uid, "research_analysis")
     assert c.id in vault_svc.locked_content_ids(db, uid)
     assert _fresh_count(AuditLog, uid) >= 1
 
@@ -687,7 +688,7 @@ def test_purge_clears_all_b6_rows(db_user):
     db, user = db_user
     uid = str(user.id)
     for scope in ("model_training", "family_share", "personalization"):
-        consent_svc.set_consent(db, uid, scope, True)
+        DbConsentAdapter(db).set(uid, scope, True)
     for _ in range(3):
         c = _content(db, uid)
         vault_svc.lock_content(db, uid, c.id)
@@ -807,10 +808,10 @@ def test_regrant_clears_revoked_at_and_refreshes_granted_at(db_user):
     """时间边界：撤回后再授予，revoked_at 清空、granted_at 更新为最新授予时刻。"""
     db, user = db_user
     uid = str(user.id)
-    first = consent_svc.set_consent(db, uid, "support_access", True)
+    first = DbConsentAdapter(db).set(uid, "support_access", True)
     t0 = first["updated_at"]
-    consent_svc.set_consent(db, uid, "support_access", False)
-    second = consent_svc.set_consent(db, uid, "support_access", True)
+    DbConsentAdapter(db).set(uid, "support_access", False)
+    second = DbConsentAdapter(db).set(uid, "support_access", True)
     assert second["granted"] is True
     assert second["updated_at"] >= t0
     row = db.execute(
@@ -857,8 +858,10 @@ def test_vault_list_limit_boundary(db_user, limit):
     "case",
     [
         ("consent_unknown_scope", "PUT", "/api/v1/trust/consents", {"scope": "nope", "granted": True}, None, 422),
-        ("consent_extra_field", "PUT", "/api/v1/trust/consents", {"scope": "model_training", "granted": True, "x": 1}, None, 422),
-        ("consent_missing_granted", "PUT", "/api/v1/trust/consents", {"scope": "model_training"}, None, 422),
+        ("consent_extra_field", "PUT", "/api/v1/trust/consents",
+         {"scope": "model_training", "granted": True, "x": 1}, None, 422),
+        ("consent_missing_granted", "PUT", "/api/v1/trust/consents",
+         {"scope": "model_training"}, None, 422),
         ("audit_unknown_action", "GET", "/api/v1/trust/audit", None, {"action": "nope"}, 422),
         ("audit_limit_zero", "GET", "/api/v1/trust/audit", None, {"limit": 0}, 422),
         ("audit_limit_large", "GET", "/api/v1/trust/audit", None, {"limit": 201}, 422),

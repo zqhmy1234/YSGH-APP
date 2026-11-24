@@ -55,8 +55,8 @@ from app.domain.person.service import (
     soft_delete_person,
     validate_epistemic,
 )
+from app.infra.consent import DbConsentAdapter
 from app.main import app
-from app.services import consent as consent_svc
 from app.services import export as export_svc
 from app.services import vault as vault_svc
 from app.services.export import build_export_payload, decode_cursor, encode_cursor
@@ -176,7 +176,7 @@ def _fresh_count(model, uid, **filters) -> int:
 
 
 def _grant(db, uid, scope: str = "personalization") -> None:
-    consent_svc.set_consent(db, str(uid), scope, True)
+    DbConsentAdapter(db).set(str(uid), scope, True)
 
 
 def _api_client(user) -> TestClient:
@@ -1008,7 +1008,7 @@ def test_memory_agent_consent_gate_until_granted(b5env):
     _grant(db, uid)
     second = _body(c.get("/api/v1/memory/agent"))
     assert second["status"] == "ok" and second["narrative"][0]["text"] == "私密叙事"
-    consent_svc.set_consent(db, uid, "personalization", False)
+    DbConsentAdapter(db).set(uid, "personalization", False)
     third = _body(c.get("/api/v1/memory/agent"))
     assert third["status"] == "unavailable"
 

@@ -1,10 +1,10 @@
-"""B6 端口适配器：L2 Protocol → 真实实现（2026-11-24）。
+"""B6 端口适配器（IN-PLACE，逐切片迁往 infra/）。
 
-把已存在的实现包成端口，供上层按契约调用——不是新建能力：
-  ConsentPort  → services/consent.py（本次新建）
-  VaultPort    → services/vault.py（本次新建）
-  ExportPort   → services/export.py（已有实现）
-  LifecyclePort→ domain/memory/purge.py（已有实现）
+L2 切片1（ConsentPort）已完成：实现搬入 app/infra/consent.py，DbConsentPort
+转发壳已删除。剩余三个仍在此处，标注 IN-PLACE，待各自切片按同模式迁出：
+  VaultPort    → services/vault.py（IN-PLACE）
+  ExportPort   → services/export.py（IN-PLACE）
+  LifecyclePort→ domain/memory/purge.py（IN-PLACE）
 
 LifecyclePort 按审判结论补了 restore 方法（原签名只有 request_delete/purge_status，
 与已有的 DELETE /users/me + POST /me/restore 能力错配）。purge_status 从 User 行
@@ -20,24 +20,8 @@ from sqlalchemy.orm import Session
 from app.db.models import User
 from app.domain.memory.purge import account_undo_until, request_account_purge, restore_account_purge
 from app.ports.ports_extra import ExportPage, PortUnavailable
-from app.services import consent as consent_svc
 from app.services import vault as vault_svc
 from app.services.export import build_export_payload
-
-
-class DbConsentPort:
-    """用途授权端口实现：get/set 走 consent 服务，scope 白名单由服务层校验。"""
-
-    def get(self, user_id: str, scope: str) -> Literal["ok", "not_granted", "revoked"]:
-        # 注意：consent.get_consent 需要 db；本端口方法签名无 db，须由构造期绑定 session。
-        return self._consent.get_consent(self._db, user_id, scope)
-
-    def set(self, user_id: str, scope: str, granted: bool) -> None:
-        self._consent.set_consent(self._db, user_id, scope, granted)
-
-    def __init__(self, db: Session):
-        self._db = db
-        self._consent = consent_svc
 
 
 class DbVaultPort:
@@ -123,4 +107,4 @@ class DbLifecyclePort:
         return "scheduled" if until > datetime.now(UTC) else "purging"
 
 
-__all__ = ["DbConsentPort", "DbVaultPort", "DbExportPort", "DbLifecyclePort"]
+__all__ = ["DbVaultPort", "DbExportPort", "DbLifecyclePort"]  # IN-PLACE; consent → infra/consent.py

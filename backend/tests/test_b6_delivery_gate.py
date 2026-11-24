@@ -16,8 +16,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from app.api import deps
 from app.db.models import AuditLog, ConsentGrant, Content, VaultEntry
+from app.infra.consent import DbConsentAdapter
 from app.main import app
-from app.services import consent as consent_svc
 from app.services import vault as vault_svc
 from app.services.audit import list_audit, record_audit
 from fastapi.testclient import TestClient
@@ -50,19 +50,19 @@ def _content(db, user_id: str, text: str = "一段记忆") -> Content:
 def test_consent_default_all_not_granted(db_user):
     """决策1/2：5 项全列，默认全部未授权（无行=未表态）。"""
     db, user = db_user
-    items = consent_svc.list_consents(db, str(user.id))
+    items = DbConsentAdapter(db).list(str(user.id))
     assert len(items) == 5
-    assert all(i["granted"] is False and i["state"] == "not_granted" for i in items)
-    assert all(i["label"] for i in items), "每项都要有人话文案"
+    assert all(i.granted is False and i.state == "not_granted" for i in items)
+    assert all(i.label for i in items), "每项都要有人话文案"
 
 
 def test_consent_grant_then_revoke_no_rewind(db_user):
     """决策2：撤回不倒流——行保留 state=revoked，不物理删除。"""
     db, user = db_user
-    consent_svc.set_consent(db, str(user.id), "model_training", True)
-    assert consent_svc.is_granted(db, str(user.id), "model_training")
-    consent_svc.set_consent(db, str(user.id), "model_training", False)
-    assert not consent_svc.is_granted(db, str(user.id), "model_training")
+    DbConsentAdapter(db).set(str(user.id), "model_training", True)
+    assert DbConsentAdapter(db).is_granted(str(user.id), "model_training")
+    DbConsentAdapter(db).set(str(user.id), "model_training", False)
+    assert not DbConsentAdapter(db).is_granted(str(user.id), "model_training")
     row = db.execute(
         select(ConsentGrant).where(
             ConsentGrant.user_id == str(user.id), ConsentGrant.scope == "model_training"
@@ -75,7 +75,7 @@ def test_consent_unknown_scope_rejected(db_user):
     """未知 scope 必须被拒（白名单），不能静默建一行。"""
     db, user = db_user
     with pytest.raises(ValueError):
-        consent_svc.set_consent(db, str(user.id), "train_my_data_please", True)
+        DbConsentAdapter(db).set(str(user.id), "train_my_data_please", True)
 
 
 def test_consent_api_roundtrip_and_isolation(db_user, make_user):
@@ -95,7 +95,7 @@ def test_consent_api_roundtrip_and_isolation(db_user, make_user):
         finally:
             app.dependency_overrides.clear()
         # B 用户仍是全未授权
-        assert all(not i["granted"] for i in consent_svc.list_consents(db, str(other.id)))
+        assert all(not i.granted for i in DbConsentAdapter(db).list(str(other.id)))
     finally:
         for m in (ConsentGrant, AuditLog):
             db.execute(m.__table__.delete().where(m.user_id == str(other.id)))
@@ -227,7 +227,7 @@ def test_vaulted_content_excluded_from_echo(db_user, monkeypatch):
 def test_audit_records_consent_change(db_user):
     """授权变更写审计，用户可查。"""
     db, user = db_user
-    consent_svc.set_consent(db, str(user.id), "research_analysis", True)
+    DbConsentAdapter(db).set(str(user.id), "research_analysis", True)
     items = list_audit(db, str(user.id))
     assert any(i["action"] == "consent_grant" and i["target"] == "research_analysis" for i in items)
 
@@ -261,7 +261,7 @@ def test_audit_user_visible_and_isolated(db_user, make_user):
 def test_audit_no_sensitive_text_in_detail(db_user):
     """审计不存原文：detail 只有非敏感元数据。"""
     db, user = db_user
-    consent_svc.set_consent(db, str(user.id), "personalization", True)
+    DbConsentAdapter(db).set(str(user.id), "personalization", True)
     rows = db.execute(select(AuditLog).where(AuditLog.user_id == str(user.id))).scalars().all()
     for r in rows:
         blob = str(r.detail or {})
@@ -270,17 +270,24 @@ def test_audit_no_sensitive_text_in_detail(db_user):
 
 # ---------------------------------------------------------------- 端口与注销
 def test_b6_ports_wire_existing_implementations(db_user):
-    """决策6：Export/Lifecycle/Consent/Vault 四端口包住真实现，不是空签名。"""
+    """L2 切片1：ConsentPort 由 infra/consent.py 直接实现（无转发壳）。
+
+    Export/Lifecycle/Vault 三个适配器尚未切片，仍留在 services/b6_ports.py
+    并标注 IN-PLACE；待各自切片落地后按同模式搬入 infra/。
+    """
+    from app.infra.consent import DbConsentAdapter
     from app.ports.ports_extra import ConsentPort, ExportPort, LifecyclePort, VaultPort
-    from app.services.b6_ports import DbConsentPort, DbExportPort, DbLifecyclePort, DbVaultPort
+    from app.services.b6_ports import DbExportPort, DbLifecyclePort, DbVaultPort
 
     db, user = db_user
-    ports = [DbConsentPort(db), DbExportPort(db), DbLifecyclePort(db), DbVaultPort(db)]
-    protocols = [ConsentPort, ExportPort, LifecyclePort, VaultPort]
-    for p, proto in zip(ports, protocols, strict=True):
-        assert isinstance(p, proto), f"{type(p).__name__} 未实现 {proto.__name__}"
-    cp = ports[0]
-    assert cp.get(str(user.id), "model_training") == "not_granted"
+    assert isinstance(DbConsentAdapter(db), ConsentPort), "consent 实现必须在 infra 且实现 L2 契约"
+    for impl, proto in (
+        (DbExportPort(db), ExportPort),
+        (DbLifecyclePort(db), LifecyclePort),
+        (DbVaultPort(db), VaultPort),
+    ):
+        assert isinstance(impl, proto), f"{type(impl).__name__} 未实现 {proto.__name__}"
+    assert DbConsentAdapter(db).get(str(user.id), "model_training") == "not_granted"
 
 
 def test_lifecycle_port_restore(db_user):
@@ -304,7 +311,7 @@ def test_account_purge_clears_b6_tables(db_user):
     db, user = db_user
     uid = str(user.id)
     record_audit(db, uid, action="export_requested", target="json")
-    consent_svc.set_consent(db, uid, "model_training", True)
+    DbConsentAdapter(db).set(uid, "model_training", True)
     c = _content(db, uid)
     vault_svc.lock_content(db, uid, c.id)
     db.commit()

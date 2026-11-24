@@ -17,6 +17,8 @@ from app.api.deps import agent_service_user
 from app.db.models import User, UserProfile
 from app.db.session import get_db
 from app.domain.person import PersonRuleError, create_person, list_persons
+from app.infra.consent import get_consent_port
+from app.ports.ports_extra import ConsentPort
 from app.schemas.agent_digest import (
     AgentDigestOut,
     AgentDigestSection,
@@ -54,6 +56,7 @@ def _person_out(row) -> PersonAgentOut:
 )
 def agent_profile_digest(
     person_id: str = Query(..., min_length=1, max_length=64),
+    consent: ConsentPort = Depends(get_consent_port),
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
 ):
@@ -63,12 +66,11 @@ def agent_profile_digest(
     status; only a missing service token is an error. This endpoint must never
     answer 4xx just because the user has no profile yet (45 §6.1).
     """
-    from app.services.consent import is_granted
     from app.services.profile_digest import build_agent_digest
 
     # B6 用途授权：画像投影属 personalization 用途，未授权时不给 Agent 画像内容。
     # 默认不勾 ⇒ 存量用户升级后 Agent 暂时拿不到画像，须在设置里主动开启（产品拍板 2026-11-24）。
-    if not is_granted(db, str(user.id), "personalization"):
+    if not consent.is_granted(str(user.id), "personalization"):
         return ApiResponse(data=AgentDigestOut(
             status="unavailable",
             text="用户未授权个性化画像用途",
@@ -95,6 +97,7 @@ def agent_profile_digest(
 )
 def create_person_for_agent(
     req: PersonAgentCreate,
+    consent: ConsentPort = Depends(get_consent_port),
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
 ):
@@ -104,8 +107,7 @@ def create_person_for_agent(
     ``user_confirmed|imported`` and never parses ``memories.people`` here.
     """
     # B6 用途授权：人物关系属 personalization 用途，未授权不得新建（与 list/digest 同闸）
-    from app.services.consent import is_granted
-    if not is_granted(db, str(user.id), "personalization"):
+    if not consent.is_granted(str(user.id), "personalization"):
         raise HTTPException(status_code=403, detail={"code": "CONSENT_REQUIRED",
                                                       "message": "未授权个性化画像用途"})
     try:
@@ -262,13 +264,13 @@ def delete_memory_for_agent(
 def list_persons_for_agent(
     person_id: str = Query("", max_length=64),
     limit: int = Query(50, ge=1, le=100),
+    consent: ConsentPort = Depends(get_consent_port),
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
 ):
     """List only live, user-confirmed persons for the on-behalf account."""
     # B6 用途授权：人物关系属 personalization 用途；未授权不返回任何 person。
-    from app.services.consent import is_granted
-    if not is_granted(db, str(user.id), "personalization"):
+    if not consent.is_granted(str(user.id), "personalization"):
         return ApiResponse(data=[])
     rows = list_persons(db, user.id, limit=limit)
     # person_id 查询参数此前声明却未使用（审判 nail）：传入时只回该人。
