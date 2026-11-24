@@ -9,6 +9,15 @@
 
 ---
 
+### 2026-11-25 03:22 · commit 26983db · ts=1795548130
+- **错误**：infra/person.py 里 list/create 各定义两次，Python 后者覆盖前者掩盖问题
+- **根因**：早先用 Python 字符串替换编辑时误插入重复方法；测试全绿因为行为一致，静态检查(ruff)也不报重复方法
+- **修复**：L3 返工时人工通读发现并删除重复；教训：大段字符串替换后要通读文件确认结构，不能只靠测试绿灯
+- **相关文件**：-
+- **教训**：（无）
+
+---
+
 ### 2026-11-25 02:34 · commit 19dfb16 · ts=1795545268
 - **错误**：sensitive_words.py 从 services/external 搬到 infra 后 8 个黑名单 URL 测试失败
 - **根因**：_DATA_DIR 用 Path(__file__).parent×4 定位 backend/data/sensitive；从 app/services/external（深2层）搬到 app/infra（深1层）后少一层，指向项目根的 data/sensitive（不存在）→ 黑名单静默失效

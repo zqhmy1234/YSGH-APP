@@ -1,4 +1,7 @@
-"""B5-03 content_persons 关系回填（2026-11-24 收口）。
+"""L3 业务规则：B5-03 content_persons 关系回填（2026-11-25 从 domain 上移）。
+
+从 domain/person/backfill.py 上移：这是业务规则（只关联用户确认的人、
+确定性子串匹配、不推断新人），归 L3；L0 adapter 退回纯 person 表写入。
 
 边界（严格）：
   - 只关联**用户已确认存在**的 Person（create_person 的 user_confirmed/imported），
@@ -15,18 +18,18 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.db.models import Content
-from app.db.models.person import ContentPerson, Person
+from app.db.models.person import ContentPerson
 from app.infra.query_helpers import alive_clause
 
 
 def backfill_person_contents(
-    db: Session, user_id: str, person: Person, *, limit: int = 500
+    db: Session, user_id: str, *, person_id: str, display_name: str, limit: int = 500
 ) -> int:
     """把用户内容中显式提到该人名字的记录关联到 content_persons。
 
     返回新增关联行数（幂等：重复调用返回 0）。失败不吞异常，由调用方决定降级。
     """
-    name = (person.display_name or "").strip()
+    name = (display_name or "").strip()
     # 单字名/两字常见名会子串误命中大量无关内容（审判 P0：宁可少关联不可错关联）
     if len(name) < 2 or limit <= 0:
         return 0
@@ -48,7 +51,7 @@ def backfill_person_contents(
             insert(ContentPerson)
             .values(
                 content_id=cid,
-                person_id=person.id,
+                person_id=person_id,
                 epistemic="user_confirmed",
                 source="backfill_name",
             )

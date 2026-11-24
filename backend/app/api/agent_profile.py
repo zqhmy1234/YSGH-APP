@@ -6,6 +6,8 @@ token + X-On-Behalf-Of) and are excluded from the public OpenAPI schema.
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -33,6 +35,8 @@ from app.schemas.agent_digest import (
     PersonAgentOut,
 )
 from app.schemas.common import ApiResponse
+
+logger = logging.getLogger(__name__)
 
 router = make_router(prefix="/api/v1", tags=["agent-internal"])
 
@@ -123,7 +127,20 @@ def create_person_for_agent(
         )
     except PersonRuleError as exc:
         raise HTTPException(status_code=422, detail={"code": "PERSON_INVALID", "message": str(exc)}) from exc
-    # 回填（含 savepoint 隔离）已下沉到 PersonPort 适配器；L3 只提交并回 DTO。
+    # B5-03 回填是 L3 业务规则（api/rules/person.py）——显式调用，规则可见。
+    # savepoint 隔离：回填失败只回滚 savepoint，不撤销刚 flush 的 Person（审判 P0）。
+    try:
+        from app.api.rules.person import backfill_person_contents
+
+        with db.begin_nested():
+            backfill_person_contents(
+                db,
+                str(user.id),
+                person_id=row.person_id,
+                display_name=row.display_name,
+            )
+    except Exception:  # noqa: BLE001 —— 回填失败只回滚 savepoint，Person 保留
+        logger.warning("B5-03 person backfill failed for person=%s", row.person_id, exc_info=True)
     db.commit()
     return ApiResponse(data=_person_out(row))
 

@@ -17,8 +17,8 @@ from sqlalchemy.orm import Session
 from app.db.models import Person as PersonRow
 from app.db.session import get_db
 from app.domain.person import create_person, list_persons, soft_delete_person
-from app.ports.person import Person, PersonPort
 from app.infra.query_helpers import alive_clause  # 结构棘轮：软删过滤走公共 helper
+from app.ports.person import Person, PersonPort
 
 
 def _to_dto(row: PersonRow) -> Person:
@@ -77,20 +77,7 @@ class DbPersonAdapter:
             source=source,
             epistemic=epistemic,
         )
-        # B5-03：确认 person 后回填历史内容的显式名字关联。必须 savepoint 隔离：
-        # 回填失败只回滚 savepoint，不能撤销刚 flush 的 Person（审判 P0）。
-        # 这段需要 ORM row，属于 port 实现细节，L3 只认 DTO。
-        import logging
-
-        from app.domain.person.backfill import backfill_person_contents
-
-        try:
-            with self._db.begin_nested():
-                backfill_person_contents(self._db, user_id, row)
-        except Exception:  # noqa: BLE001
-            logging.getLogger(__name__).warning(
-                "B5-03 person backfill failed for person=%s", row.id, exc_info=True
-            )
+        # B5-03 回填是 L3 业务规则（api/rules/person.py），由端点显式调用。
         return _to_dto(row)
 
     def soft_delete(self, user_id: str, person_id: str) -> bool:
