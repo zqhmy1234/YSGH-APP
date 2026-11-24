@@ -276,16 +276,16 @@ def test_b6_ports_wire_existing_implementations(db_user):
     """
     from app.infra.consent import DbConsentAdapter
     from app.infra.export import DbExportAdapter
+    from app.infra.lifecycle import DbLifecycleAdapter
     from app.infra.vault import DbVaultAdapter
     from app.ports.ports_extra import ConsentPort, ExportPort, LifecyclePort, VaultPort
-    from app.services.b6_ports import DbLifecyclePort
 
     db, user = db_user
     for impl, proto in (
         (DbConsentAdapter(db), ConsentPort),
         (DbVaultAdapter(db), VaultPort),
         (DbExportAdapter(db), ExportPort),
-        (DbLifecyclePort(db), LifecyclePort),
+        (DbLifecycleAdapter(db), LifecyclePort),
     ):
         assert isinstance(impl, proto), f"{type(impl).__name__} 未实现 {proto.__name__}"
     assert DbConsentAdapter(db).get(str(user.id), "model_training") == "not_granted"
@@ -293,15 +293,15 @@ def test_b6_ports_wire_existing_implementations(db_user):
 
 def test_lifecycle_port_restore(db_user):
     """审判修正：LifecyclePort 补 restore，与已有 DELETE/restore 能力对齐。"""
-    from app.services.b6_ports import DbLifecyclePort
+    from app.infra.lifecycle import DbLifecycleAdapter
 
     db, user = db_user
-    port = DbLifecyclePort(db)
+    port = DbLifecycleAdapter(db)
     assert port.purge_status(str(user.id)) == "done"  # 未注销
-    until = port.request_delete(str(user.id))
-    assert until
+    receipt = port.request_delete(str(user.id))
+    assert receipt.ok() and receipt.undo_until
     assert port.purge_status(str(user.id)) == "scheduled"  # 30 天窗口内
-    assert port.restore(str(user.id)) is True
+    assert port.restore(str(user.id)).ok()
     assert port.purge_status(str(user.id)) == "done"
 
 

@@ -22,11 +22,9 @@ from app.core.errors import (
 )
 from app.db.models import User
 from app.db.session import get_db
-from app.domain.memory.purge import (
-    account_undo_until,
-    request_account_purge,
-    restore_account_purge,
-)
+from app.domain.memory.purge import account_undo_until
+from app.infra.lifecycle import get_lifecycle_port
+from app.ports.ports_extra import LifecyclePort
 from app.schemas.common import ApiResponse
 from app.schemas.user import AccountStateOut, UserDeletionIn, UserMeOut
 
@@ -77,16 +75,15 @@ def users_me(user: User = Depends(get_current_user_or_pending_deletion)):
 @router.delete("/me", response_model=ApiResponse[AccountStateOut])
 def users_request_deletion(
     payload: UserDeletionIn,
+    lifecycle: LifecyclePort = Depends(get_lifecycle_port),
     user: User = Depends(get_current_user_or_pending_deletion),
     db: Session = Depends(get_db),
 ):
     """申请注销（幂等）：必须显式 `{"confirm":"delete"}`；30 天内不物理删除。"""
     del payload  # 只用于强制客户端显式确认，值由 Literal 校验
-    from app.infra.audit import record_audit
-    record_audit(db, str(user.id), action="account_purge_requested", target="account")
-
-    receipt = request_account_purge(db, str(user.id), actor_id=str(user.id))
-    if receipt.status == "failed":
+    # 审计由 port 适配器统一记录（独立入口自带），L3 不再重复记
+    receipt = lifecycle.request_delete(str(user.id))
+    if not receipt.ok():
         raise ApiError(ERR_USER_001, "账号注销处理失败，请稍后重试", http=500)
     db.refresh(user)
     return ApiResponse(data=_account_state(user, receipt.undo_until))
@@ -94,15 +91,13 @@ def users_request_deletion(
 
 @router.post("/me/restore", response_model=ApiResponse[AccountStateOut])
 def users_restore_account(
+    lifecycle: LifecyclePort = Depends(get_lifecycle_port),
     user: User = Depends(get_current_user_or_pending_deletion),
     db: Session = Depends(get_db),
 ):
     """撤销注销：恢复软删内容与账号；窗口过期由依赖返回 410 USER_002。"""
-    from app.infra.audit import record_audit
-    record_audit(db, str(user.id), action="account_restored", target="account")
-
-    receipt = restore_account_purge(db, str(user.id))
-    if receipt.status == "failed":
+    receipt = lifecycle.restore(str(user.id))
+    if not receipt.ok():
         if "undo_window_expired" in receipt.warnings:
             raise ApiError(ERR_USER_002, "账号注销恢复窗口已过", http=410)
         if "no_pending_account_purge" in receipt.warnings:

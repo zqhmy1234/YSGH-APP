@@ -48,6 +48,10 @@ def test_payload_is_structured_dto(db_user):
     assert data["schema_version"] == payload.schema_version
     assert len(data["contents"]) == len(payload.contents)
     assert "exported_at" in data and "next_cursor" in data
+    # 审判 P1：UTC 时间必须是 Z 后缀，与 api/export.py::_json_default 同口径
+    assert data["exported_at"].endswith("Z"), (
+        f"exported_at 格式回归：{data['exported_at']}（应为 ...Z，不是 +00:00）"
+    )
 
 
 # ---- 3 negative probes -------------------------------------------------- #

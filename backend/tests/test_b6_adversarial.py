@@ -627,14 +627,14 @@ def test_export_port_page_shape(db_user):
 # =========================================================================== #
 def test_request_delete_keeps_b6_tables(db_user):
     """30 天撤销窗口内，注销申请不得清空 B6 三表（否则无法恢复用户偏好）。"""
-    from app.services.b6_ports import DbLifecyclePort
+    from app.infra.lifecycle import DbLifecycleAdapter
 
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
     DbConsentAdapter(db).set(uid, "model_training", True)
     DbVaultAdapter(db).lock(uid, c.id)
-    assert DbLifecyclePort(db).request_delete(uid)
+    assert DbLifecycleAdapter(db).request_delete(uid).ok()
     assert _fresh_count(ConsentGrant, uid) == 1
     assert _fresh_count(VaultEntry, uid) == 1
     assert _fresh_count(AuditLog, uid) >= 1
@@ -642,16 +642,16 @@ def test_request_delete_keeps_b6_tables(db_user):
 
 def test_restore_keeps_b6_tables(db_user):
     """撤销注销后，B6 三表状态原样保留。"""
-    from app.services.b6_ports import DbLifecyclePort
+    from app.infra.lifecycle import DbLifecycleAdapter
 
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
     DbConsentAdapter(db).set(uid, "research_analysis", True)
     DbVaultAdapter(db).lock(uid, c.id)
-    port = DbLifecyclePort(db)
+    port = DbLifecycleAdapter(db)
     port.request_delete(uid)
-    assert port.restore(uid) is True
+    assert port.restore(uid).ok()
     assert DbConsentAdapter(db).is_granted(uid, "research_analysis")
     assert c.id in DbVaultAdapter(db).locked_ids(uid)
     assert _fresh_count(AuditLog, uid) >= 1
@@ -667,12 +667,12 @@ def test_lifecycle_port_must_emit_audit(db_user, direction):
     上层入口，绕过它即可做无审计的注销/恢复，审计白名单
     （audit.py:23）形同虚设。
     """
-    from app.services.b6_ports import DbLifecyclePort
+    from app.infra.lifecycle import DbLifecycleAdapter
 
     db, user = db_user
     uid = str(user.id)
     _content(db, uid)  # 让 request_delete 有内容可软删
-    port = DbLifecyclePort(db)
+    port = DbLifecycleAdapter(db)
     action = "account_purge_requested" if direction == "request_delete" else "account_restored"
     if direction == "restore":
         port.request_delete(uid)

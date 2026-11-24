@@ -105,11 +105,28 @@ class VaultPort(Protocol):
     def list(self, user_id: str, *, limit: int = 100) -> tuple[VaultItemView, ...]: ...
 
 
+# --- lifecycle contract (L2, slice 4) ------------------------------------- #
+# 原 §3.2 契约 request_delete()->str / purge_status(request_id) 与实现错配：
+# 真实实现按 user_id 操作，且 L3 需要 receipt.warnings 做 410/409/500 映射，
+# 压成 str/bool 会丢失信息（审判同款契约谎言）。改为结构化 receipt。
+@dataclass(frozen=True)
+class LifecycleReceipt:
+    status: Literal["done", "failed"]
+    warnings: tuple[str, ...] = ()
+    undo_until: Any = None
+    restored: bool = False
+
+    def ok(self) -> bool:
+        return self.status == "done"
+
+
 @runtime_checkable
 class LifecyclePort(Protocol):
-    def request_delete(self, user_id: str) -> str: ...
+    def request_delete(self, user_id: str) -> LifecycleReceipt: ...
 
-    def purge_status(self, request_id: str) -> Literal["scheduled", "purging", "done", "failed"]: ...
+    def restore(self, user_id: str) -> LifecycleReceipt: ...
+
+    def purge_status(self, user_id: str) -> Literal["scheduled", "purging", "done", "failed"]: ...
 
 
 # --- export contract (L2, slice 3) ---------------------------------------- #

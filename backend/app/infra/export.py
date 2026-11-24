@@ -405,12 +405,17 @@ class DbExportAdapter:
         )
         # datetime → ISO 字符串（契约层 DTO 不暴露 datetime 实现细节）
         exported_at = raw.get("exported_at")
+        # 与 api/export.py::_json_default 同口径：UTC 用 Z 后缀（客户端契约）。
+        # 审判 P1：DTO 直接 isoformat() 会输出 +00:00，破坏响应一致性。
+        if hasattr(exported_at, "isoformat"):
+            exported_str = exported_at.isoformat()
+            if getattr(exported_at, "tzinfo", None) is not None and exported_str.endswith("+00:00"):
+                exported_str = exported_str[:-6] + "Z"
+        else:
+            exported_str = str(exported_at or "")
         return ExportPayload(
             schema_version=str(raw.get("schema_version") or "1.0"),
-            exported_at=(
-                exported_at.isoformat() if hasattr(exported_at, "isoformat")
-                else str(exported_at or "")
-            ),
+            exported_at=exported_str,
             user_id_hashed=str(raw.get("user_id_hashed") or ""),
             contents=tuple(raw.get("contents") or ()),
             events=tuple(raw.get("events") or ()),
