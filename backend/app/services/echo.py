@@ -226,8 +226,8 @@ def _select_candidate(db: Session, user_id: str, *, today: date, now_local: date
     ).scalars().all()
     exclusions = _load_exclusions(db, user_id, today)
     # B6 保险箱：锁住的内容不进回响候选（访问入口过滤）
-    from app.services.vault import locked_content_ids
-    vaulted = locked_content_ids(db, user_id)
+    from app.infra.vault import DbVaultAdapter
+    vaulted = DbVaultAdapter(db).locked_ids(user_id)
 
     for content in rows:
         fp = _fingerprint(content.id)

@@ -291,8 +291,8 @@ def _search_impl(q: SearchQuery, db=None, user_id: str | None = None, collection
     # Agent 端共用 rag_search，这一处即覆盖两条入口；放在 total 计算之前，
     # 保证分页总数也不泄露被锁内容的存在。
     if db is not None and user_id:
-        from app.services.vault import locked_content_ids
-        vaulted = locked_content_ids(db, user_id)
+        from app.infra.vault import DbVaultAdapter
+        vaulted = DbVaultAdapter(db).locked_ids(user_id)
         if vaulted:
             hits = [h for h in hits if str(getattr(h, "content_id", "")) not in vaulted]
     if filters.get("person_id"):

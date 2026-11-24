@@ -1,8 +1,7 @@
 """B6 端口适配器（IN-PLACE，逐切片迁往 infra/）。
 
-L2 切片1（ConsentPort）已完成：实现搬入 app/infra/consent.py，DbConsentPort
-转发壳已删除。剩余三个仍在此处，标注 IN-PLACE，待各自切片按同模式迁出：
-  VaultPort    → services/vault.py（IN-PLACE）
+L2 切片 1/2（ConsentPort、VaultPort）已完成：实现搬入 app/infra/，
+转发壳已删除。剩余两个仍在此处，标注 IN-PLACE，待各自切片按同模式迁出：
   ExportPort   → services/export.py（IN-PLACE）
   LifecyclePort→ domain/memory/purge.py（IN-PLACE）
 
@@ -19,35 +18,8 @@ from sqlalchemy.orm import Session
 
 from app.db.models import User
 from app.domain.memory.purge import account_undo_until, request_account_purge, restore_account_purge
-from app.ports.ports_extra import ExportPage, PortUnavailable
-from app.services import vault as vault_svc
+from app.ports.ports_extra import ExportPage
 from app.services.export import build_export_payload
-
-
-class DbVaultPort:
-    """保险箱端口实现：lock/unlock 内容级锁定。
-
-    L2 原签名 lock(user_id) 是整账号锁，与拍板的「一条条锁」不符——这里按
-    内容 id 实现；不传 content_id 时抛 PortUnavailable（不假装账号级锁可用）。
-    """
-
-    def __init__(self, db: Session):
-        self._db = db
-
-    def lock(self, user_id: str, content_id: str | None = None) -> None:
-        if content_id is None:
-            raise PortUnavailable("账号级锁已改为内容级：必须传 content_id")
-        vault_svc.lock_content(self._db, user_id, content_id)
-
-    def unlock(
-        self, user_id: str, key: str, content_id: str | None = None
-    ) -> Literal["ok", "wrong_key", "unavailable"]:
-        if content_id is None:
-            return "unavailable"
-        result = vault_svc.unlock_content(self._db, user_id, content_id, key)
-        if result["ok"]:
-            return "ok"
-        return "wrong_key" if result["reason"] == "wrong_key" else "unavailable"
 
 
 class DbExportPort:
@@ -107,4 +79,4 @@ class DbLifecyclePort:
         return "scheduled" if until > datetime.now(UTC) else "purging"
 
 
-__all__ = ["DbVaultPort", "DbExportPort", "DbLifecyclePort"]  # IN-PLACE; consent → infra/consent.py
+__all__ = ["DbExportPort", "DbLifecyclePort"]  # IN-PLACE; consent/vault → infra/

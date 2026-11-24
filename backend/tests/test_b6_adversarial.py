@@ -24,6 +24,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import app.infra.vault as vault_infra
 import pytest
 from app.api import deps
 from app.db.models import (
@@ -37,9 +38,9 @@ from app.db.models import (
 )
 from app.db.session import SessionLocal
 from app.infra.consent import DbConsentAdapter
+from app.infra.vault import DbVaultAdapter
 from app.main import app
 from app.ports.ports_extra import VALID_CONSENT_SCOPES
-from app.services import vault as vault_svc
 from app.services.audit import AUDIT_ACTIONS, list_audit
 from app.services.export import build_export_payload, encode_cursor
 from fastapi.testclient import TestClient
@@ -129,16 +130,16 @@ def test_unlock_token_replay_after_relock_must_fail(db_user, prior_cycles):
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
-    vault_svc.lock_content(db, uid, c.id)
-    first_token = vault_svc.unlock_token_for(db, uid, c.id)
+    DbVaultAdapter(db).lock(uid, c.id)
+    first_token = DbVaultAdapter(db).token(uid, c.id)
     cur = first_token
     for _ in range(prior_cycles):
-        assert vault_svc.unlock_content(db, uid, c.id, cur)["ok"] is True
-        vault_svc.lock_content(db, uid, c.id)
-        cur = vault_svc.unlock_token_for(db, uid, c.id)
+        assert DbVaultAdapter(db).unlock(uid, c.id, cur) == "ok"
+        DbVaultAdapter(db).lock(uid, c.id)
+        cur = DbVaultAdapter(db).token(uid, c.id)
     # 首轮签发的令牌被留用到后续轮次：必须失效
-    res = vault_svc.unlock_content(db, uid, c.id, first_token)
-    assert res["ok"] is False, (
+    res = DbVaultAdapter(db).unlock(uid, c.id, first_token)
+    assert res == "wrong_key", (
         f"解锁令牌在 {prior_cycles} 次轮次后重放仍成功（token 与 user/content 绑定的确定性 HMAC，"
         "无轮次/过期语义）；vault.py:28-32"
     )
@@ -151,12 +152,12 @@ def test_cross_user_token_cannot_unlock_other_users_vault(db_user, make_user):
     try:
         uid, oid = str(user.id), str(other.id)
         mine, foreign = _content(db, uid, "我的"), _content(db, oid, "别人的")
-        vault_svc.lock_content(db, uid, mine.id)
-        vault_svc.lock_content(db, oid, foreign.id)
-        token_a = vault_svc.unlock_token_for(db, uid, mine.id)
-        res = vault_svc.unlock_content(db, oid, foreign.id, token_a)
-        assert res == {"ok": False, "reason": "wrong_key"}
-        assert foreign.id in vault_svc.locked_content_ids(db, oid)
+        DbVaultAdapter(db).lock(uid, mine.id)
+        DbVaultAdapter(db).lock(oid, foreign.id)
+        token_a = DbVaultAdapter(db).token(uid, mine.id)
+        res = DbVaultAdapter(db).unlock(oid, foreign.id, token_a)
+        assert res == "wrong_key"
+        assert foreign.id in DbVaultAdapter(db).locked_ids(oid)
     finally:
         db.execute(Content.__table__.delete().where(Content.user_id == str(other.id)))
         db.execute(VaultEntry.__table__.delete().where(VaultEntry.user_id == str(other.id)))
@@ -172,13 +173,13 @@ def test_cross_user_cannot_unlock_foreign_content_with_own_token(db_user, make_u
     try:
         uid, oid = str(user.id), str(other.id)
         mine, foreign = _content(db, uid), _content(db, oid, "A 的内容")
-        vault_svc.lock_content(db, uid, mine.id)
-        vault_svc.lock_content(db, oid, foreign.id)
-        token_b = vault_svc.unlock_token_for(db, uid, mine.id)
-        res = vault_svc.unlock_content(db, uid, foreign.id, token_b)
-        assert res["ok"] is False
-        assert foreign.id in vault_svc.locked_content_ids(db, oid)
-        assert mine.id in vault_svc.locked_content_ids(db, uid)
+        DbVaultAdapter(db).lock(uid, mine.id)
+        DbVaultAdapter(db).lock(oid, foreign.id)
+        token_b = DbVaultAdapter(db).token(uid, mine.id)
+        res = DbVaultAdapter(db).unlock(uid, foreign.id, token_b)
+        assert res != "ok", "跨用户令牌必须解锁失败（not_locked/wrong_key 均可）"
+        assert foreign.id in DbVaultAdapter(db).locked_ids(oid)
+        assert mine.id in DbVaultAdapter(db).locked_ids(uid)
     finally:
         db.execute(Content.__table__.delete().where(Content.user_id == str(other.id)))
         db.execute(VaultEntry.__table__.delete().where(VaultEntry.user_id == str(other.id)))
@@ -193,10 +194,10 @@ def test_ascii_wrong_key_variants_fail_closed(db_user, bad_key):
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
-    vault_svc.lock_content(db, uid, c.id)
-    res = vault_svc.unlock_content(db, uid, c.id, bad_key)
-    assert res == {"ok": False, "reason": "wrong_key"}
-    assert c.id in vault_svc.locked_content_ids(db, uid)
+    DbVaultAdapter(db).lock(uid, c.id)
+    res = DbVaultAdapter(db).unlock(uid, c.id, bad_key)
+    assert res == "wrong_key"
+    assert c.id in DbVaultAdapter(db).locked_ids(uid)
     assert _audit_count(db, uid, "vault_unlock") == 0
 
 
@@ -213,9 +214,9 @@ def test_non_ascii_key_must_return_wrong_key_not_500(db_user, bad_key):
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
-    vault_svc.lock_content(db, uid, c.id)
-    res = vault_svc.unlock_content(db, uid, c.id, bad_key)
-    assert res["ok"] is False, f"非 ASCII key {bad_key!r} 触发异常而非业务失败；vault.py:70"
+    DbVaultAdapter(db).lock(uid, c.id)
+    res = DbVaultAdapter(db).unlock(uid, c.id, bad_key)
+    assert res == "wrong_key", f"非 ASCII key {bad_key!r} 触发异常而非业务失败；vault.py:70"
 
 
 def test_token_endpoint_never_issues_token_for_foreign_content(db_user, make_user):
@@ -270,7 +271,7 @@ def test_concurrent_lock_same_content_is_idempotent(db_user):
     try:
         def work(session):
             try:
-                vault_svc.lock_content(session, uid, c.id)
+                DbVaultAdapter(session).lock(uid, c.id)
             except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
 
@@ -295,10 +296,10 @@ def test_sequential_double_unlock_has_no_second_audit(db_user):
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
-    vault_svc.lock_content(db, uid, c.id)
-    key = vault_svc.unlock_token_for(db, uid, c.id)
-    assert vault_svc.unlock_content(db, uid, c.id, key)["ok"] is True
-    assert vault_svc.unlock_content(db, uid, c.id, key) == {"ok": False, "reason": "not_locked"}
+    DbVaultAdapter(db).lock(uid, c.id)
+    key = DbVaultAdapter(db).token(uid, c.id)
+    assert DbVaultAdapter(db).unlock(uid, c.id, key) == "ok"
+    assert DbVaultAdapter(db).unlock(uid, c.id, key) == "not_locked"
     assert _audit_count(db, uid, "vault_unlock") == 1
 
 
@@ -311,14 +312,14 @@ def test_regrant_lifecycle_all_scopes(db_user, scope):
     db, user = db_user
     uid = str(user.id)
     first = DbConsentAdapter(db).set(uid, scope, True)
-    assert first["state"] == "granted" and first["granted"] is True
+    assert first.state == "ok" and first.granted is True
     row_id = db.execute(
         select(ConsentGrant).where(ConsentGrant.user_id == uid, ConsentGrant.scope == scope)
     ).scalar_one().id
     DbConsentAdapter(db).set(uid, scope, False)
     assert not DbConsentAdapter(db).is_granted(uid, scope)
     again = DbConsentAdapter(db).set(uid, scope, True)
-    assert again["granted"] is True
+    assert again.granted is True
     assert DbConsentAdapter(db).get(uid, scope) == "ok"
     row = db.get(ConsentGrant, row_id)
     assert row.revoked_at is None, "重新授予必须清掉 revoked_at"
@@ -399,9 +400,9 @@ def test_audit_failure_must_rollback_vault_lock(db_user, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("audit store down")
 
-    monkeypatch.setattr(vault_svc, "record_audit", boom)
+    monkeypatch.setattr(vault_infra, "record_audit", boom)
     with pytest.raises(RuntimeError):
-        vault_svc.lock_content(db, uid, c.id)
+        DbVaultAdapter(db).lock(uid, c.id)
     db.commit()
     leaked = _fresh_count(VaultEntry, uid, content_id=c.id)
     assert leaked == 0, "审计失败后锁定条目仍被提交，审计可绕过；vault.py:55-60"
@@ -417,15 +418,15 @@ def test_audit_failure_must_rollback_vault_unlock(db_user, monkeypatch):
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
-    vault_svc.lock_content(db, uid, c.id)
-    key = vault_svc.unlock_token_for(db, uid, c.id)
+    DbVaultAdapter(db).lock(uid, c.id)
+    key = DbVaultAdapter(db).token(uid, c.id)
 
     def boom(*args, **kwargs):
         raise RuntimeError("audit store down")
 
-    monkeypatch.setattr(vault_svc, "record_audit", boom)
+    monkeypatch.setattr(vault_infra, "record_audit", boom)
     with pytest.raises(RuntimeError):
-        vault_svc.unlock_content(db, uid, c.id, key)
+        DbVaultAdapter(db).unlock(uid, c.id, key)
     db.commit()
     s = SessionLocal()
     try:
@@ -517,7 +518,7 @@ def test_pagination_with_vault_filter_no_loss_no_duplicate(db_user, monkeypatch,
     monkeypatch.setattr(export_svc, "EXPORT_MAX_PER_TYPE", 2)
     contents = [_content(db, uid, f"memo-{i}") for i in range(5)]
     locked = contents[locked_pos]
-    vault_svc.lock_content(db, uid, locked.id)
+    DbVaultAdapter(db).lock(uid, locked.id)
 
     seen: list[str] = []
     cursor = None
@@ -556,7 +557,7 @@ def test_locked_content_leaks_via_events_and_corrections(db_user):
     db.add(EventItem(event_id=ev.id, content_id=c.id))
     db.add(CorrectionLog(user_id=uid, content_id=c.id, new_label="隐私", source="active"))
     db.commit()
-    vault_svc.lock_content(db, uid, c.id)
+    DbVaultAdapter(db).lock(uid, c.id)
 
     payload = build_export_payload(db, uid)
     blob = json.dumps(payload, default=str, ensure_ascii=False)
@@ -580,7 +581,7 @@ def test_locked_photo_has_no_download_url(db_user, monkeypatch):
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid, content_type="photo", cos_key="photos/secret.jpg")
-    vault_svc.lock_content(db, uid, c.id)
+    DbVaultAdapter(db).lock(uid, c.id)
     payload = build_export_payload(db, uid, include_media_links=True)
     blob = json.dumps(payload, default=str)
     assert c.id not in blob and "photos/secret.jpg" not in blob
@@ -598,9 +599,9 @@ def test_unlocked_photo_media_link_restored(db_user, monkeypatch):
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid, content_type="photo", cos_key="photos/open.jpg")
-    vault_svc.lock_content(db, uid, c.id)
-    key = vault_svc.unlock_token_for(db, uid, c.id)
-    vault_svc.unlock_content(db, uid, c.id, key)
+    DbVaultAdapter(db).lock(uid, c.id)
+    key = DbVaultAdapter(db).token(uid, c.id)
+    DbVaultAdapter(db).unlock(uid, c.id, key)
     payload = build_export_payload(db, uid, include_media_links=True)
     item = next(i for i in payload["contents"] if i["content_id"] == c.id)
     assert "photos/open.jpg" in (item.get("download_url") or "")
@@ -631,7 +632,7 @@ def test_request_delete_keeps_b6_tables(db_user):
     uid = str(user.id)
     c = _content(db, uid)
     DbConsentAdapter(db).set(uid, "model_training", True)
-    vault_svc.lock_content(db, uid, c.id)
+    DbVaultAdapter(db).lock(uid, c.id)
     assert DbLifecyclePort(db).request_delete(uid)
     assert _fresh_count(ConsentGrant, uid) == 1
     assert _fresh_count(VaultEntry, uid) == 1
@@ -646,12 +647,12 @@ def test_restore_keeps_b6_tables(db_user):
     uid = str(user.id)
     c = _content(db, uid)
     DbConsentAdapter(db).set(uid, "research_analysis", True)
-    vault_svc.lock_content(db, uid, c.id)
+    DbVaultAdapter(db).lock(uid, c.id)
     port = DbLifecyclePort(db)
     port.request_delete(uid)
     assert port.restore(uid) is True
     assert DbConsentAdapter(db).is_granted(uid, "research_analysis")
-    assert c.id in vault_svc.locked_content_ids(db, uid)
+    assert c.id in DbVaultAdapter(db).locked_ids(uid)
     assert _fresh_count(AuditLog, uid) >= 1
 
 
@@ -691,7 +692,7 @@ def test_purge_clears_all_b6_rows(db_user):
         DbConsentAdapter(db).set(uid, scope, True)
     for _ in range(3):
         c = _content(db, uid)
-        vault_svc.lock_content(db, uid, c.id)
+        DbVaultAdapter(db).lock(uid, c.id)
     flush = db.execute(select(func.count()).select_from(AuditLog).where(AuditLog.user_id == uid)).scalar()
     assert flush >= 3
     purge_memory_layers(db, uid)
@@ -801,7 +802,7 @@ def test_service_note_length_must_match_api_limit(db_user):
     uid = str(user.id)
     c = _content(db, uid)
     with pytest.raises(ValueError):
-        vault_svc.lock_content(db, uid, c.id, note="x" * 201)
+        DbVaultAdapter(db).lock(uid, c.id, note="x" * 201)
 
 
 def test_regrant_clears_revoked_at_and_refreshes_granted_at(db_user):
@@ -809,11 +810,11 @@ def test_regrant_clears_revoked_at_and_refreshes_granted_at(db_user):
     db, user = db_user
     uid = str(user.id)
     first = DbConsentAdapter(db).set(uid, "support_access", True)
-    t0 = first["updated_at"]
+    t0 = first.updated_at
     DbConsentAdapter(db).set(uid, "support_access", False)
     second = DbConsentAdapter(db).set(uid, "support_access", True)
-    assert second["granted"] is True
-    assert second["updated_at"] >= t0
+    assert second.granted is True
+    assert second.updated_at >= t0
     row = db.execute(
         select(ConsentGrant).where(
             ConsentGrant.user_id == uid, ConsentGrant.scope == "support_access"
@@ -847,8 +848,8 @@ def test_vault_list_limit_boundary(db_user, limit):
     uid = str(user.id)
     for _ in range(3):
         c = _content(db, uid)
-        vault_svc.lock_content(db, uid, c.id)
-    assert len(vault_svc.list_vault(db, uid, limit=limit)) == min(3, limit)
+        DbVaultAdapter(db).lock(uid, c.id)
+    assert len(DbVaultAdapter(db).list(uid, limit=limit)) == min(3, limit)
 
 
 # =========================================================================== #
@@ -924,11 +925,11 @@ def test_success_envelope_uniform(db_user, case):
     uid = str(user.id)
     c = _content(db, uid)
     if name in ("vault_lock", "vault_token", "vault_unlock"):
-        vault_svc.lock_content(db, uid, c.id)
+        DbVaultAdapter(db).lock(uid, c.id)
     if payload == "<CID>":
         payload = {"content_id": c.id, "note": "ok"}
     if payload == "<UNLOCK>":
-        payload = {"content_id": c.id, "key": vault_svc.unlock_token_for(db, uid, c.id)}
+        payload = {"content_id": c.id, "key": DbVaultAdapter(db).token(uid, c.id)}
     path = path.replace("<CID>", c.id)
     r = _client(user).request(method, path, json=payload if isinstance(payload, dict) else None)
     assert r.status_code == 200, r.text[:200]

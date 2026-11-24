@@ -74,16 +74,35 @@ class ConsentPort(Protocol):
 
     def is_granted(self, user_id: str, scope: str) -> bool: ...
 
-    def set(self, user_id: str, scope: str, granted: bool) -> None: ...
+    def set(self, user_id: str, scope: str, granted: bool) -> ConsentGrantView: ...
 
     def list(self, user_id: str) -> tuple[ConsentGrantView, ...]: ...
 
 
+# --- vault contract (L2, slice 2) ----------------------------------------- #
+# 原 §3.2 写的是账号级 lock(user_id)，与 B6 拍板的「一条条锁」不符——按真实
+# 实现与 trust API 修正为内容级 5 方法；账号级锁不提供（不伪造可用）。
+@dataclass(frozen=True)
+class VaultItemView:
+    content_id: str
+    created_at: str
+    note: str = ""
+    granted_roles: tuple[str, ...] = ()
+
+
 @runtime_checkable
 class VaultPort(Protocol):
-    def lock(self, user_id: str) -> None: ...
+    def lock(self, user_id: str, content_id: str, *, note: str | None = None) -> dict: ...
 
-    def unlock(self, user_id: str, key: str) -> Literal["ok", "wrong_key", "unavailable"]: ...
+    def unlock(
+        self, user_id: str, content_id: str, key: str
+    ) -> Literal["ok", "wrong_key", "not_locked", "unavailable"]: ...
+
+    def token(self, user_id: str, content_id: str) -> str: ...
+
+    def locked_ids(self, user_id: str) -> frozenset[str]: ...
+
+    def list(self, user_id: str, *, limit: int = 100) -> tuple[VaultItemView, ...]: ...
 
 
 @runtime_checkable

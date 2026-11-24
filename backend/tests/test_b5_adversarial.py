@@ -56,9 +56,9 @@ from app.domain.person.service import (
     validate_epistemic,
 )
 from app.infra.consent import DbConsentAdapter
+from app.infra.vault import DbVaultAdapter
 from app.main import app
 from app.services import export as export_svc
-from app.services import vault as vault_svc
 from app.services.export import build_export_payload, decode_cursor, encode_cursor
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, event, func, select
@@ -215,7 +215,7 @@ def test_read_snapshot_status_with_profile_dimensions(b5env, dimensions, expecte
     if dimensions is not None:
         db.add(UserProfile(user_id=uid, dimensions=dimensions))
         db.commit()
-    snap = read_snapshot(db, uid)
+    snap = read_snapshot(db, uid, vault_port=DbVaultAdapter(db))
     assert snap.status == expected_status
     assert snap.user_id == uid
     assert snap.narrative == () and snap.corrections == () and snap.asset_index == ()
@@ -248,7 +248,7 @@ def test_read_snapshot_layer_filters(b5env, seed, expected_status):
         _correction(db, uid)
     else:
         _content(db, uid, "可索引文本")
-    snap = read_snapshot(db, uid)
+    snap = read_snapshot(db, uid, vault_port=DbVaultAdapter(db))
     assert snap.status == expected_status
     assert snap.note == ("" if expected_status == "ok" else "empty_account")
 
@@ -261,7 +261,7 @@ def test_read_snapshot_narrative_limit_and_recency_order(b5env):
             db, uid, f"叙事-{i}",
             recorded_at=datetime.now(UTC) - timedelta(days=10 - i),
         )
-    snap = read_snapshot(db, uid)
+    snap = read_snapshot(db, uid, vault_port=DbVaultAdapter(db))
     assert len(snap.narrative) == 5
     assert [e.text for e in snap.narrative] == [f"叙事-{i}" for i in (6, 5, 4, 3, 2)]
 
@@ -271,7 +271,7 @@ def test_read_snapshot_correction_limit(b5env):
     db, _user, uid = b5env
     for i in range(12):
         _correction(db, uid, f"值-{i}", created_at=datetime.now(UTC) - timedelta(days=20 - i))
-    snap = read_snapshot(db, uid)
+    snap = read_snapshot(db, uid, vault_port=DbVaultAdapter(db))
     assert len(snap.corrections) == 10
     assert snap.corrections[0].value == "值-11"
 
@@ -281,7 +281,7 @@ def test_read_snapshot_asset_limit(b5env):
     db, _user, uid = b5env
     for i in range(10):
         _content(db, uid, "长" * 250, created_at=datetime.now(UTC) - timedelta(days=30 - i))
-    snap = read_snapshot(db, uid)
+    snap = read_snapshot(db, uid, vault_port=DbVaultAdapter(db))
     assert len(snap.asset_index) == 8
     assert all(len(a["text"]) == 200 for a in snap.asset_index)
 
@@ -298,7 +298,7 @@ def test_read_snapshot_episode_evidence_extraction(b5env, evidence, expected):
     """evidence 中 id/content_id 被投影为字符串元组，其余字段忽略。"""
     db, _user, uid = b5env
     _entry(db, uid, "带证据", evidence=evidence, story_arc="夏天")
-    snap = read_snapshot(db, uid)
+    snap = read_snapshot(db, uid, vault_port=DbVaultAdapter(db))
     assert snap.status == "ok"
     assert snap.narrative[0].evidence == expected
     assert snap.narrative[0].story_arc == "夏天"
@@ -314,7 +314,7 @@ def test_read_snapshot_cross_user_isolation(b5env, make_user):
         _correction(db, oid, "别人的纠错")
         _content(db, oid, "别人的内容")
         _entry(db, uid, "我的叙事")
-        snap = read_snapshot(db, uid)
+        snap = read_snapshot(db, uid, vault_port=DbVaultAdapter(db))
         assert [e.text for e in snap.narrative] == ["我的叙事"]
         assert snap.corrections == () and snap.asset_index == ()
     finally:
@@ -330,7 +330,7 @@ def test_read_snapshot_allows_non_forbidden_sensitivities(b5env, sensitivity):
     """normal 与 sensitive 都进快照，仅 forbidden 被排除。"""
     db, _user, uid = b5env
     _entry(db, uid, "可进快照", sensitivity=sensitivity)
-    assert read_snapshot(db, uid).status == "ok"
+    assert read_snapshot(db, uid, vault_port=DbVaultAdapter(db)).status == "ok"
 
 
 @pytest.mark.parametrize("gate", [False, True])
@@ -339,8 +339,8 @@ def test_read_snapshot_vaulted_asset_filtered(b5env, gate):
     db, _user, uid = b5env
     c = _content(db, uid, "私密文本")
     if gate:
-        vault_svc.lock_content(db, uid, c.id)
-    snap = read_snapshot(db, uid)
+        DbVaultAdapter(db).lock(uid, c.id)
+    snap = read_snapshot(db, uid, vault_port=DbVaultAdapter(db))
     assert (c.id in [a["content_id"] for a in snap.asset_index]) is (not gate)
 
 
@@ -373,7 +373,7 @@ def test_read_snapshot_nail_digest_ok_must_not_claim_empty(b5env):
     db, _user, uid = b5env
     db.add(UserProfile(user_id=uid, dimensions={"identity": "退休教师"}))
     db.commit()
-    snap = read_snapshot(db, uid)
+    snap = read_snapshot(db, uid, vault_port=DbVaultAdapter(db))
     assert snap.status == "ok"
     assert snap.note != "empty_account", (
         "digest=ok 但 note=empty_account；read_model.py:58 vs :139 口径冲突"
@@ -395,8 +395,8 @@ def test_read_snapshot_nail_vaulted_content_must_not_consume_asset_quota(b5env):
         for i in range(10)
     ]
     for c in contents[2:]:  # 锁定 8 条最新的
-        vault_svc.lock_content(db, uid, c.id)
-    snap = read_snapshot(db, uid)
+        DbVaultAdapter(db).lock(uid, c.id)
+    snap = read_snapshot(db, uid, vault_port=DbVaultAdapter(db))
     visible = {c.id for c in contents[:2]}
     assert {a["content_id"] for a in snap.asset_index} == visible, (
         "锁定内容吃掉 limit(8) 配额，未锁的两条被漏掉；read_model.py:105-121"
@@ -984,7 +984,7 @@ def test_nail_export_must_not_leak_vaulted_content_id_in_memory_evidence(b5env):
     """
     db, _user, uid = b5env
     c = _content(db, uid, "锁住的回忆")
-    vault_svc.lock_content(db, uid, c.id)
+    DbVaultAdapter(db).lock(uid, c.id)
     _entry(db, uid, "关于锁定内容的记忆", evidence=[{"type": "content", "id": c.id}])
     page = build_export_payload(db, uid)
     blob = json.dumps(page, default=str, ensure_ascii=False)
@@ -1024,7 +1024,7 @@ def test_memory_agent_snapshot_matches_domain(b5env, seed):
         db.add(UserProfile(user_id=uid, dimensions={"identity": "教师"}))
         db.commit()
     api = _body(_agent_client(user).get("/api/v1/memory/agent"))
-    domain = read_snapshot(db, uid)
+    domain = read_snapshot(db, uid, vault_port=DbVaultAdapter(db))
     assert api["status"] == domain.status
     assert len(api["narrative"]) == len(domain.narrative)
     assert len(api["corrections"]) == len(domain.corrections)
@@ -1069,7 +1069,7 @@ def test_legacy_memories_row_does_not_enter_snapshot(b5env):
     db, _user, uid = b5env
     db.add(Memory(user_id=uid, content="旧版记忆", content_format="text", content_hash="x" * 64, dedup_bucket=1))
     db.commit()
-    snap = read_snapshot(db, uid)
+    snap = read_snapshot(db, uid, vault_port=DbVaultAdapter(db))
     assert snap.status == "insufficient_data"
     assert _fresh_count(Memory, uid) == 1
 

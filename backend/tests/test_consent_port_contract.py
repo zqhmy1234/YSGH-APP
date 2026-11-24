@@ -46,8 +46,9 @@ def test_set_is_idempotent_and_audited(db_user):
     port = DbConsentAdapter(db)
     first = port.set(uid, "research_analysis", True)
     again = port.set(uid, "research_analysis", True)
-    # set() 返回 DB 原始态供 L3 使用；三态语义由 get()/is_granted() 承诺
-    assert first["state"] == again["state"] == "granted"
+    # 契约统一：set() 与 get() 同用三态（ok/revoked），不暴露 DB 原始态
+    assert first.state == again.state == "ok"
+    assert first.granted is True
     rows = [r for r in list_audit(db, uid, action="consent_grant")
             if (r.get("target") if isinstance(r, dict) else r.target) == "research_analysis"]
     assert len(rows) == 1, "重复授予不得重复记审计"

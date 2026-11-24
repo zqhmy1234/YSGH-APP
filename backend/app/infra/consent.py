@@ -12,6 +12,7 @@ that extension is recorded in the design doc alongside this slice.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 from fastapi import Depends
 from sqlalchemy import select
@@ -55,7 +56,10 @@ class DbConsentAdapter:
         """Convenience for L3 consumption; only 'ok' passes."""
         return self.get(user_id, scope) == "ok"
 
-    def set(self, user_id: str, scope: str, granted: bool, *, actor_id: str | None = None) -> dict:
+    def set(
+        self, user_id: str, scope: str, granted: bool, *, actor_id: str | None = None
+    ) -> ConsentGrantView:
+        """授予/撤回，返回与 get() 同语义的结构化视图（三态，不暴露 DB 原始态）。"""
         _require_scope(scope)
         row = self._db.execute(
             select(ConsentGrant).where(
@@ -65,14 +69,19 @@ class DbConsentAdapter:
         now = datetime.now(UTC)
         before = row.state if row is not None else None
         target = "granted" if granted else "revoked"
+
+        def view(state: str, updated_at: Any) -> ConsentGrantView:
+            # DB 原始态 granted/revoked → L2 三态 ok/revoked（与 get() 一致）
+            return ConsentGrantView(
+                scope=scope,
+                label=CONSENT_SCOPES[scope],
+                state="ok" if state == "granted" else "revoked",  # type: ignore[arg-type]
+                granted=state == "granted",
+                updated_at=updated_at,
+            )
+
         if before == target:  # 幂等：状态未变不写行、不写审计
-            return {
-                "scope": scope,
-                "label": CONSENT_SCOPES[scope],
-                "state": before,
-                "granted": before == "granted",
-                "updated_at": row.updated_at if row is not None else None,
-            }
+            return view(before, row.updated_at if row is not None else None)
         if row is None:
             row = ConsentGrant(user_id=user_id, scope=scope)
             self._db.add(row)
@@ -95,13 +104,7 @@ class DbConsentAdapter:
             self._db.rollback()
             raise
         self._db.refresh(row)
-        return {
-            "scope": scope,
-            "label": CONSENT_SCOPES[scope],
-            "state": row.state,
-            "granted": row.state == "granted",
-            "updated_at": row.updated_at,
-        }
+        return view(row.state, row.updated_at)
 
     def list(self, user_id: str) -> tuple[ConsentGrantView, ...]:
         """5 项全列，含未表态（granted=False）——用户视角完整清单。"""

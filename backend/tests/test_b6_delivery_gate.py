@@ -17,8 +17,8 @@ import pytest
 from app.api import deps
 from app.db.models import AuditLog, ConsentGrant, Content, VaultEntry
 from app.infra.consent import DbConsentAdapter
+from app.infra.vault import DbVaultAdapter
 from app.main import app
-from app.services import vault as vault_svc
 from app.services.audit import list_audit, record_audit
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -122,12 +122,12 @@ def test_vault_lock_unlock_roundtrip(db_user):
     """决策3：一条条锁；解锁走服务端令牌；锁条目删除后内容原行仍在。"""
     db, user = db_user
     c = _content(db, str(user.id))
-    vault_svc.lock_content(db, str(user.id), c.id)
-    assert c.id in vault_svc.locked_content_ids(db, str(user.id))
-    token = vault_svc.unlock_token_for(db, str(user.id), c.id)
-    res = vault_svc.unlock_content(db, str(user.id), c.id, token)
-    assert res["ok"] is True
-    assert c.id not in vault_svc.locked_content_ids(db, str(user.id))
+    DbVaultAdapter(db).lock(str(user.id), c.id)
+    assert c.id in DbVaultAdapter(db).locked_ids(str(user.id))
+    token = DbVaultAdapter(db).token(str(user.id), c.id)
+    res = DbVaultAdapter(db).unlock(str(user.id), c.id, token)
+    assert res == "ok"
+    assert c.id not in DbVaultAdapter(db).locked_ids(str(user.id))
     assert db.get(Content, c.id) is not None, "解锁不删内容原行"
 
 
@@ -135,18 +135,18 @@ def test_vault_wrong_key_fails_closed(db_user):
     """错误令牌不得解锁；内容仍在锁中。"""
     db, user = db_user
     c = _content(db, str(user.id))
-    vault_svc.lock_content(db, str(user.id), c.id)
-    res = vault_svc.unlock_content(db, str(user.id), c.id, "0" * 64)
-    assert res["ok"] is False and res["reason"] == "wrong_key"
-    assert c.id in vault_svc.locked_content_ids(db, str(user.id))
+    DbVaultAdapter(db).lock(str(user.id), c.id)
+    res = DbVaultAdapter(db).unlock(str(user.id), c.id, "0" * 64)
+    assert res == "wrong_key"
+    assert c.id in DbVaultAdapter(db).locked_ids(str(user.id))
 
 
 def test_vault_lock_idempotent(db_user):
     """重复锁同一条不产生第二行（幂等）。"""
     db, user = db_user
     c = _content(db, str(user.id))
-    vault_svc.lock_content(db, str(user.id), c.id)
-    vault_svc.lock_content(db, str(user.id), c.id)
+    DbVaultAdapter(db).lock(str(user.id), c.id)
+    DbVaultAdapter(db).lock(str(user.id), c.id)
     rows = db.execute(
         select(VaultEntry).where(VaultEntry.user_id == str(user.id))
     ).scalars().all()
@@ -161,7 +161,7 @@ def test_vault_lock_rejects_foreign_content(db_user, make_user):
         foreign = _content(db, str(other.id), "别人的")
         from app.core.errors import ApiError
         with pytest.raises(ApiError):
-            vault_svc.lock_content(db, str(user.id), foreign.id)
+            DbVaultAdapter(db).lock(str(user.id), foreign.id)
     finally:
         db.execute(Content.__table__.delete().where(Content.user_id == str(other.id)))
         db.delete(other)
@@ -172,7 +172,7 @@ def test_vault_granted_roles_reserved_for_b8(db_user):
     """决策4：家庭成员解锁依赖 B8，本期字段预留且恒空，不假装有权限判定。"""
     db, user = db_user
     c = _content(db, str(user.id))
-    vault_svc.lock_content(db, str(user.id), c.id)
+    DbVaultAdapter(db).lock(str(user.id), c.id)
     row = db.execute(select(VaultEntry).where(VaultEntry.user_id == str(user.id))).scalar_one()
     assert row.granted_roles in (None, [], {}), "B8 未落地，家庭角色不得有值"
 
@@ -219,7 +219,7 @@ def test_vaulted_content_excluded_from_echo(db_user, monkeypatch):
     from app.db.models import EchoHistory
     db.execute(EchoHistory.__table__.delete().where(EchoHistory.user_id == str(user.id)))
     db.commit()
-    vault_svc.lock_content(db, str(user.id), c.id)
+    DbVaultAdapter(db).lock(str(user.id), c.id)
     assert get_today_echo(db, str(user.id)) is None, "锁住的内容不能被回响翻出来"
 
 
@@ -270,21 +270,22 @@ def test_audit_no_sensitive_text_in_detail(db_user):
 
 # ---------------------------------------------------------------- 端口与注销
 def test_b6_ports_wire_existing_implementations(db_user):
-    """L2 切片1：ConsentPort 由 infra/consent.py 直接实现（无转发壳）。
+    """L2 切片 1/2：ConsentPort、VaultPort 已由 infra/ 直接实现（无转发壳）。
 
-    Export/Lifecycle/Vault 三个适配器尚未切片，仍留在 services/b6_ports.py
+    Export/Lifecycle 两个适配器尚未切片，仍留在 services/b6_ports.py
     并标注 IN-PLACE；待各自切片落地后按同模式搬入 infra/。
     """
     from app.infra.consent import DbConsentAdapter
+    from app.infra.vault import DbVaultAdapter
     from app.ports.ports_extra import ConsentPort, ExportPort, LifecyclePort, VaultPort
-    from app.services.b6_ports import DbExportPort, DbLifecyclePort, DbVaultPort
+    from app.services.b6_ports import DbExportPort, DbLifecyclePort
 
     db, user = db_user
-    assert isinstance(DbConsentAdapter(db), ConsentPort), "consent 实现必须在 infra 且实现 L2 契约"
     for impl, proto in (
+        (DbConsentAdapter(db), ConsentPort),
+        (DbVaultAdapter(db), VaultPort),
         (DbExportPort(db), ExportPort),
         (DbLifecyclePort(db), LifecyclePort),
-        (DbVaultPort(db), VaultPort),
     ):
         assert isinstance(impl, proto), f"{type(impl).__name__} 未实现 {proto.__name__}"
     assert DbConsentAdapter(db).get(str(user.id), "model_training") == "not_granted"
@@ -313,7 +314,7 @@ def test_account_purge_clears_b6_tables(db_user):
     record_audit(db, uid, action="export_requested", target="json")
     DbConsentAdapter(db).set(uid, "model_training", True)
     c = _content(db, uid)
-    vault_svc.lock_content(db, uid, c.id)
+    DbVaultAdapter(db).lock(uid, c.id)
     db.commit()
     purge_memory_layers(db, uid)
     db.commit()
@@ -333,12 +334,12 @@ def test_vaulted_content_excluded_from_export(db_user):
     b = _content(db, uid, "锁住的回忆")
     payload = build_export_payload(db, uid)
     assert {c["content_id"] for c in payload["contents"]} >= {a.id, b.id}
-    vault_svc.lock_content(db, uid, b.id)
+    DbVaultAdapter(db).lock(uid, b.id)
     payload = build_export_payload(db, uid)
     ids = {c["content_id"] for c in payload["contents"]}
     assert b.id not in ids, "锁住的内容不能出现在导出包"
     assert a.id in ids, "未锁内容不受影响"
-    token = vault_svc.unlock_token_for(db, uid, b.id)
-    vault_svc.unlock_content(db, uid, b.id, token)
+    token = DbVaultAdapter(db).token(uid, b.id)
+    DbVaultAdapter(db).unlock(uid, b.id, token)
     payload = build_export_payload(db, uid)
     assert b.id in {c["content_id"] for c in payload["contents"]}, "解锁后应恢复导出"

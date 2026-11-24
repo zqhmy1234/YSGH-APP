@@ -226,8 +226,8 @@ def build_export_payload(
     """
     after = decode_cursor(cursor)
     # B6 保险箱：锁住的内容不进导出（访问入口过滤；解锁后自动恢复）
-    from app.services.vault import locked_content_ids
-    vaulted = locked_content_ids(db, user_id)
+    from app.infra.vault import DbVaultAdapter
+    vaulted = DbVaultAdapter(db).locked_ids(user_id)
     storage = None
     if include_media_links:
         try:

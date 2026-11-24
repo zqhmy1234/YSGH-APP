@@ -18,7 +18,8 @@ from app.api.deps import get_current_user
 from app.core.errors import ERR_ECHO_001, ApiError
 from app.db.session import get_db
 from app.infra.consent import get_consent_port
-from app.ports.ports_extra import ConsentPort
+from app.infra.vault import get_vault_port
+from app.ports.ports_extra import ConsentPort, VaultPort
 from app.schemas.common import ApiResponse
 from app.schemas.trust import (
     AuditListOut,
@@ -30,12 +31,6 @@ from app.schemas.trust import (
     VaultUnlockIn,
 )
 from app.services.audit import list_audit
-from app.services.vault import (
-    list_vault,
-    lock_content,
-    unlock_content,
-    unlock_token_for,
-)
 
 router = make_router(prefix="/api/v1/trust", tags=["trust"])
 
@@ -65,48 +60,65 @@ def consents_put(
     user=Depends(get_current_user),
 ):
     try:
-        return ApiResponse(data=port.set(str(user.id), payload.scope, payload.granted))
+        view = port.set(str(user.id), payload.scope, payload.granted)
     except ValueError as exc:
         raise ApiError(ERR_ECHO_001, str(exc), http=422) from exc
+    # L2 port 返回三态结构化视图；L3 转成既有 API shape（state 用 DB 词以兼容前端）
+    return ApiResponse(data={
+        "scope": view.scope,
+        "label": view.label,
+        "state": "granted" if view.granted else "revoked",
+        "granted": view.granted,
+        "updated_at": _iso(view.updated_at),
+    })
 
 
 @router.get("/vault", response_model=ApiResponse[list[VaultItemOut]])
-def vault_list(db: Session = Depends(get_db), user=Depends(get_current_user)):
-    return ApiResponse(data=list_vault(db, str(user.id)))
+def vault_list(
+    port: VaultPort = Depends(get_vault_port),
+    user=Depends(get_current_user),
+):
+    return ApiResponse(data=[
+        {
+            "content_id": i.content_id, "note": i.note,
+            "created_at": i.created_at, "granted_roles": list(i.granted_roles),
+        }
+        for i in port.list(str(user.id))
+    ])
 
 
 @router.post("/vault/lock", response_model=ApiResponse[dict])
 def vault_lock(
     payload: VaultLockIn,
-    db: Session = Depends(get_db),
+    port: VaultPort = Depends(get_vault_port),
     user=Depends(get_current_user),
 ):
-    # 内容归属/存在性错误由 deps.load_alive_content 抛 ApiError，原样透传
-    return ApiResponse(data=lock_content(
-        db, str(user.id), payload.content_id, note=payload.note
+    # 内容归属/存在性错误由 port 抛 ApiError（CONTENT_010），原样透传
+    return ApiResponse(data=port.lock(
+        str(user.id), payload.content_id, note=payload.note
     ))
 
 
 @router.post("/vault/unlock", response_model=ApiResponse[dict])
 def vault_unlock(
     payload: VaultUnlockIn,
-    db: Session = Depends(get_db),
+    port: VaultPort = Depends(get_vault_port),
     user=Depends(get_current_user),
 ):
-    result = unlock_content(db, str(user.id), payload.content_id, payload.key)
-    if not result["ok"]:
+    result = port.unlock(str(user.id), payload.content_id, payload.key)
+    if result != "ok":
         raise ApiError(ERR_ECHO_001, "解锁失败：令牌错误或内容未锁定", http=400)
-    return ApiResponse(data=result)
+    return ApiResponse(data={"ok": True, "reason": "ok"})
 
 
 @router.get("/vault/{content_id}/token", response_model=ApiResponse[VaultTokenOut])
 def vault_token(
     content_id: str,
-    db: Session = Depends(get_db),
+    port: VaultPort = Depends(get_vault_port),
     user=Depends(get_current_user),
 ):
     return ApiResponse(data=VaultTokenOut(
-        content_id=content_id, key=unlock_token_for(db, str(user.id), content_id)
+        content_id=content_id, key=port.token(str(user.id), content_id)
     ))
 
 

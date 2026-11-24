@@ -9,6 +9,15 @@
 
 ---
 
+### 2026-11-25 00:20 · commit 89c826a · ts=1795537215
+- **错误**：L2 VaultPort 切片搬实现时手抄 Content.deleted_at 软删过滤，结构棘轮 soft_delete_filter 42→43 阻断提交
+- **根因**：把消除 L0→L3 反向依赖误当成不能复用公共 SQL 工具；app.services.query_helpers.alive_clause 是无业务语义的公共 helper
+- **修复**：infra/vault.py 改用 alive_clause(Content)，手抄计数回到 42
+- **相关文件**：-
+- **教训**：（无）
+
+---
+
 ### 2026-11-24 03:19 · commit 58ff44f · ts=1795461579
 - **错误**：B7改造后 chat.py 触及 600 行结构阈值
 - **根因**：把 persona 快照读取和历史分页都塞回路由文件；新增能力时没有先做模块拆分
