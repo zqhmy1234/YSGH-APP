@@ -16,10 +16,12 @@ from app.api import make_router
 from app.api.deps import agent_service_user
 from app.db.models import User, UserProfile
 from app.db.session import get_db
-from app.domain.person import PersonRuleError, create_person, list_persons
+from app.domain.person import PersonRuleError
 from app.infra.consent import get_consent_port
-from app.infra.echo import get_echo_port
+from app.infra.echo_port import get_echo_port
+from app.infra.person import get_person_port
 from app.ports.echo import EchoPort
+from app.ports.person import PersonPort
 from app.ports.ports_extra import ConsentPort
 from app.schemas.agent_digest import (
     AgentDigestOut,
@@ -40,8 +42,9 @@ router = make_router(prefix="/api/v1", tags=["agent-internal"])
 
 
 def _person_out(row) -> PersonAgentOut:
+    # L2 契约 DTO：person_id 是 str（不再是 ORM 的 UUID 列 .id）
     return PersonAgentOut(
-        person_id=row.id,
+        person_id=row.person_id,
         display_name=row.display_name,
         relation=row.relation,
         birth_date=row.birth_date,
@@ -99,6 +102,7 @@ def agent_profile_digest(
 def create_person_for_agent(
     req: PersonAgentCreate,
     consent: ConsentPort = Depends(get_consent_port),
+    person_port: PersonPort = Depends(get_person_port),
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
 ):
@@ -112,9 +116,8 @@ def create_person_for_agent(
         raise HTTPException(status_code=403, detail={"code": "CONSENT_REQUIRED",
                                                       "message": "未授权个性化画像用途"})
     try:
-        row = create_person(
-            db,
-            user_id=user.id,
+        row = person_port.create(
+            str(user.id),
             display_name=req.display_name,
             idempotency_key=req.idempotency_key,
             relation=req.relation,
@@ -124,19 +127,8 @@ def create_person_for_agent(
         )
     except PersonRuleError as exc:
         raise HTTPException(status_code=422, detail={"code": "PERSON_INVALID", "message": str(exc)}) from exc
-    # B5-03 收口：用户确认 person 后，把显式提到该人名字的历史内容关联到
-    # content_persons（确定性子串，不新建 person）。
-    # 关键：回填必须放在 create_person 的 flush **之后**、用 savepoint 隔离——
-    # 若回填失败直接 db.rollback() 会把同事务里刚 flush 的 Person 一起撤销（审判 P0）。
-    try:
-        from app.domain.person.backfill import backfill_person_contents
-
-        with db.begin_nested():
-            backfill_person_contents(db, str(user.id), row)
-    except Exception:  # noqa: BLE001 —— 回填失败只回滚 savepoint，Person 保留
-        logger.warning("B5-03 person backfill failed for person=%s", row.id, exc_info=True)
+    # 回填（含 savepoint 隔离）已下沉到 PersonPort 适配器；L3 只提交并回 DTO。
     db.commit()
-    db.refresh(row)
     return ApiResponse(data=_person_out(row))
 
 
@@ -267,6 +259,7 @@ def list_persons_for_agent(
     person_id: str = Query("", max_length=64),
     limit: int = Query(50, ge=1, le=100),
     consent: ConsentPort = Depends(get_consent_port),
+    person_port: PersonPort = Depends(get_person_port),
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
 ):
@@ -274,10 +267,10 @@ def list_persons_for_agent(
     # B6 用途授权：人物关系属 personalization 用途；未授权不返回任何 person。
     if not consent.is_granted(str(user.id), "personalization"):
         return ApiResponse(data=[])
-    rows = list_persons(db, user.id, limit=limit)
+    rows = person_port.list(str(user.id), limit=limit)
     # person_id 查询参数此前声明却未使用（审判 nail）：传入时只回该人。
     if person_id:
-        rows = [r for r in rows if str(r.id) == person_id or r.display_name == person_id]
+        rows = [r for r in rows if r.person_id == person_id or r.display_name == person_id]
     return ApiResponse(data=[_person_out(row) for row in rows])
 
 
@@ -288,13 +281,12 @@ def list_persons_for_agent(
 )
 def delete_person_for_agent(
     person_id: str,
+    person_port: PersonPort = Depends(get_person_port),
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
 ):
     """Soft-delete and close content links; unknown/already deleted is 404."""
-    from app.domain.person import soft_delete_person
-
-    if not soft_delete_person(db, user_id=user.id, person_id=person_id):
+    if not person_port.soft_delete(str(user.id), person_id):
         raise HTTPException(status_code=404, detail={"code": "PERSON_NOT_FOUND", "message": "person not found"})
     db.commit()
     return ApiResponse(data={"person_id": person_id, "deleted": True})

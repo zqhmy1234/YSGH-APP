@@ -6,15 +6,14 @@ PUT  /api/v1/echo/preference   —— 写入用户设置（用户隔离，字段
 POST /api/v1/echo/{content_id}/dismiss —— 划掉不再出现
 """
 from fastapi import Depends
-from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api import make_router
 from app.api.deps import get_current_user, load_alive_content
 from app.core.errors import ERR_ECHO_001, ApiError
-from app.db.models import EchoHistory, User
+from app.db.models import User
 from app.db.session import get_db
-from app.infra.echo import _fingerprint, get_echo_port
+from app.infra.echo_port import get_echo_port
 from app.ports.echo import EchoPort
 from app.schemas.common import ApiResponse
 from app.schemas.echo import EchoDismissOut, EchoPreferenceIn, EchoPreferenceOut, EchoTodayOut
@@ -47,22 +46,17 @@ def echo_preference_put(
         # 统一错误信封（ApiError → api_error_handler → {code,message,request_id,details}）
         raise ApiError(ERR_ECHO_001, message, http=422)
 
-    # 显式 null 视为 422（不能静默忽略：用户以为关了其实没关）；未提供的字段才跳过。
+    # 显式 null 视为 422（HTTP 层语义：区分"未提供"与"显式关掉"）
     null_fields = [k for k in payload.model_fields_set if getattr(payload, k) is None]
     if null_fields:
         _reject(f"字段不可为 null：{', '.join(null_fields)}")
-    # 时间值校验：pattern 只管格式，99:99 / 25:00 / 12:60 会放行，导致闸2 静默失效。
-    for key in ("quiet_start", "quiet_end"):
-        val = getattr(payload, key)
-        if val is not None:
-            try:
-                h, m = (int(x) for x in val.split(":"))
-                if not (0 <= h <= 23 and 0 <= m <= 59):
-                    raise ValueError
-            except (ValueError, AttributeError):
-                _reject(f"{key} 非法：{val!r}，须为 00:00–23:59 的 HH:MM")
     data = payload.model_dump(exclude_unset=True)
-    return ApiResponse(data=EchoPreferenceOut(**port.set_preference(uid, data)))
+    # 字段白名单 / HH:MM 合法性是域校验，已下沉到 port（独立入口也挡）；L3 只转 422
+    try:
+        updated = port.set_preference(uid, data)
+    except ValueError as exc:
+        _reject(str(exc))
+    return ApiResponse(data=EchoPreferenceOut(**updated))
 
 
 @router.get("/today", response_model=ApiResponse[EchoTodayOut])
@@ -81,27 +75,10 @@ def echo_dismiss(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """划掉不再出现（R4#15 幂等：同内容已划掉 → 直接返回成功，不重复落 dismiss 记录）
+    """划掉不再出现（幂等承诺由 EchoPort 适配器保证，见 DbEchoAdapter.dismiss）
 
-    幂等键 = (user_id, fingerprint)；DB 部分唯一索引 uq_echo_history_dismiss
-    保证并发重复请求不叠加记录（IntegrityError → 视为已划掉）。
     content_id 必须是当前用户未删除的内容（IDOR 防护：非本人/已删 → 404）。
     """
     load_alive_content(db, str(user.id), content_id)  # 归属 + 存在性，非本人 404
-    fp = _fingerprint(content_id)
-    already = db.scalar(
-        select(func.count())
-        .select_from(EchoHistory)
-        .where(
-            EchoHistory.user_id == user.id,
-            EchoHistory.action == "dismiss",
-            EchoHistory.fingerprint == fp,
-        )
-    )
-    if not already:
-        from sqlalchemy.exc import IntegrityError
-        try:
-            port.dismiss(str(user.id), content_id)
-        except IntegrityError:  # 并发双请求：唯一索引兜底，后到者视为已划掉
-            db.rollback()
+    port.dismiss(str(user.id), content_id)
     return ApiResponse(data={"dismissed": True, "content_id": content_id})

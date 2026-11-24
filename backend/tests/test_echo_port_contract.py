@@ -10,7 +10,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from app.infra.echo import DbEchoAdapter, get_echo_port
+from app.infra.echo_port import DbEchoAdapter, get_echo_port
 from app.ports.echo import EchoPort
 
 pytestmark = pytest.mark.integration

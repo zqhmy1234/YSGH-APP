@@ -9,6 +9,15 @@
 
 ---
 
+### 2026-11-25 01:40 · commit 4e4f546 · ts=1795542005
+- **错误**：Echo/Person 切片触发结构棘轮：infra/echo.py 639 行超 600 阈值，infra/person.py 手抄 deleted_at 软删过滤
+- **根因**：搬整文件+adapter 使 echo.py 超阈；person.py 为消除反向依赖重写查询时顺手抄了软删过滤，忘了公共 alive_clause helper
+- **修复**：adapter 拆到 infra/echo_port.py（echo.py 降到 553 行）；person.py 改用 alive_clause(Content) 式公共 helper
+- **相关文件**：-
+- **教训**：（无）
+
+---
+
 ### 2026-11-25 00:20 · commit 89c826a · ts=1795537215
 - **错误**：L2 VaultPort 切片搬实现时手抄 Content.deleted_at 软删过滤，结构棘轮 soft_delete_filter 42→43 阻断提交
 - **根因**：把消除 L0→L3 反向依赖误当成不能复用公共 SQL 工具；app.services.query_helpers.alive_clause 是无业务语义的公共 helper

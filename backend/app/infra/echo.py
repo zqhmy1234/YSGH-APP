@@ -16,15 +16,12 @@ import logging
 import uuid
 from datetime import date, datetime, time, timedelta
 
-from fastapi import Depends
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.timeutil import local_now
 from app.db.models import Content, EchoExclusion, EchoHistory, EchoPreference, ProfileSensitive
-from app.db.session import get_db
-from app.ports.echo import EchoPort
 from app.services.llm_ops.moderate import verdict_action
 from app.services.query_helpers import alive_clause
 
@@ -551,47 +548,3 @@ def dismiss_echo(db: Session, user_id: str, content_id: str) -> None:
         )
     )
     db.commit()
-
-
-# --- L2 adapter ----------------------------------------------------------- #
-class DbEchoAdapter:
-    """Persistence-backed EchoPort. Session-bound per request via DI.
-
-    ``set_preference`` takes an already-validated patch: HTTP input validation
-    (null rejection, HH:MM range, field whitelist) stays in L3, because it
-    produces HTTP-specific 422 errors rather than domain failures.
-    """
-    def __init__(self, db: Session) -> None:
-        self._db = db
-
-    def today(self, user_id: str, *, role: str = "owner") -> dict | None:
-        # 闸4 role_visibility 是 B8 预留占位，本期实现忽略（不假装做权限判定）
-        del role
-        return get_today_echo(self._db, user_id)
-
-    def peek(self, user_id: str, *, role: str = "owner") -> dict | None:
-        del role
-        return peek_today_echo(self._db, user_id)
-
-    def dismiss(self, user_id: str, content_id: str) -> None:
-        dismiss_echo(self._db, user_id, content_id)
-
-    def get_preference(self, user_id: str) -> dict:
-        return _load_preference(self._db, user_id)
-
-    def set_preference(self, user_id: str, patch: dict) -> dict:
-        row = self._db.get(EchoPreference, user_id)
-        if row is None:
-            row = EchoPreference(user_id=user_id)
-            self._db.add(row)
-        for key, value in patch.items():
-            setattr(row, key, value)
-        self._db.commit()
-        self._db.refresh(row)
-        return _load_preference(self._db, user_id)
-
-
-def get_echo_port(db: Session = Depends(get_db)) -> EchoPort:
-    """FastAPI dependency provider — binds the request session to the port."""
-
-    return DbEchoAdapter(db)

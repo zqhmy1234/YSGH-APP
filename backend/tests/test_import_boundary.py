@@ -10,8 +10,8 @@
 baseline 只减不增：新文件、已知文件的新模块、幽灵条目都会 FAIL。
 
 切片进度：SLICED_PORTS 记录已完成的端口；其模块名不得出现在任何 baseline 值中
-（test_sliced_ports_never_regress）。已完成 7 刀：Consent / Vault / Export /
-Lifecycle / Crisis / Memory / Echo，对应 service 模块已从全部 baseline 条目消失。
+（test_sliced_ports_never_regress）。已完成 8 刀：Consent / Vault / Export /
+Lifecycle / Crisis / Memory / Echo / Person，对应 service 模块已从全部 baseline 条目消失。
 """
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ SLICED_PORTS: dict[str, str] = {
     "CrisisPort": "app.domain.crisis.record",
     "MemoryPort": "app.domain.memory.ledger",
     "EchoPort": "app.services.echo",
+    "PersonPort": "app.domain.person.service",
 }
 
 BASELINE: dict[str, frozenset[str]] = {
@@ -51,7 +52,7 @@ BASELINE: dict[str, frozenset[str]] = {
     "api/contents/waveform.py": frozenset(['app.services.external.storage', 'app.services.external.storage.StorageError', 'app.services.external.storage.get_storage_backend', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/corrections.py": frozenset(['app.services.classifier', 'app.services.classifier.VALID_CLASSES', 'app.services.correction', 'app.services.correction.record_correction', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/deps.py": frozenset(['app.services.errors', 'app.services.errors.NotFoundError', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/echo.py": frozenset(['sqlalchemy', 'sqlalchemy.exc', 'sqlalchemy.exc.IntegrityError', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
+    "api/echo.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/event_items.py": frozenset(['app.services.errors', 'app.services.errors.NotFoundError', 'sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/events.py": frozenset(['app.services.errors', 'app.services.errors.ConflictError', 'app.services.errors.NotFoundError', 'app.services.errors.ValidationError', 'app.services.events', 'app.services.events.confirm_event', 'app.services.events.encode_timeline_cursor', 'app.services.events.get_event_items', 'app.services.events.get_event_last_activity', 'app.services.events.get_timeline', 'app.services.events.get_timeline_page', 'app.services.events.l3_lifecycle', 'app.services.events.merge_events', 'app.services.events.set_event_cover', 'app.services.events.split_event', 'app.services.events.sync_client_events_safe', 'app.services.external.media_url', 'app.services.external.media_url.content_urls', 'sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/export.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
@@ -77,7 +78,6 @@ BASELINE: dict[str, frozenset[str]] = {
     "domain/profile/projection.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.DIGEST_MAX_CHARS', 'app.services.profile_digest.ProfileDigestOut', 'app.services.profile_digest.SECTIONS', 'app.services.profile_digest.build_agent_digest']),
     "schemas/content.py": frozenset(['app.services.storage_keys', 'app.services.storage_keys.CONTENT_KEY_PATTERN']),
 }
-
 def _forbidden_imports(path: Path) -> frozenset[str]:
     """AST 解析所有 import 形态，返回命中的完整模块名（非顶层根）。
 

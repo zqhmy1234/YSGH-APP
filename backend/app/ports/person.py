@@ -25,8 +25,21 @@ class Person:
 class PersonPort(Protocol):
     def get(self, user_id: str, person_id: str) -> Person | None: ...
 
-    def list(self, user_id: str, *, limit: int = 50, cursor: str = "") -> tuple[list[Person], str]: ...
+    # §3.2 的 cursor 分页在真实查询里不存在（只有 limit）——删掉而非伪造。
+    def list(self, user_id: str, *, limit: int = 50) -> list[Person]: ...
 
-    def create(self, person: Person, *, idempotency_key: str) -> Person: ...
+    # 参数与 L1 create_person 对齐：user_id 单独传，不把整个 DTO 塞进来
+    # （DTO 里的 person_id 由 DB 生成，调用方不该提供）。
+    def create(
+        self,
+        user_id: str,
+        *,
+        display_name: str,
+        idempotency_key: str,
+        relation: str = "other",
+        notes: str = "",
+        source: str = "user",
+        epistemic: str = "user_confirmed",
+    ) -> Person: ...
 
     def soft_delete(self, user_id: str, person_id: str) -> bool: ...
