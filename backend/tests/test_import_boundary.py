@@ -179,14 +179,71 @@ def test_baseline_is_exact_and_shrinks_only():
         )
 
 
-def test_sliced_ports_never_regress():
-    """已完成切片的 service 模块不得在任一层重新出现（防倒退闸门）。"""
-    for port, service_module in SLICED_PORTS.items():
+# 审判 P2-1：原 SLICED_PORTS 断言只查 _scan() 结果，而 _scan 只收 FORBIDDEN_ROOTS
+# （app.services 等）——app.domain.memory.ledger / person.service 根本不进扫描，
+# 对那几条是永真断言（假防倒退）。拆成两类做真检查：
+#   RETIRED_MODULES  = 已删除的模块：文件不得重建、全仓不得 import
+#   L3_MUST_USE_PORT = 仍在的 domain 实现：L3 不得越过 port 直接 import
+RETIRED_MODULES: dict[str, str] = {
+    "ConsentPort": "app/services/consent.py",
+    "VaultPort": "app/services/vault.py",
+    "ExportPort": "app/services/export.py",
+    "LifecyclePort": "app/services/b6_ports.py",
+    "CrisisPort": "app/domain/crisis/record.py",
+    "EchoPort": "app/services/echo.py",
+}
+# 值 = (具体模块, 被 port 接管的符号集)：父包 re-export 时按符号精确判定，
+# 不误伤 `from app.domain.memory import unavailable_snapshot` 这类合法 L1 公共 API。
+L3_MUST_USE_PORT: dict[str, tuple[str, frozenset[str]]] = {
+    "MemoryPort": ("app.domain.memory.ledger", frozenset({"MemoryWritePort", "MemoryWriteResult"})),
+    "PersonPort": ("app.domain.person.service", frozenset({"create_person", "list_persons", "soft_delete_person"})),
+}
+assert set(RETIRED_MODULES) | set(L3_MUST_USE_PORT) == set(SLICED_PORTS), (
+    "SLICED_PORTS 每个端口必须归入 RETIRED_MODULES 或 L3_MUST_USE_PORT"
+)
+
+
+def _imports_module(path: Path, module: str, symbols: frozenset[str] = frozenset()) -> bool:
+    """AST 查是否 import 指定模块，或其父包 re-export 了被 port 接管的符号。
+
+    审判 P2-1 延伸：`from app.domain.person import create_person` 走父包 re-export，
+    只查 `app.domain.person.service` 会漏；但 `from app.domain.person import
+    PersonRuleError` 是合法 L1 公共 API——按符号精确判定，不误伤。
+    """
+    parent = module.rsplit(".", 1)[0] if "." in module else module
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any(a.name == module or a.name.startswith(module + ".") for a in node.names):
+                return True
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module == module or node.module.startswith(module + "."):
+                return True
+            if node.module == parent and any(a.name in symbols for a in node.names):
+                return True  # 父包 re-export 了被 port 接管的符号 = 越界
+    return False
+
+
+def test_retired_modules_stay_deleted():
+    """已删除的旧实现不得重建、不得被任何代码重新 import。"""
+    for port, rel in RETIRED_MODULES.items():
+        assert not (APP.parent / rel).exists(), f"{port} 的旧实现被重建：{rel}"
+        module = rel[len("app/"):-len(".py")].replace("/", ".")
         offenders = [
-            path for path, mods in _scan(APP).items()
-            if any(m == service_module or m.startswith(service_module + ".")
-                   for m in mods)
+            p.relative_to(APP.parent).as_posix()
+            for p in APP.parent.rglob("*.py")
+            if "__pycache__" not in p.parts and "test_import_boundary" not in p.name
+            and _imports_module(p, f"app.{module}")
         ]
-        assert not offenders, (
-            f"{port} 已切片，但 {service_module} 重新出现在：{offenders}——L3 必须注入 L2 port"
-        )
+        assert not offenders, f"{port} 旧模块被重新 import：{offenders}"
+
+
+def test_l3_uses_port_not_domain_impl():
+    """L3 不得越过 port 直接 import 被接管的具体实现。"""
+    for port, (module, symbols) in L3_MUST_USE_PORT.items():
+        offenders = [
+            p.relative_to(APP).as_posix()
+            for p in API.rglob("*.py")
+            if "__pycache__" not in p.parts and _imports_module(p, module, symbols)
+        ]
+        assert not offenders, f"{port} 已切片，L3 仍直调实现 {module}：{offenders}"

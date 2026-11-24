@@ -6,8 +6,6 @@ token + X-On-Behalf-Of) and are excluded from the public OpenAPI schema.
 
 from __future__ import annotations
 
-import logging
-
 from fastapi import Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -35,8 +33,6 @@ from app.schemas.agent_digest import (
     PersonAgentOut,
 )
 from app.schemas.common import ApiResponse
-
-logger = logging.getLogger(__name__)
 
 router = make_router(prefix="/api/v1", tags=["agent-internal"])
 
