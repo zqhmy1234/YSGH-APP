@@ -16,10 +16,11 @@ from app.api import make_router
 from app.api.deps import agent_service_user
 from app.db.models import User
 from app.db.session import get_db
-from app.domain.memory import read_snapshot, unavailable_snapshot
+from app.domain.memory import unavailable_snapshot
 from app.infra.consent import get_consent_port
-from app.infra.vault import get_vault_port
-from app.ports.ports_extra import ConsentPort, VaultPort
+from app.infra.memory import get_memory_port
+from app.ports.memory import MemoryPort
+from app.ports.ports_extra import ConsentPort
 from app.schemas.common import ApiResponse
 
 router = make_router(prefix="/api/v1/memory", tags=["agent-internal"])
@@ -47,7 +48,7 @@ def _payload(snapshot) -> dict:
 def get_memory_for_agent(
     db: Session = Depends(get_db),
     consent: ConsentPort = Depends(get_consent_port),
-    vault: VaultPort = Depends(get_vault_port),
+    memory: MemoryPort = Depends(get_memory_port),
     user: User = Depends(agent_service_user),
 ):
     """One snapshot per turn, three honest states; no user id in the query."""
@@ -58,7 +59,7 @@ def get_memory_for_agent(
             user.id, note="consent_not_granted:personalization"
         )))
     try:
-        snapshot = read_snapshot(db, user.id, vault_port=vault)
+        snapshot = memory.read(str(user.id))
     except Exception as exc:  # noqa: BLE001 —— storage failure must be visible, not an empty list
         snapshot = unavailable_snapshot(user.id, note=f"store_error:{type(exc).__name__}")
     return ApiResponse(data=_payload(snapshot))

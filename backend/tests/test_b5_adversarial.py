@@ -346,7 +346,6 @@ def test_read_snapshot_vaulted_asset_filtered(b5env, gate):
 
 def test_read_snapshot_unavailable_never_empty_ok(b5env, monkeypatch):
     """存储异常由 API 层转 unavailable；domain 直接抛错，不静默返回 ok。"""
-    import app.api.memory as memory_api
 
     db, user, uid = b5env
     _grant(db, uid)
@@ -354,7 +353,9 @@ def test_read_snapshot_unavailable_never_empty_ok(b5env, monkeypatch):
     def boom(*_a, **_k):
         raise RuntimeError("pg down")
 
-    monkeypatch.setattr(memory_api, "read_snapshot", boom)
+    # L2 切片6：L3 通过 MemoryPort 读，patch 适配器方法（不再是 api 模块函数）
+    from app.infra.memory import DbMemoryAdapter
+    monkeypatch.setattr(DbMemoryAdapter, "read", boom)
     r = _agent_client(user).get("/api/v1/memory/agent")
     assert r.status_code == 200
     assert _body(r)["status"] == "unavailable"

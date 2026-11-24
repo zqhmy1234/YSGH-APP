@@ -52,6 +52,8 @@ from app.core.queue import (
 )
 from app.db.models import Content, User
 from app.db.session import get_db
+from app.infra.memory import get_memory_port
+from app.ports.memory import MemoryPort
 from app.schemas.common import ApiResponse, Page
 from app.schemas.content import (
     TRASH_RETENTION_DAYS,
@@ -238,6 +240,7 @@ def upload_photo(
 def create_content(
     req: ContentCreate,
     db: Session = Depends(get_db),
+    memory: MemoryPort = Depends(get_memory_port),
     user: User = Depends(get_current_user),
 ):
     """内容入库：POST → contents 表 → 异步 AI 管线（RQ）→ 状态回写（API-002/API-016）"""
@@ -388,21 +391,21 @@ def create_content(
     # 异常绝不影响内容主产物（与 shadow 写失败降级语义一致）。
     if (record.text or "").strip():
         try:
-            from app.domain.memory.ledger import MemoryWritePort
-            result = MemoryWritePort.from_env().write(
-                db,
-                user_id=str(user.id),
+            receipt = memory.write(
+                str(user.id),
                 text=record.text,
-                evidence=[{"type": "content", "id": str(record.id)}],
+                evidence=({"type": "content", "id": str(record.id)},),
                 idempotency_key=f"content:{record.id}",
                 summary=(record.text or "")[:120],
                 kind="episode",
             )
             # write() 内部只 flush 不 commit；不提交会随 get_db 关闭回滚 ⇒ 新表永远空。
             db.commit()
-            if result.shadow_failed:
+            # 影子写降级已编码在 receipt.reason（shadow_write_failed:... /
+            # shadow_store_missing），无需把 domain 的 shadow_failed 布尔泄漏到契约。
+            if receipt.reason.startswith("shadow"):
                 logger.warning("B5 shadow write degraded for content=%s: %s",
-                               record.id, result.receipt.reason)
+                               record.id, receipt.reason)
         except Exception:  # noqa: BLE001 —— 记忆写入是附加层，失败不得回滚内容
             db.rollback()
             logger.warning("B5 memory dual-write failed for content=%s", record.id, exc_info=True)

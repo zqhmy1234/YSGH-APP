@@ -29,6 +29,7 @@ SLICED_PORTS: dict[str, str] = {
     "ExportPort": "app.services.export",
     "LifecyclePort": "app.services.b6_ports",
     "CrisisPort": "app.domain.crisis.record",
+    "MemoryPort": "app.domain.memory.ledger",
 }
 
 BASELINE: dict[str, frozenset[str]] = {
@@ -75,6 +76,8 @@ BASELINE: dict[str, frozenset[str]] = {
     "domain/profile/projection.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.DIGEST_MAX_CHARS', 'app.services.profile_digest.ProfileDigestOut', 'app.services.profile_digest.SECTIONS', 'app.services.profile_digest.build_agent_digest']),
     "schemas/content.py": frozenset(['app.services.storage_keys', 'app.services.storage_keys.CONTENT_KEY_PATTERN']),
 }
+
+
 def _forbidden_imports(path: Path) -> frozenset[str]:
     """AST 解析所有 import 形态，返回命中的完整模块名（非顶层根）。
 
