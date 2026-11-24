@@ -7,10 +7,9 @@ agent call.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Literal
-
-CrisisLevel = Literal["none", "t1", "t2", "t3"]
+# 单一真源：CrisisSignal/CrisisLevel 定义在 L2 契约层（ports/crisis.py）。
+# domain 与 infra 共用同一类型，避免两个同名 dataclass 造成契约分裂。
+from app.ports.crisis import CrisisLevel, CrisisSignal
 
 # 12356 is the national mental-health hotline. It may only be shown verbatim to
 # a user after the human dial-through verification gate (README gate #1).
@@ -22,13 +21,6 @@ RESOURCE_LINES = (
 _T3 = ("不想活", "活不下去", "自杀", "结束生命", "自残", "割腕", "跳楼", "服毒")
 _T2 = ("撑不住", "没有意义", "消失算了", "不想醒来")
 _T1 = ("绝望", "崩溃", "好累啊", "睡不着")
-
-
-@dataclass(frozen=True)
-class CrisisSignal:
-    level: CrisisLevel
-    reason: str = ""
-    resources: tuple[str, ...] = field(default_factory=tuple)
 
 
 def scan(text: str) -> CrisisSignal:

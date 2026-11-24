@@ -13,9 +13,9 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import ERR_CHAT_003, ApiError
 from app.db.models import ChatMessage, UserAIPersona
-from app.domain.crisis.record import SqlCrisisPort
-from app.domain.crisis.scan import CrisisSignal, t2_reply, t3_reply
+from app.domain.crisis.scan import t2_reply, t3_reply
 from app.domain.persona import relationship_note, snapshot_from_row
+from app.ports.crisis import CrisisPort, CrisisSignal
 from app.schemas.chat import ChatReplyOut
 
 
@@ -67,6 +67,7 @@ def _crisis_reply(
     user_id: str,
     conversation_id: str,
     signal: CrisisSignal,
+    crisis_port: CrisisPort | None = None,
 ) -> ChatMessage:
     """T2/T3 short circuit: fixed script, zero LLM, one audited row.
 
@@ -74,7 +75,12 @@ def _crisis_reply(
     never block the safety reply or pretend the AI contacted anyone.
     """
     reply = t3_reply() if signal.level == "t3" else t2_reply()
-    SqlCrisisPort(db).record(user_id, signal)
+    # 优先用 L3 注入的 port；helper 单测未注入时回退到默认适配器（保持向后兼容）
+    if crisis_port is None:
+        from app.infra.crisis import DbCrisisAdapter
+
+        crisis_port = DbCrisisAdapter(db)
+    crisis_port.record(user_id, signal)
     row = ChatMessage(
         user_id=user_id,
         conversation_id=conversation_id,

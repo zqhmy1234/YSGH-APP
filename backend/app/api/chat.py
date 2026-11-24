@@ -51,14 +51,14 @@ from app.core.errors import (
     ERR_CHAT_002,
     ERR_CHAT_003,
     ERR_CHAT_004,
-    ERR_CHAT_005,
     ApiError,
 )
 from app.db.models import ChatMessage, User
 from app.db.session import SessionLocal, get_db
-from app.domain.crisis.scan import scan
 from app.domain.guard.empathy import check_empathy
 from app.domain.human import build_response_brief
+from app.infra.crisis import DbCrisisAdapter, get_crisis_port
+from app.ports.crisis import CrisisPort
 from app.schemas.chat import ChatMessageIn, ChatMessageOut, ChatReplyOut
 from app.schemas.common import ApiResponse
 from app.services.external.agent import AgentServiceError, call_agent_chat, stream_agent_chat
@@ -74,6 +74,7 @@ def post_message(
     req: ChatMessageIn,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    crisis: CrisisPort = Depends(get_crisis_port),
 ):
     """发一条消息，返回智能体回复（非流式；失败不伪造）。"""
     started = time.monotonic()
@@ -93,10 +94,11 @@ def post_message(
 
     # 1.5) B7-04: T2/T3 在 L3 短路 —— 固定话术、0 次 LLM、不拼角色卡。
     # 先落用户消息再短路，保证"问了但没进模型"也可复盘；危机事件单独留痕。
-    signal = scan(req.content)
+    signal = crisis.scan(req.content)
     if signal.level in ("t2", "t3"):
         reply_row = _crisis_reply(
-            db, user_id=str(user.id), conversation_id=conversation_id, signal=signal
+            db, user_id=str(user.id), conversation_id=conversation_id, signal=signal,
+            crisis_port=crisis,
         )
         return ApiResponse(
             data=ChatMessageOut(
@@ -186,6 +188,7 @@ def post_message_stream(
     req: ChatMessageIn,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    crisis: CrisisPort = Depends(get_crisis_port),
 ):
     """发一条消息并**流式**取回复（SSE · AG6 余项 2026-10-09）。
 
@@ -252,7 +255,7 @@ def post_message_stream(
             started = time.monotonic()
             preview = ""
             # B7-04: T2/T3 在 L3 短路 —— 不建立 agent 连接、不跑模型。
-            signal = scan(req.content)
+            signal = crisis.scan(req.content)
             if signal.level in ("t2", "t3"):
                 session = SessionLocal()
                 try:
@@ -262,6 +265,7 @@ def post_message_stream(
                         user_id=user_id,
                         conversation_id=conversation_id,
                         signal=signal,
+                        crisis_port=DbCrisisAdapter(session),
                     )
                     _offer(
                         (

@@ -28,6 +28,7 @@ SLICED_PORTS: dict[str, str] = {
     "VaultPort": "app.services.vault",
     "ExportPort": "app.services.export",
     "LifecyclePort": "app.services.b6_ports",
+    "CrisisPort": "app.domain.crisis.record",
 }
 
 BASELINE: dict[str, frozenset[str]] = {
@@ -66,7 +67,6 @@ BASELINE: dict[str, frozenset[str]] = {
     "api/upload.py": frozenset(['app.services', 'app.services.errors', 'app.services.errors.ConflictError', 'app.services.errors.NotFoundError', 'app.services.errors.TooLargeError', 'app.services.external.storage', 'app.services.external.storage.cos_sts_configured', 'app.services.external.storage.get_storage_backend', 'app.services.upload', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/users.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/wechat.py": frozenset(['app.services.wechat.bind_code', 'app.services.wechat.bind_code.CODE_TTL_SECONDS', 'app.services.wechat.bind_code.issue_code', 'app.services.wechat.binding', 'app.services.wechat.binding.AlreadyBoundToOtherUser', 'app.services.wechat.binding.bind', 'app.services.wechat.binding.list_bindings', 'app.services.wechat.binding.resolve_user_id', 'app.services.wechat.binding.unbind', 'app.services.wechat.gateway', 'app.services.wechat.gateway.handle_message', 'app.services.wechat.gateway.verify_url', 'app.services.wechat.service', 'app.services.wechat.service.bind_by_code', 'app.services.wechat.service.find_memories', 'app.services.wechat.service.process_incoming', 'app.services.wechat.service.soft_delete_by_msg', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "domain/crisis/record.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "domain/memory/ledger.py": frozenset(['sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "domain/memory/purge.py": frozenset(['app.services', 'app.services.content_purge', 'app.services.content_purge.delete_dependent_rows', 'app.services.content_purge.purge_objects', 'app.services.content_purge.purge_vectors', 'app.services.query_helpers', 'app.services.query_helpers.alive_clause', 'app.services.sync_writes', 'sqlalchemy', 'sqlalchemy.delete', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "domain/memory/read_model.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.build_agent_digest', 'app.services.query_helpers', 'app.services.query_helpers.alive_clause', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
@@ -75,7 +75,6 @@ BASELINE: dict[str, frozenset[str]] = {
     "domain/profile/projection.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.DIGEST_MAX_CHARS', 'app.services.profile_digest.ProfileDigestOut', 'app.services.profile_digest.SECTIONS', 'app.services.profile_digest.build_agent_digest']),
     "schemas/content.py": frozenset(['app.services.storage_keys', 'app.services.storage_keys.CONTENT_KEY_PATTERN']),
 }
-
 def _forbidden_imports(path: Path) -> frozenset[str]:
     """AST 解析所有 import 形态，返回命中的完整模块名（非顶层根）。
 
