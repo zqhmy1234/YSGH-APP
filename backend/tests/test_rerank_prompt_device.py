@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from app.schemas.search import SearchHit
-from app.services import rerank as rerank_mod
+from app.infra import rerank as rerank_mod
 from app.services.llm_ops.rerank import _build_prompt
 
 

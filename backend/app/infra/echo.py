@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from app.core.timeutil import local_now
 from app.db.models import Content, EchoExclusion, EchoHistory, EchoPreference, ProfileSensitive
 from app.services.llm_ops.moderate import verdict_action
-from app.services.query_helpers import alive_clause
+from app.infra.query_helpers import alive_clause
 
 logger = logging.getLogger("yishu.echo")
 

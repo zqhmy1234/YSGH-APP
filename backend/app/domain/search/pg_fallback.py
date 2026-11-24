@@ -14,7 +14,7 @@ from sqlalchemy import String, cast, or_, select
 
 from app.db.models import Content, ContentPerson, Event, EventItem
 from app.schemas.search import SearchQuery
-from app.services.query_helpers import alive_clause
+from app.infra.query_helpers import alive_clause
 from app.services.search_filters import (
     HANDLED_BY_PG,
     assert_full_coverage,

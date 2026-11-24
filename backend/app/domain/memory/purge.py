@@ -40,7 +40,7 @@ from app.db.models.memory import (
     MemoryEntry,
     MemoryFactClaim,
 )
-from app.services.query_helpers import alive_clause
+from app.infra.query_helpers import alive_clause
 
 PurgeStatus = Literal["done", "failed"]
 LayerName = Literal["pg_contents", "qdrant", "cos", "memory"]

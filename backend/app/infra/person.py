@@ -18,7 +18,7 @@ from app.db.models import Person as PersonRow
 from app.db.session import get_db
 from app.domain.person import create_person, list_persons, soft_delete_person
 from app.ports.person import Person, PersonPort
-from app.services.query_helpers import alive_clause  # 结构棘轮：软删过滤走公共 helper
+from app.infra.query_helpers import alive_clause  # 结构棘轮：软删过滤走公共 helper
 
 
 def _to_dto(row: PersonRow) -> Person:

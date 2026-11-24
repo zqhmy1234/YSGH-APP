@@ -63,7 +63,7 @@ def test_default_backend_is_bge(monkeypatch):
 def test_bge_matches_legacy_behavior(backend, monkeypatch):
     """bge 分支 == 改动前的 `encode_dense([caption])` + 空间标记"""
     backend("bge_caption")
-    monkeypatch.setattr("app.services.embedding.encode_dense", lambda texts, **kw: [_STUB])
+    monkeypatch.setattr("app.infra.embedding.encode_dense", lambda texts, **kw: [_STUB])
 
     vec, space = encode_image_vector(caption="周末去西湖拍的照片")
 

@@ -21,7 +21,7 @@ from app.db.models.profile import UserProfile
 from app.ports.memory import Correction, MemorySnapshot, NarrativeEpisode
 from app.ports.ports_extra import VaultPort
 from app.services.profile_digest import build_agent_digest
-from app.services.query_helpers import alive_clause
+from app.infra.query_helpers import alive_clause
 
 NARRATIVE_LIMIT = 5
 CORRECTION_LIMIT = 10

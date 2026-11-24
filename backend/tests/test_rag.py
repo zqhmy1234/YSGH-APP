@@ -17,7 +17,7 @@ import pytest
 from app.db.models import Content, Event, EventItem, User
 from app.db.session import SessionLocal
 from app.schemas.search import SearchQuery
-from app.services.embedding import encode_dense, encode_query
+from app.infra.embedding import encode_dense, encode_query
 from app.domain.search import _rewrite_query, _route_query, search
 from app.services.vector_store import get_store
 from qdrant_client.http import models  # noqa: F401
@@ -979,7 +979,7 @@ def test_llm_rerank_exposes_answerable_tristate(monkeypatch):
 def test_rerank_auto_enabled_strategy(monkeypatch):
     """第一层 reranker 自动启用策略：显式优先 / 无 GPU 保持关 / 开关默认关"""
     from app.core.config import settings
-    from app.services.rerank import rerank_auto_enabled
+    from app.infra.rerank import rerank_auto_enabled
 
     monkeypatch.setattr(settings, "rerank_auto_enable", False)
     monkeypatch.setattr(settings, "rerank_enabled", False)
@@ -992,7 +992,7 @@ def test_rerank_auto_enabled_strategy(monkeypatch):
     # auto=True 但无 GPU → 关闭
     monkeypatch.setattr(settings, "rerank_enabled", False)
     monkeypatch.setattr(settings, "rerank_auto_enable", True)
-    from app.services import rerank as rerank_mod
+    from app.infra import rerank as rerank_mod
 
     monkeypatch.setattr(rerank_mod, "_gpu_available", lambda: False)
     assert rerank_auto_enabled() is False

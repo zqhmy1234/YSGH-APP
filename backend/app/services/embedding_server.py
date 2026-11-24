@@ -34,7 +34,7 @@
 ```
 cd backend
 $env:PYTHONPATH='.'
-python -m app.services.embedding_server --port 8020
+python -m app.infra.embedding_server --port 8020
 ```
 """
 
@@ -68,7 +68,7 @@ class _Batcher:
 
     def start(self) -> None:
         # 预热：先跑一次，避免首个真实请求承担模型加载（否则客户端超时）
-        from app.services.embedding import encode_dense
+        from app.infra.embedding import encode_dense
 
         t0 = time.perf_counter()
         encode_dense(["预热"])
@@ -111,7 +111,7 @@ class _Batcher:
         return fut
 
     def _loop(self) -> None:
-        from app.services.embedding import encode_dense, encode_sparse
+        from app.infra.embedding import encode_dense, encode_sparse
 
         while True:
             first = self._q.get()

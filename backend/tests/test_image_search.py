@@ -8,7 +8,7 @@
 """
 import pytest
 from app.schemas.search import SearchQuery
-from app.services.embedding import encode_dense
+from app.infra.embedding import encode_dense
 from app.domain.search import _merge_recalls, search_by_image
 from app.services.vector_store import get_store
 from qdrant_client.http import models  # noqa: F401

@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Content
 from app.db.models.person import ContentPerson, Person
-from app.services.query_helpers import alive_clause
+from app.infra.query_helpers import alive_clause
 
 
 def backfill_person_contents(

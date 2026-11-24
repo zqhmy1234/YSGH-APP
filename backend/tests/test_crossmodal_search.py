@@ -169,7 +169,7 @@ def test_search_by_image_returns_non_photo_hits(monkeypatch):
     store = _FakeStore()
     monkeypatch.setattr("app.domain.search.image.get_store", lambda: store)
     monkeypatch.setattr(
-        "app.services.embedding.encode_query",
+        "app.infra.embedding.encode_query",
         lambda text: ([0.1] * 4, {"1": 0.5}),
     )
     monkeypatch.setattr(
@@ -202,7 +202,7 @@ def test_search_by_image_degraded_when_caption_fails(monkeypatch):
 
     store = _FakeStore()
     monkeypatch.setattr("app.domain.search.image.get_store", lambda: store)
-    monkeypatch.setattr("app.services.embedding.encode_query", lambda text: ([0.1] * 4, {"1": 0.5}))
+    monkeypatch.setattr("app.infra.embedding.encode_query", lambda text: ([0.1] * 4, {"1": 0.5}))
     monkeypatch.setattr("app.domain.search.image._cached_image_caption", boom)
 
     result = search_by_image("C:/fake/query.jpg", SearchQuery(q="[image]"))

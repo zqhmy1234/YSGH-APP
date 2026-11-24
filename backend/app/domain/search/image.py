@@ -112,7 +112,7 @@ def _search_by_image_impl(
     物理上不存在文字/语音点，"照片搜到语音"在原实现下永远不可能（不是排序问题）。
     两路分数量纲不可比，用 `_fuse_recalls_rrf`（名次融合）而非取最大分，理由见该函数。
     """
-    from app.services.embedding import encode_query
+    from app.infra.embedding import encode_query
 
     start = time.perf_counter()
     degraded = False

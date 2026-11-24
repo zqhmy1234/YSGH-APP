@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models.person import ContentPerson, Person
 from app.domain.person.name_norm import RELATIONS, normalize_name, valid_relation
-from app.services.query_helpers import alive_clause
+from app.infra.query_helpers import alive_clause
 
 # Backwards-compatible alias for callers that imported the old local helper.
 name_norm = normalize_name

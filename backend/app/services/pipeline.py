@@ -101,7 +101,7 @@ def _get_classifier():
 
 def _index_content(db: Session, content: Content, text: str | None = None) -> None:
     """内容入向量库（B2：dense+sparse 索引进 yishu_contents）"""
-    from app.services.embedding import encode_dense, encode_sparse
+    from app.infra.embedding import encode_dense, encode_sparse
     from app.services.vector_store import get_store
 
     payload_text = text or content.text
