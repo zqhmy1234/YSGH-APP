@@ -18,6 +18,7 @@ from sqlalchemy import select
 
 from app.db.models import Content, Event, EventItem
 from app.schemas.search import SearchHit
+from app.services.query_helpers import alive_clause  # 结构棘轮：软删过滤走公共 helper
 from app.services.vector_store import CONTENT_TYPE_PHOTO
 
 logger = logging.getLogger("yishu.rag")
@@ -192,7 +193,7 @@ def _assemble_hits(raw_hits: list[dict], limit: int, db, user_id: str | None) ->
                     # D3 修复（2026-09-08 真机实证）：软删内容不得召回——Qdrant 向量在删除
                     # 链路补齐前仍残留，DB 回查是唯一闸门（与 pg_fallback.py:48 同口径）。
                     # status 过滤：processing/failed 半态内容不进结果（时间轴同口径）
-                    Content.deleted_at.is_(None),
+                    alive_clause(Content),
                     Content.status == "done",
                 )
             ).scalars().all()
@@ -217,7 +218,7 @@ def _assemble_hits(raw_hits: list[dict], limit: int, db, user_id: str | None) ->
                     .where(
                         EventItem.content_id.in_(valid_ids),
                         Event.user_id == user_id,
-                        Event.deleted_at.is_(None),
+                        alive_clause(Event),
                     )
                 ).all()
                 event_map = {

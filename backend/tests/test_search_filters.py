@@ -120,7 +120,7 @@ def test_to_filter_empty_returns_none():
 
 def test_pg_fallback_raises_on_unknown_key():
     from app.schemas.search import SearchQuery
-    from app.services.rag.pg_fallback import _pg_fallback_search
+    from app.domain.search.pg_fallback import _pg_fallback_search
 
     with pytest.raises(UnknownFilterKey):
         _pg_fallback_search(
@@ -132,7 +132,7 @@ def test_pg_fallback_applies_filter_user_id(db_user, make_user, cleanup_user):
     """PG 兜底的隔离值以**过滤器**为准（此前只看入参 ⇒ 过滤器里的 user_id 被忽略）。"""
     from app.db.models import Content
     from app.schemas.search import SearchQuery
-    from app.services.rag.pg_fallback import _pg_fallback_search
+    from app.domain.search.pg_fallback import _pg_fallback_search
 
     db, user = db_user
     other = make_user(db, "sf-other")
@@ -165,7 +165,7 @@ def test_pg_fallback_time_and_type_filters(db_user):
     """时间/类型过滤在 PG 兜底真实生效（两实现同键同语义的最小对拍）。"""
     from app.db.models import Content
     from app.schemas.search import SearchQuery
-    from app.services.rag.pg_fallback import _pg_fallback_search
+    from app.domain.search.pg_fallback import _pg_fallback_search
 
     db, user = db_user
     word = f"对拍探针{uuid.uuid4().hex[:6]}"

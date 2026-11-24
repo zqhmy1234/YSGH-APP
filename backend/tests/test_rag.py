@@ -18,7 +18,7 @@ from app.db.models import Content, Event, EventItem, User
 from app.db.session import SessionLocal
 from app.schemas.search import SearchQuery
 from app.services.embedding import encode_dense, encode_query
-from app.services.rag import _rewrite_query, _route_query, search
+from app.domain.search import _rewrite_query, _route_query, search
 from app.services.vector_store import get_store
 from qdrant_client.http import models  # noqa: F401
 from sqlalchemy import delete as sa_delete
@@ -186,7 +186,7 @@ def test_boost_exact_matches():
     用贴近 RRF 的密集分数（0.0115 vs 0.0111，真实 RRF 分数差距极小）——
     ×1.8 提升足够把精确命中文档顶到首位。
     """
-    from app.services.rag import _boost_exact_matches
+    from app.domain.search import _boost_exact_matches
 
     hits = [
         {"content_id": "a", "text": "今天跑了马拉松，配速五分", "score": 0.0111},
@@ -361,7 +361,7 @@ def test_boost_exact_matches_partial():
     全命中仍 ×1.8；3 词元中 2 个命中 → ×1.3；1/4 命中 → 不提升。
     （中文无空格，词元按标点切分——查询用标点分隔多词元。）
     """
-    from app.services.rag import _boost_exact_matches
+    from app.domain.search import _boost_exact_matches
 
     hits = [
         {"content_id": "a", "text": "季度总结报告", "score": 0.0111},
@@ -384,7 +384,7 @@ def test_boost_exact_matches_partial():
 
 def test_classify_query_intent_descriptive():
     """P1-A（2026-08-25）：描述性查询 → 规则词表主导类别（修复 descriptive 召回缺口）"""
-    from app.services.rag import _classify_query_intent
+    from app.domain.search import _classify_query_intent
 
     assert _classify_query_intent("关于做产品的想法") == "idea"
     assert _classify_query_intent("让我难过的记录") == "emotion"
@@ -397,7 +397,7 @@ def test_classify_query_intent_descriptive():
 
 def test_classify_query_intent_no_class():
     """P1-A：无主导类别/并列 → None（不过滤，防误过滤）"""
-    from app.services.rag import _classify_query_intent
+    from app.domain.search import _classify_query_intent
 
     # 无词表命中：关键词/实体查询不过滤（马拉松靠语义召回）
     assert _classify_query_intent("马拉松") is None
@@ -575,7 +575,7 @@ def pg_db_user():
 @pytest.mark.integration
 def test_pg_fallback_search_returns_hits(pg_db_user):
     """Qdrant 降级 → PG ILIKE 兜底：命中真实内容 + pg 通道标记 + 用户隔离"""
-    from app.services.rag import _pg_fallback_search
+    from app.domain.search import _pg_fallback_search
 
     db, user = pg_db_user
     c_match = Content(
@@ -601,7 +601,7 @@ def test_pg_fallback_search_returns_hits(pg_db_user):
 @pytest.mark.integration
 def test_pg_fallback_search_filters_content_type(pg_db_user):
     """PG 兜底遵守 content_type 过滤（FIX-1 同口径：photo 过滤只匹配 photo 内容）"""
-    from app.services.rag import _pg_fallback_search
+    from app.domain.search import _pg_fallback_search
 
     db, user = pg_db_user
     c_photo = Content(
@@ -633,7 +633,7 @@ def test_pg_fallback_search_filters_content_type(pg_db_user):
 @pytest.mark.integration
 def test_pg_exact_search_matches_text_tag_and_event_title(pg_db_user):
     """精确关键词覆盖内容原文、标签与事件标题，并返回可解释命中字段。"""
-    from app.services.rag.pg_fallback import _pg_exact_search
+    from app.domain.search.pg_fallback import _pg_exact_search
 
     db, user = pg_db_user
     marker = f"精确探针{uuid.uuid4().hex[:6]}"
@@ -679,7 +679,7 @@ def test_pg_exact_search_matches_text_tag_and_event_title(pg_db_user):
 @pytest.mark.integration
 def test_search_merges_exact_hit_when_semantic_noise_exists(pg_db_user, monkeypatch):
     """Qdrant 有噪声结果时，明确关键词仍必须进入最终结果。"""
-    import app.services.rag as rag
+    import app.domain.search as rag
 
     db, user = pg_db_user
     marker = f"始终命中{uuid.uuid4().hex[:6]}"
@@ -724,7 +724,7 @@ def test_search_merges_exact_hit_when_semantic_noise_exists(pg_db_user, monkeypa
 @pytest.mark.integration
 def test_assemble_hits_event_attribution(pg_db_user):
     """事件级归因：content 关联事件后，SearchHit 回填 event_id/event_title"""
-    from app.services.rag import _assemble_hits
+    from app.domain.search import _assemble_hits
 
     db, user = pg_db_user
     c = Content(
@@ -751,7 +751,7 @@ def test_assemble_hits_event_attribution(pg_db_user):
 @pytest.mark.integration
 def test_assemble_hits_event_attribution_user_isolation(pg_db_user):
     """事件归因按用户隔离：他人事件不回填"""
-    from app.services.rag import _assemble_hits
+    from app.domain.search import _assemble_hits
 
     db, user = pg_db_user
     c = Content(
@@ -1043,7 +1043,7 @@ def test_assemble_hits_filters_deleted_failed_and_foreign():
     """_assemble_hits DB 回查闸门：done 保留；软删/failed/他人内容整条剔除；
     非 UUID 测试点与无 DB 模式照常放行（不回归 rag-001 类用例）。"""
 
-    from app.services.rag.recall import _assemble_hits
+    from app.domain.search.recall import _assemble_hits
 
     db = SessionLocal()
     u1 = User(phone=f"ragd3a-{uuid.uuid4().hex[:8]}", status=1)

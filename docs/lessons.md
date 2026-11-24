@@ -9,6 +9,15 @@
 
 ---
 
+### 2026-11-25 02:05 · commit e1f0b3a · ts=1795543540
+- **错误**：rag 搬到 domain/search 触发结构棘轮：recall.py 手抄 deleted_at 过滤 2 处，且基线记着旧路径 services/rag/recall.py
+- **根因**：整包搬家原样带走了旧手抄；结构棘轮按路径记 per_file，搬家后旧路径成幽灵条目、新路径成新增违规
+- **修复**：recall.py 改用公共 alive_clause helper（真减少 2 处手抄）；结构基线删旧路径条目并把 total 42→40
+- **相关文件**：-
+- **教训**：（无）
+
+---
+
 ### 2026-11-25 01:40 · commit 4e4f546 · ts=1795542005
 - **错误**：Echo/Person 切片触发结构棘轮：infra/echo.py 639 行超 600 阈值，infra/person.py 手抄 deleted_at 软删过滤
 - **根因**：搬整文件+adapter 使 echo.py 超阈；person.py 为消除反向依赖重写查询时顺手抄了软删过滤，忘了公共 alive_clause helper

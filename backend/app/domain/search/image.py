@@ -1,6 +1,6 @@
 """以图搜图（B2-4 · 2026-08-19）：图片 → Qwen3-VL caption → BGE-M3 向量 → image_vec 检索
 
-拆包自 services/rag.py（F6，2026-08-27）：
+拆包自 domain/search.py（F6，2026-08-27）：
   - search_by_image：以图搜图主入口（与文本 search 共享并发信号量）
   - caption 缓存（P95 优化，audit #8：按图片字节 sha256 进程内 TTL 24h）
   - 2026-08-29 真实链路加固：VL 最终失败降级用过期缓存兜底（08-28 评测
@@ -12,8 +12,8 @@ import logging
 import threading
 import time
 
+from app.domain.search.recall import _assemble_hits, _fuse_recalls_rrf, _search_semaphore
 from app.schemas.search import SearchQuery, SearchResult
-from app.services.rag.recall import _assemble_hits, _fuse_recalls_rrf, _search_semaphore
 from app.services.vector_store import CONTENT_TYPE_PHOTO, get_store
 
 logger = logging.getLogger("yishu.rag")

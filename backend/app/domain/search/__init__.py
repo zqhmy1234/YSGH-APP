@@ -1,4 +1,4 @@
-"""RAG 检索服务包（B2 设计：混合检索 + 路由分层）—— services/rag.py 拆包（F6）
+"""RAG 检索服务包（B2 设计：混合检索 + 路由分层）—— domain/search.py 拆包（F6）
 
 管线（B2 4.1）：
   query → Query 改写（LLM：时间表达/实体抽取）→ 路由（文本/图片/混合）
@@ -19,7 +19,7 @@ M1 门禁（Top3≥70% + P95<3s）以规则兜底版本为基线。
   pg_fallback.py Qdrant 降级 PG 全文检索（_pg_fallback_search）
 
 对外契约不变：search / search_by_image 主入口 + 全部内部函数经本包重导出，
-外部 `from app.services.rag import ...` 均保持可解析。
+外部 `from app.domain.search import ...` 均保持可解析。
 """
 from __future__ import annotations
 
@@ -27,10 +27,8 @@ import logging
 import time
 
 from app.core.config import settings
-from app.schemas.search import SearchHit, SearchQuery, SearchResult
-from app.services.embedding import encode_query
-from app.services.rag.audio import search_by_audio, transcribe_for_search
-from app.services.rag.image import (
+from app.domain.search.audio import search_by_audio, transcribe_for_search
+from app.domain.search.image import (
     _CAPTION_CACHE_MAX,
     _CAPTION_CACHE_TTL_SECONDS,
     _cached_image_caption,
@@ -39,14 +37,14 @@ from app.services.rag.image import (
     _search_by_image_impl,
     search_by_image,
 )
-from app.services.rag.intent import (
+from app.domain.search.intent import (
     _CLASS_RULES,
     _classify_query_intent,
     _resolve_intent,
     _route_query,
 )
-from app.services.rag.pg_fallback import _pg_exact_search, _pg_fallback_search
-from app.services.rag.recall import (
+from app.domain.search.pg_fallback import _pg_exact_search, _pg_fallback_search
+from app.domain.search.recall import (
     SEARCH_CONCURRENCY,
     _assemble_hits,
     _boost_exact_matches,
@@ -55,7 +53,9 @@ from app.services.rag.recall import (
     _mixed_recalls,
     _search_semaphore,
 )
-from app.services.rag.rewrite import _TIME_PATTERNS, _rewrite_query
+from app.domain.search.rewrite import _TIME_PATTERNS, _rewrite_query
+from app.ports.search import SearchHit, SearchQuery, SearchResult
+from app.services.embedding import encode_query
 from app.services.rerank import rerank, rerank_auto_enabled
 from app.services.search_filters import normalize_filters
 from app.services.vector_store import CONTENT_TYPE_PHOTO, get_store
@@ -63,6 +63,7 @@ from app.services.vector_store import CONTENT_TYPE_PHOTO, get_store
 logger = logging.getLogger("yishu.rag")
 
 __all__ = [
+    "DomainSearchService",
     "SEARCH_CONCURRENCY",
     "search",
     "search_by_image",
@@ -450,3 +451,21 @@ def _filter_hits_by_person(hits: list[SearchHit], db, user_id: str | None, perso
         ).scalars()
     )
     return [hit for hit in hits if str(hit.content_id) in allowed]
+
+
+# --- L2 SearchPort implementation (L1 domain, slice 9) ------------------- #
+class DomainSearchService:
+    """L1 implementation of SearchPort — binds the requesting user/session.
+
+    The pure algorithm stays in the module-level ``search()`` above; this class
+    is only the L2 seam that fixes user_id (which is not part of SearchQuery)
+    and the DB session for the duration of one request.
+    """
+
+    def __init__(self, db=None, *, user_id: str, collection: str | None = None) -> None:
+        self._db = db
+        self._user_id = user_id
+        self._collection = collection
+
+    def search(self, query: SearchQuery) -> SearchResult:
+        return search(query, db=self._db, user_id=self._user_id, collection=self._collection)

@@ -10,8 +10,8 @@
 baseline 只减不增：新文件、已知文件的新模块、幽灵条目都会 FAIL。
 
 切片进度：SLICED_PORTS 记录已完成的端口；其模块名不得出现在任何 baseline 值中
-（test_sliced_ports_never_regress）。已完成 8 刀：Consent / Vault / Export /
-Lifecycle / Crisis / Memory / Echo / Person，对应 service 模块已从全部 baseline 条目消失。
+（test_sliced_ports_never_regress）。已完成 9 刀：Consent / Vault / Export /
+Lifecycle / Crisis / Memory / Echo / Person / Search，对应 service 模块已从全部 baseline 条目消失。
 """
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ SLICED_PORTS: dict[str, str] = {
     "MemoryPort": "app.domain.memory.ledger",
     "EchoPort": "app.services.echo",
     "PersonPort": "app.domain.person.service",
+    "SearchPort": "app.services.rag",
 }
 
 BASELINE: dict[str, frozenset[str]] = {
@@ -62,7 +63,7 @@ BASELINE: dict[str, frozenset[str]] = {
     "api/messages.py": frozenset(['sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select', 'sqlalchemy.update']),
     "api/persona.py": frozenset(['sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/profile.py": frozenset(['app.services.profile_locked_tags', 'app.services.profile_locked_tags.get_locked_tags', 'app.services.profile_locked_tags.replace_locked_tags', 'app.services.profile_rebuild', 'app.services.profile_rebuild.rebuild_user_profile', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/search.py": frozenset(['app.services.external.asr', 'app.services.external.asr.AsrError', 'app.services.external.asr.temporary_suffix', 'app.services.external.asr.validate_audio_bytes', 'app.services.file_magic', 'app.services.file_magic.is_photo_bytes', 'app.services.rag', 'app.services.rag.search', 'app.services.rag.search_by_audio', 'app.services.rag.search_by_image', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
+    "api/search.py": frozenset(['app.services.external.asr', 'app.services.external.asr.AsrError', 'app.services.external.asr.temporary_suffix', 'app.services.external.asr.validate_audio_bytes', 'app.services.file_magic', 'app.services.file_magic.is_photo_bytes', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/stats.py": frozenset(['sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/sync.py": frozenset(['app.services.reconcile', 'app.services.reconcile.reconcile_snapshot', 'app.services.sync', 'app.services.sync.pull_changes', 'app.services.sync.push_ops_safe', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/thumbnails.py": frozenset(['app.services', 'app.services.thumbnails', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
@@ -76,8 +77,15 @@ BASELINE: dict[str, frozenset[str]] = {
     "domain/person/backfill.py": frozenset(['app.services.query_helpers', 'app.services.query_helpers.alive_clause', 'sqlalchemy', 'sqlalchemy.dialects.postgresql', 'sqlalchemy.dialects.postgresql.insert', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "domain/person/service.py": frozenset(['app.services.query_helpers', 'app.services.query_helpers.alive_clause', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "domain/profile/projection.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.DIGEST_MAX_CHARS', 'app.services.profile_digest.ProfileDigestOut', 'app.services.profile_digest.SECTIONS', 'app.services.profile_digest.build_agent_digest']),
+    "domain/search/__init__.py": frozenset(['app.services.embedding', 'app.services.embedding.encode_query', 'app.services.external.sensitive_words', 'app.services.external.sensitive_words.filter_sensitive_rule', 'app.services.llm_ops.rerank', 'app.services.llm_ops.rerank.llm_rerank', 'app.services.rerank', 'app.services.rerank.rerank', 'app.services.rerank.rerank_auto_enabled', 'app.services.search_filters', 'app.services.search_filters.normalize_filters', 'app.services.vector_store', 'app.services.vector_store.CONTENT_TYPE_PHOTO', 'app.services.vector_store.get_store', 'sqlalchemy', 'sqlalchemy.select']),
+    "domain/search/audio.py": frozenset(['app.services.external.asr', 'app.services.external.asr.AsrError', 'app.services.external.asr.transcribe']),
+    "domain/search/image.py": frozenset(['app.services.embedding', 'app.services.embedding.encode_query', 'app.services.external.sensitive_words', 'app.services.external.sensitive_words.filter_sensitive_rule', 'app.services.llm_ops', 'app.services.llm_ops.image_caption', 'app.services.vector_store', 'app.services.vector_store.CONTENT_TYPE_PHOTO', 'app.services.vector_store.get_store']),
+    "domain/search/pg_fallback.py": frozenset(['app.services.query_helpers', 'app.services.query_helpers.alive_clause', 'app.services.search_filters', 'app.services.search_filters.HANDLED_BY_PG', 'app.services.search_filters.assert_full_coverage', 'app.services.search_filters.normalize_filters', 'app.services.vector_store', 'app.services.vector_store.CONTENT_TYPE_ALIASES', 'sqlalchemy', 'sqlalchemy.String', 'sqlalchemy.cast', 'sqlalchemy.or_', 'sqlalchemy.select']),
+    "domain/search/recall.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_urls', 'app.services.query_helpers', 'app.services.query_helpers.alive_clause', 'app.services.vector_store', 'app.services.vector_store.CONTENT_TYPE_PHOTO', 'sqlalchemy', 'sqlalchemy.select']),
+    "domain/search/rewrite.py": frozenset(['app.services.llm_ops', 'app.services.llm_ops.rewrite_query', 'app.services.ner', 'app.services.ner.extract_entities']),
     "schemas/content.py": frozenset(['app.services.storage_keys', 'app.services.storage_keys.CONTENT_KEY_PATTERN']),
 }
+
 def _forbidden_imports(path: Path) -> frozenset[str]:
     """AST 解析所有 import 形态，返回命中的完整模块名（非顶层根）。
 
@@ -191,6 +199,7 @@ RETIRED_MODULES: dict[str, str] = {
     "LifecyclePort": "app/services/b6_ports.py",
     "CrisisPort": "app/domain/crisis/record.py",
     "EchoPort": "app/services/echo.py",
+    "SearchPort": "app/services/rag/__init__.py",
 }
 # 值 = (具体模块, 被 port 接管的符号集)：父包 re-export 时按符号精确判定，
 # 不误伤 `from app.domain.memory import unavailable_snapshot` 这类合法 L1 公共 API。

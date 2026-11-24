@@ -12,12 +12,11 @@ from app.api.deps import agent_service_user, get_current_user
 from app.core.errors import ERR_CONTENT_006, ERR_SEARCH_001, ERR_SEARCH_002, ApiError
 from app.db.models import User
 from app.db.session import get_db
+from app.domain.search import DomainSearchService, search_by_audio, search_by_image
 from app.schemas.common import ApiResponse
 from app.schemas.search import SearchQuery, SearchResult
 from app.services.external.asr import AsrError, temporary_suffix, validate_audio_bytes
 from app.services.file_magic import is_photo_bytes
-from app.services.rag import search as rag_search
-from app.services.rag import search_by_audio, search_by_image
 
 router = make_router(prefix="/api/v1/search", tags=["search"])
 
@@ -129,7 +128,8 @@ def search(
 
     安全修复（审查 MAJOR）：个人记忆检索必须登录后可用（此前未鉴权）。
     """
-    return ApiResponse(data=rag_search(req, db=db, user_id=user.id))
+    port = DomainSearchService(db, user_id=str(user.id))
+    return ApiResponse(data=port.search(req))
 
 
 @router.post("/agent", response_model=ApiResponse[SearchResult], include_in_schema=False)
@@ -170,4 +170,5 @@ def search_for_agent(
         len(req.q or ""),
         req.limit,
     )
-    return ApiResponse(data=rag_search(req, db=db, user_id=user.id))
+    port = DomainSearchService(db, user_id=str(user.id))
+    return ApiResponse(data=port.search(req))

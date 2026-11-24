@@ -9,7 +9,7 @@
 import pytest
 from app.schemas.search import SearchQuery
 from app.services.embedding import encode_dense
-from app.services.rag import _merge_recalls, search_by_image
+from app.domain.search import _merge_recalls, search_by_image
 from app.services.vector_store import get_store
 from qdrant_client.http import models  # noqa: F401
 
@@ -131,7 +131,7 @@ def test_search_by_image_caption_cache(image_indexed, monkeypatch, tmp_path):
     第一次调用真实调 image_caption；第二次（同字节内容）走缓存——
     qwen3-vl-plus 单次 2-4.4s 是 P95 超门禁主因，缓存命中后只剩编码+检索。
     """
-    from app.services.rag import _caption_cache
+    from app.domain.search import _caption_cache
 
     _caption_cache.clear()
     import app.services.external.dashscope as ds_mod
@@ -204,7 +204,7 @@ def _stale_seeded_image(tmp_path, monkeypatch, cached_caption: str) -> str:
     import hashlib
     import time as _time
 
-    from app.services.rag import image as img_mod
+    from app.domain.search import image as img_mod
 
     content = b"stale-fallback-probe-20260829"
     img = tmp_path / "q.jpg"
@@ -216,7 +216,7 @@ def _stale_seeded_image(tmp_path, monkeypatch, cached_caption: str) -> str:
 
 def test_caption_stale_fallback_on_vl_failure(tmp_path, monkeypatch):
     """VL 最终失败 + 存在过期缓存 → 返回旧 caption（不抛错，以图搜图不再空结果）"""
-    from app.services.rag.image import _cached_image_caption
+    from app.domain.search.image import _cached_image_caption
 
     path = _stale_seeded_image(tmp_path, monkeypatch, "缓存描述：西湖荷花游船")
 
@@ -231,8 +231,8 @@ def test_caption_stale_fallback_on_vl_failure(tmp_path, monkeypatch):
 
 def test_caption_stale_fallback_on_vl_empty(tmp_path, monkeypatch):
     """VL 成功但空描述 → 同样降级旧缓存；且空 caption 不覆写缓存位"""
-    from app.services.rag import image as img_mod
-    from app.services.rag.image import _cached_image_caption
+    from app.domain.search import image as img_mod
+    from app.domain.search.image import _cached_image_caption
 
     path = _stale_seeded_image(tmp_path, monkeypatch, "旧描述保留")
 
@@ -247,7 +247,7 @@ def test_caption_stale_fallback_on_vl_empty(tmp_path, monkeypatch):
 
 def test_caption_failure_without_cache_still_raises(tmp_path, monkeypatch):
     """无缓存可兜底时维持原契约：异常上抛 → 调用方（search_by_image）degraded"""
-    from app.services.rag.image import _cached_image_caption
+    from app.domain.search.image import _cached_image_caption
 
     img = tmp_path / "fresh.jpg"
     img.write_bytes(b"no-stale-entry-probe-20260829")

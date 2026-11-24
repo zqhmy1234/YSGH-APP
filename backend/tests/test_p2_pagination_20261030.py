@@ -165,7 +165,7 @@ def _fake_hits(n: int) -> list[dict]:
 @pytest.fixture()
 def fake_recall(monkeypatch):
     """把召回换成固定 5 条（不碰 Qdrant/BGE-M3/reranker）——本条只验 offset 窗口切片"""
-    import app.services.rag as rag
+    import app.domain.search as rag
 
     hits = _fake_hits(5)
 
@@ -186,7 +186,7 @@ def fake_recall(monkeypatch):
 def test_search_offset_slices_ranked_results(fake_recall):
     """C-5：offset 在**已排序结果**上切片；total 是候选条数（不是本页条数）"""
     from app.schemas.search import SearchQuery
-    from app.services.rag import search
+    from app.domain.search import search
 
     page1 = search(SearchQuery(q="测试查询", limit=2, offset=0), db=None, user_id=None)
     assert [h.content_id for h in page1.hits] == ["rag-000", "rag-001"]
@@ -211,7 +211,7 @@ def test_search_offset_slices_ranked_results(fake_recall):
 def test_search_offset_beyond_recall_window_is_empty(fake_recall):
     """C-5 边界：offset 超过召回窗口时返回空页（窗口就是可翻深度，如实呈现）"""
     from app.schemas.search import SearchQuery
-    from app.services.rag import search
+    from app.domain.search import search
 
     res = search(SearchQuery(q="测试查询", limit=1, offset=100), db=None, user_id=None)
     assert res.hits == []

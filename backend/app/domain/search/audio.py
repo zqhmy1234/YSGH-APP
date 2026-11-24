@@ -85,7 +85,7 @@ def search_by_audio(
         return _empty(intent="text", degraded=False)
 
     # 延迟 import：rag 包 __init__ 会 import 本模块，模块级 import 会成环
-    from app.services.rag import search as _text_search
+    from app.domain.search import search as _text_search
 
     # 保留调用方显式 intent（audio 端点默认 auto）；只替换查询文本
     sub_query = q.model_copy(update={"q": text})

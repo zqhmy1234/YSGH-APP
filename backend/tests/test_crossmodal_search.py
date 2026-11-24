@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pytest
 from app.schemas.search import SearchQuery
-from app.services.rag import _resolve_intent, _route_query, search
+from app.domain.search import _resolve_intent, _route_query, search
 
 # ---------------------------------------------------------------------------
 # fake 向量库：模拟两件事——
@@ -83,8 +83,8 @@ class _FakeStore:
 def fake_store(monkeypatch):
     """把 `rag.search` 的向量库/编码器换成 fake（只测编排，不拉 1.2GB 模型）"""
     store = _FakeStore()
-    monkeypatch.setattr("app.services.rag.get_store", lambda: store)
-    monkeypatch.setattr("app.services.rag.encode_query", lambda text: ([0.1] * 4, {"1": 0.5}))
+    monkeypatch.setattr("app.domain.search.get_store", lambda: store)
+    monkeypatch.setattr("app.domain.search.encode_query", lambda text: ([0.1] * 4, {"1": 0.5}))
     return store
 
 
@@ -164,16 +164,16 @@ def test_search_by_image_returns_non_photo_hits(monkeypatch):
     物理上没有文字/语音点。本用例锁住"图片路命中照片 + caption 文本路补全
     '图里的事记在文字/语音里'的那部分"，这就是 A 方案的"双路保底"。
     """
-    from app.services.rag import search_by_image
+    from app.domain.search import search_by_image
 
     store = _FakeStore()
-    monkeypatch.setattr("app.services.rag.image.get_store", lambda: store)
+    monkeypatch.setattr("app.domain.search.image.get_store", lambda: store)
     monkeypatch.setattr(
         "app.services.embedding.encode_query",
         lambda text: ([0.1] * 4, {"1": 0.5}),
     )
     monkeypatch.setattr(
-        "app.services.rag.image._cached_image_caption",
+        "app.domain.search.image._cached_image_caption",
         lambda path: "西湖边的荷花，游船上拍的",
     )
 
@@ -195,15 +195,15 @@ def test_search_by_image_returns_non_photo_hits(monkeypatch):
 
 def test_search_by_image_degraded_when_caption_fails(monkeypatch):
     """caption 失败 → 降级空结果（既有契约不变）"""
-    from app.services.rag import search_by_image
+    from app.domain.search import search_by_image
 
     def boom(path):
         raise RuntimeError("VL 不可用")
 
     store = _FakeStore()
-    monkeypatch.setattr("app.services.rag.image.get_store", lambda: store)
+    monkeypatch.setattr("app.domain.search.image.get_store", lambda: store)
     monkeypatch.setattr("app.services.embedding.encode_query", lambda text: ([0.1] * 4, {"1": 0.5}))
-    monkeypatch.setattr("app.services.rag.image._cached_image_caption", boom)
+    monkeypatch.setattr("app.domain.search.image._cached_image_caption", boom)
 
     result = search_by_image("C:/fake/query.jpg", SearchQuery(q="[image]"))
     assert result.degraded is True
@@ -272,7 +272,7 @@ def user_headers():
 def test_search_audio_endpoint_returns_text_search_shape(client, user_headers, fake_store, monkeypatch):
     """`POST /api/v1/search/audio` 存在，且 fake ASR 下返回与文本检索**同构**的结构"""
     monkeypatch.setattr(
-        "app.services.rag.audio.transcribe_for_search",
+        "app.domain.search.audio.transcribe_for_search",
         lambda path, preferred="auto": "杭州西湖荷花",
     )
 
@@ -325,9 +325,9 @@ def test_search_audio_requires_auth(client):
 
 def test_search_by_audio_empty_transcript_is_not_degraded(fake_store, monkeypatch):
     """转写为空（没说话）→ 空结果但 degraded=False：不说话不是系统降级"""
-    from app.services.rag.audio import search_by_audio
+    from app.domain.search.audio import search_by_audio
 
-    monkeypatch.setattr("app.services.rag.audio.transcribe_for_search", lambda p, preferred="auto": "")
+    monkeypatch.setattr("app.domain.search.audio.transcribe_for_search", lambda p, preferred="auto": "")
     result = search_by_audio("C:/fake/q.wav", SearchQuery(q="[audio]"))
     assert result.hits == []
     assert result.degraded is False
@@ -336,12 +336,12 @@ def test_search_by_audio_empty_transcript_is_not_degraded(fake_store, monkeypatc
 
 def test_search_by_audio_degrades_on_asr_exception(fake_store, monkeypatch):
     """转写抛非 ASR 异常（模型/网络）→ 降级空结果，不冒泡成 500"""
-    from app.services.rag.audio import search_by_audio
+    from app.domain.search.audio import search_by_audio
 
     def boom(path, preferred="auto"):
         raise RuntimeError("connection reset")
 
-    monkeypatch.setattr("app.services.rag.audio.transcribe_for_search", boom)
+    monkeypatch.setattr("app.domain.search.audio.transcribe_for_search", boom)
     result = search_by_audio("C:/fake/q.wav", SearchQuery(q="[audio]"))
     assert result.hits == []
     assert result.degraded is True
