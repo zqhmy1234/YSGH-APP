@@ -7,6 +7,7 @@ The §3.2 cursor pagination was fiction (real query is limit-only) — removed.
 from __future__ import annotations
 
 import uuid
+from datetime import date
 
 import pytest
 from app.infra.person import DbPersonAdapter, get_person_port
@@ -32,6 +33,21 @@ def test_create_get_list_dto(db_user):
     assert port.get(uid, created.person_id) is not None
     assert any(p.person_id == created.person_id for p in port.list(uid))
     db.commit()
+
+
+def test_create_keeps_birth_date(db_user):
+    """回归钉子：L3 传 birth_date，契约/adapter 必须接受并持久化（漏传=500）。"""
+    db, user = db_user
+    uid = str(user.id)
+    birthday = date(1990, 5, 20)
+    created = DbPersonAdapter(db).create(
+        uid,
+        display_name="带生日的人",
+        idempotency_key=f"birthday-{uuid.uuid4().hex[:8]}",
+        birth_date=birthday,
+    )
+    db.commit()
+    assert DbPersonAdapter(db).get(uid, created.person_id).birth_date == birthday
 
 
 # ---- 3 negative probes -------------------------------------------------- #

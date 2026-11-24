@@ -37,6 +37,7 @@ class PersonPort(Protocol):
         display_name: str,
         idempotency_key: str,
         relation: str = "other",
+        birth_date: date | None = None,
         notes: str = "",
         source: str = "user",
         epistemic: str = "user_confirmed",
