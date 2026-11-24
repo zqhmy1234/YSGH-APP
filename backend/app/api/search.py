@@ -15,7 +15,7 @@ from app.db.session import get_db
 from app.domain.search import DomainSearchService, search_by_audio, search_by_image
 from app.schemas.common import ApiResponse
 from app.schemas.search import SearchQuery, SearchResult
-from app.services.external.asr import AsrError, temporary_suffix, validate_audio_bytes
+from app.infra.asr import AsrError, temporary_suffix, validate_audio_bytes
 from app.services.file_magic import is_photo_bytes
 
 router = make_router(prefix="/api/v1/search", tags=["search"])

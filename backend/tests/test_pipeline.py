@@ -92,14 +92,14 @@ class TestVoicePipeline:
         assert c.content_class == "emotion"
 
     def test_voice_persists_acoustic_emotion_confidence(self, db_user, monkeypatch, tmp_path):
-        from app.services.external.asr import AsrResult
+        from app.infra.asr import AsrResult
 
         db, user = db_user
         wav = tmp_path / "emotion.wav"
         wav.write_bytes(b"RIFF....WAVEfmt ")
         c = _content(db, user.id, "voice", extra={"audio_path": str(wav)})
         monkeypatch.setattr(
-            "app.services.external.asr.transcribe",
+            "app.infra.asr.transcribe",
             lambda path, **kwargs: AsrResult(
                 text="今天心情很好",
                 channel="funasr",
@@ -136,7 +136,7 @@ class TestVoicePipeline:
         self, db_user, monkeypatch, tmp_path
     ):
         """主转写先 done，本地情绪只进入低优先级队列。"""
-        from app.services.external.asr import AsrResult
+        from app.infra.asr import AsrResult
 
         db, user = db_user
         wav = tmp_path / "async-emotion.wav"
@@ -155,7 +155,7 @@ class TestVoicePipeline:
             )
 
         queued = []
-        monkeypatch.setattr("app.services.external.asr.transcribe", fake_transcribe)
+        monkeypatch.setattr("app.infra.asr.transcribe", fake_transcribe)
         monkeypatch.setattr("app.services.pipeline._index_content", lambda *args: None)
         monkeypatch.setattr("app.services.pipeline._classify_content", lambda *args: None)
         # F4/R5-5：尾段先入队后提交——情绪任务经 enqueue_unique（同 content 键去重）
@@ -180,7 +180,7 @@ class TestVoicePipeline:
 
     def test_async_emotion_job_persists_result(self, db_user, monkeypatch, tmp_path):
         """独立情绪任务只补情绪字段，不改写已经完成的转写。"""
-        from app.services.external.asr import SenseVoiceResult
+        from app.infra.asr import SenseVoiceResult
 
         db, user = db_user
         wav = tmp_path / "emotion-job.wav"
@@ -199,7 +199,7 @@ class TestVoicePipeline:
         c.emotion = {"emotion": "平静", "confidence": 0.0, "source": "none"}
         db.commit()
         monkeypatch.setattr(
-            "app.services.external.asr.infer_local_emotion",
+            "app.infra.asr.infer_local_emotion",
             lambda path: SenseVoiceResult(
                 text="",
                 emotion="开心",
@@ -242,7 +242,7 @@ class TestVoicePipeline:
             raise AssertionError("不应调用本地模型")
 
         monkeypatch.setattr(
-            "app.services.external.asr.infer_local_emotion", should_not_run
+            "app.infra.asr.infer_local_emotion", should_not_run
         )
         from app.services.pipeline import enrich_content_emotion
 
@@ -260,14 +260,14 @@ class TestVoicePipeline:
         self, db_user, monkeypatch, tmp_path
     ):
         """情绪任务入队失败也不能把真实转写标成 failed。"""
-        from app.services.external.asr import AsrResult
+        from app.infra.asr import AsrResult
 
         db, user = db_user
         wav = tmp_path / "enqueue-failure.wav"
         wav.write_bytes(b"RIFF....WAVEfmt ")
         c = _content(db, user.id, "voice", extra={"audio_path": str(wav)})
         monkeypatch.setattr(
-            "app.services.external.asr.transcribe",
+            "app.infra.asr.transcribe",
             lambda path, **kwargs: AsrResult(
                 text="转写仍然成功",
                 channel="funasr",
@@ -310,7 +310,7 @@ class TestVoicePipeline:
 
     def test_voice_no_speech_is_explicit_done(self, db_user, monkeypatch, tmp_path):
         """确认静音是正常空结果，但必须携带 no_speech 原因。"""
-        from app.services.external.asr import AsrResult
+        from app.infra.asr import AsrResult
 
         db, user = db_user
         wav = tmp_path / "silence.wav"
@@ -325,7 +325,7 @@ class TestVoicePipeline:
             audio_format="wav",
             source_audio_sha256="abc",
         )
-        monkeypatch.setattr("app.services.external.asr.transcribe", lambda *args, **kwargs: result)
+        monkeypatch.setattr("app.infra.asr.transcribe", lambda *args, **kwargs: result)
         from app.services.pipeline import process_content
 
         response = process_content(str(c.id))
@@ -344,7 +344,7 @@ class TestVoicePipeline:
         （此前吞掉正常返回 → RQ 视为成功不重试，网络抖动后内容永久 failed，
         用户语音静默丢失；现在异常冒泡，审计已回写供 requeue_job 兜底识别）
         """
-        from app.services.external.asr import AsrError
+        from app.infra.asr import AsrError
 
         db, user = db_user
         wav = tmp_path / "voice.wav"
@@ -354,7 +354,7 @@ class TestVoicePipeline:
         def unavailable(*args, **kwargs):
             raise AsrError("NETWORK_ERROR", "timeout", retryable=True)
 
-        monkeypatch.setattr("app.services.external.asr.transcribe", unavailable)
+        monkeypatch.setattr("app.infra.asr.transcribe", unavailable)
         from app.services.pipeline import process_content
 
         with pytest.raises(AsrError) as raised:
@@ -369,7 +369,7 @@ class TestVoicePipeline:
         self, db_user, monkeypatch, tmp_path
     ):
         """后台 ASR 二次增强失败时，客户端已保存的转写不能把整条内容打成 failed。"""
-        from app.services.external.asr import AsrError
+        from app.infra.asr import AsrError
 
         db, user = db_user
         wav = tmp_path / "voice.wav"
@@ -385,7 +385,7 @@ class TestVoicePipeline:
         def unavailable(*args, **kwargs):
             raise AsrError("MISSING_API_KEY", "ASR unavailable", retryable=True)
 
-        monkeypatch.setattr("app.services.external.asr.transcribe", unavailable)
+        monkeypatch.setattr("app.infra.asr.transcribe", unavailable)
         from app.services.pipeline import process_content
 
         response = process_content(str(c.id))
@@ -408,7 +408,7 @@ class TestVoicePipeline:
         def boom(*args, **kwargs):
             raise RuntimeError("unexpected")
 
-        monkeypatch.setattr("app.services.external.asr.transcribe", boom)
+        monkeypatch.setattr("app.infra.asr.transcribe", boom)
         from app.services.pipeline import process_content
 
         with pytest.raises(RuntimeError):

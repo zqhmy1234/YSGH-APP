@@ -17,7 +17,7 @@ from app.schemas.asr import (
     GuardrailVerdict,
 )
 from app.schemas.common import ApiResponse
-from app.services.external.asr import (
+from app.infra.asr import (
     AsrError,
     temporary_suffix,
     transcribe,

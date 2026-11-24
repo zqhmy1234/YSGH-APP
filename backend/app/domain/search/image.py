@@ -156,7 +156,7 @@ def _search_by_image_impl(
     # 规则级敏感过滤（B5b-1 🟢，与文本搜索同款；Wave1 AgentC 转交）
     if hits:
         try:
-            from app.services.external.sensitive_words import filter_sensitive_rule
+            from app.infra.sensitive_words import filter_sensitive_rule
 
             hits = [h for h in hits if not (h.text and filter_sensitive_rule(h.text))]
         except Exception:  # noqa: BLE001

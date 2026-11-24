@@ -1,6 +1,6 @@
 """音频检索（B 方案 · 2026-11-01）：录音 → ASR 转写 → 复用文本检索
 
-链路：`POST /api/v1/search/audio`（multipart）→ ASR（复用 `services/external/asr`
+链路：`POST /api/v1/search/audio`（multipart）→ ASR（复用 `infra/asr`
 双通道）→ 转写文本当查询 → `rag.search`（文字/照片/语音三类结果一并返回）。
 
 为什么在后端做一跳，而不是只靠客户端「先 /asr/transcribe 再 /search」：
@@ -30,12 +30,12 @@ logger = logging.getLogger("yishu.rag")
 def transcribe_for_search(audio_path: str | Path, preferred: str = "auto") -> str:
     """音频 → 查询文本（**测试注入点**：单测 monkeypatch 本函数即可用 fake ASR）
 
-    为什么单独抽一层：`services/external/asr.transcribe` 会真的打百炼/SenseVoice，
+    为什么单独抽一层：`infra/asr.transcribe` 会真的打百炼/SenseVoice，
     单测与离线评测不能依赖外部 key；抽一层后"假 ASR + 真检索链路"可组合，
     音频检索的结构性断言（返回结构与文本检索同构）才跑得起来。
     `preferred` 透传 ASR 双通道选择（auto/funasr/sensevoice/mock）。
     """
-    from app.services.external.asr import transcribe
+    from app.infra.asr import transcribe
 
     result = transcribe(audio_path, preferred=preferred)
     return (result.text or "").strip()
@@ -56,7 +56,7 @@ def search_by_audio(
     路由的结果（text/image/mixed），客户端因此无需为音频另建一套解析。
     `latency_ms` 计入转写耗时（P95 口径要含 ASR，否则门禁数字会偏乐观）。
     """
-    from app.services.external.asr import AsrError
+    from app.infra.asr import AsrError
 
     start = time.perf_counter()
 

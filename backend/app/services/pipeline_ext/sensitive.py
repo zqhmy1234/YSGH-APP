@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import select
 
 from app.db.models import Content, SensitiveWord
-from app.services.external.sensitive_words import (
+from app.infra.sensitive_words import (
     add_violation_word,
     check_event_sensitive,
 )

@@ -13,7 +13,7 @@ H3/R8#5（2026-08-27）：同构单断言用例表驱动参数化（中文场景
 
 
 import pytest
-from app.services.external.sensitive_words import (
+from app.infra.sensitive_words import (
     add_violation_word,
     check_event_sensitive,
     check_sensitive,
@@ -179,7 +179,7 @@ class TestEventSensitive:
             assert "回流词" in r["categories"]
         finally:
             # 清理进程内热加入，避免影响其他用例（R8#12 autouse 快照/恢复兜底）
-            from app.services.external.sensitive_words import _EVENT_REFLUX_WORDS
+            from app.infra.sensitive_words import _EVENT_REFLUX_WORDS
 
             _EVENT_REFLUX_WORDS.discard("绝交")
 
@@ -190,7 +190,7 @@ class TestEventSensitive:
             r = check_event_sensitive("我们彻底闹崩了")
             assert "分手" in r["categories"]
         finally:
-            from app.services.external.sensitive_words import _load_event_words
+            from app.infra.sensitive_words import _load_event_words
 
             _load_event_words()["分手"].discard("闹崩")
 

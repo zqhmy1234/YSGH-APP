@@ -1,7 +1,7 @@
 """ASR 后端适配（F7 拆包）：Fun-ASR Flash（百炼）、SenseVoice 本地降级、mock。
 
 跨子模块的可替换点（_http_post_json / _call_with_retry / _infer_sensevoice）经
-包命名空间 `_asr.<name>` 调用——测试 monkeypatch 打在包（app.services.external.asr）
+包命名空间 `_asr.<name>` 调用——测试 monkeypatch 打在包（app.infra.asr）
 上即可生效，拆包前后行为等价。
 """
 from __future__ import annotations

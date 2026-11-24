@@ -38,7 +38,7 @@ SLICED_PORTS: dict[str, str] = {
 
 BASELINE: dict[str, frozenset[str]] = {
     "api/agent_profile.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.build_agent_digest', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/asr.py": frozenset(['app.services.external.asr', 'app.services.external.asr.AsrError', 'app.services.external.asr.temporary_suffix', 'app.services.external.asr.transcribe', 'app.services.external.asr.validate_audio_bytes', 'app.services.llm_ops.moderate', 'app.services.llm_ops.moderate.moderate', 'app.services.llm_ops.moderate.verdict_action', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
+    "api/asr.py": frozenset(['app.services.llm_ops.moderate', 'app.services.llm_ops.moderate.moderate', 'app.services.llm_ops.moderate.verdict_action', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/auth.py": frozenset(['app.services.auth', 'app.services.auth.auth', 'app.services.auth.auth._hash_refresh_token', 'app.services.auth.auth._rotate_refresh_token', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/capsules.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_urls', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/chat.py": frozenset(['app.services.external.agent', 'app.services.external.agent.AgentServiceError', 'app.services.external.agent.call_agent_chat', 'app.services.external.agent.stream_agent_chat', 'app.services.llm_ops.output_guard', 'app.services.llm_ops.output_guard.rule_screen', 'app.services.llm_ops.output_guard.screen_generated', 'app.services.model_text', 'app.services.model_text.strip_model_markup', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
@@ -64,7 +64,7 @@ BASELINE: dict[str, frozenset[str]] = {
     "api/messages.py": frozenset(['sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select', 'sqlalchemy.update']),
     "api/persona.py": frozenset(['sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/profile.py": frozenset(['app.services.profile_locked_tags', 'app.services.profile_locked_tags.get_locked_tags', 'app.services.profile_locked_tags.replace_locked_tags', 'app.services.profile_rebuild', 'app.services.profile_rebuild.rebuild_user_profile', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/search.py": frozenset(['app.services.external.asr', 'app.services.external.asr.AsrError', 'app.services.external.asr.temporary_suffix', 'app.services.external.asr.validate_audio_bytes', 'app.services.file_magic', 'app.services.file_magic.is_photo_bytes', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
+    "api/search.py": frozenset(['app.services.file_magic', 'app.services.file_magic.is_photo_bytes', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/stats.py": frozenset(['sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/sync.py": frozenset(['app.services.reconcile', 'app.services.reconcile.reconcile_snapshot', 'app.services.sync', 'app.services.sync.pull_changes', 'app.services.sync.push_ops_safe', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/thumbnails.py": frozenset(['app.services', 'app.services.thumbnails', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
@@ -78,15 +78,13 @@ BASELINE: dict[str, frozenset[str]] = {
     "domain/person/backfill.py": frozenset(['sqlalchemy', 'sqlalchemy.dialects.postgresql', 'sqlalchemy.dialects.postgresql.insert', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "domain/person/service.py": frozenset(['sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "domain/profile/projection.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.DIGEST_MAX_CHARS', 'app.services.profile_digest.ProfileDigestOut', 'app.services.profile_digest.SECTIONS', 'app.services.profile_digest.build_agent_digest']),
-    "domain/search/__init__.py": frozenset(['app.services.external.sensitive_words', 'app.services.external.sensitive_words.filter_sensitive_rule', 'app.services.llm_ops.rerank', 'app.services.llm_ops.rerank.llm_rerank', 'sqlalchemy', 'sqlalchemy.select']),
-    "domain/search/audio.py": frozenset(['app.services.external.asr', 'app.services.external.asr.AsrError', 'app.services.external.asr.transcribe']),
-    "domain/search/image.py": frozenset(['app.services.external.sensitive_words', 'app.services.external.sensitive_words.filter_sensitive_rule', 'app.services.llm_ops', 'app.services.llm_ops.image_caption']),
+    "domain/search/__init__.py": frozenset(['app.services.llm_ops.rerank', 'app.services.llm_ops.rerank.llm_rerank', 'sqlalchemy', 'sqlalchemy.select']),
+    "domain/search/image.py": frozenset(['app.services.llm_ops', 'app.services.llm_ops.image_caption']),
     "domain/search/pg_fallback.py": frozenset(['sqlalchemy', 'sqlalchemy.String', 'sqlalchemy.cast', 'sqlalchemy.or_', 'sqlalchemy.select']),
     "domain/search/recall.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_urls', 'sqlalchemy', 'sqlalchemy.select']),
     "domain/search/rewrite.py": frozenset(['app.services.llm_ops', 'app.services.llm_ops.rewrite_query', 'app.services.ner', 'app.services.ner.extract_entities']),
     "schemas/content.py": frozenset(['app.services.storage_keys', 'app.services.storage_keys.CONTENT_KEY_PATTERN']),
 }
-
 def _forbidden_imports(path: Path) -> frozenset[str]:
     """AST 解析所有 import 形态，返回命中的完整模块名（非顶层根）。
 

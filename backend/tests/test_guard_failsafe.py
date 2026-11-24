@@ -226,7 +226,7 @@ def test_selector_keeps_mask_when_managed_passes(monkeypatch):
 def test_violation_reflow_enters_hard_rule_table(db_user):
     """moderate 违规词回流（无 category）⇒ 下一轮 `check_sensitive` 直接 reject。"""
     from app.db.models import SensitiveWord
-    from app.services.external.sensitive_words import check_sensitive
+    from app.infra.sensitive_words import check_sensitive
     from app.services.llm_ops.guard import reflow_violation_words
     from sqlalchemy import delete as sa_delete
 
@@ -248,7 +248,7 @@ def test_violation_reflow_enters_hard_rule_table(db_user):
 def test_soft_category_reflow_does_not_escalate_to_reject(db_user):
     """软事件类别种子词回流（带 category）**不得**升级为拒发（审计 D10-5 警告的坑）。"""
     from app.db.models import SensitiveWord
-    from app.services.external.sensitive_words import check_event_sensitive, check_sensitive
+    from app.infra.sensitive_words import check_event_sensitive, check_sensitive
     from app.services.llm_ops.guard import reflow_violation_words
     from sqlalchemy import delete as sa_delete
 
@@ -273,7 +273,7 @@ def test_asr_returns_masked_text_when_rule_masks(client, monkeypatch, tmp_path):
     """转写命中号码打码 ⇒ 响应 `text` 必须是打码后文本（原为原文回传）。"""
     import wave
 
-    from app.services.external.asr import AsrResult
+    from app.infra.asr import AsrResult
 
     wav = tmp_path / "m.wav"
     with wave.open(str(wav), "wb") as wf:

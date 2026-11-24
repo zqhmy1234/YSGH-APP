@@ -400,7 +400,7 @@ def _search_impl(q: SearchQuery, db=None, user_id: str | None = None, collection
     #     命中 reject 类硬规则词的结果直接排除（转述用户内容的最小兜底）。
     if hits:
         try:
-            from app.services.external.sensitive_words import filter_sensitive_rule
+            from app.infra.sensitive_words import filter_sensitive_rule
 
             hits = [h for h in hits if not (h.text and filter_sensitive_rule(h.text))]
         except Exception:  # noqa: BLE001 —— 敏感过滤失败不阻断搜索

@@ -20,8 +20,9 @@ from pathlib import Path
 
 logger = logging.getLogger("yishu.sensitive")
 
-# 数据目录：backend/data/sensitive（sensitive_words.py 位于 backend/app/services/external/）
-_DATA_DIR = Path(__file__).resolve().parent.parent.parent.parent / "data" / "sensitive"
+# 数据目录：backend/data/sensitive（sensitive_words.py 现位于 backend/app/infra/；
+# 从 services/external 搬来后层级少一层，parent×3 才回到 backend/）
+_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "sensitive"
 
 # 号码正则（中文环境 \b 失效——中文与数字间无 ASCII 边界，用前后向断言）
 _RE_ID_CARD = re.compile(r"(?<![\d])[1-9]\d{16}[\dXx](?![\d])")   # 18 位身份证

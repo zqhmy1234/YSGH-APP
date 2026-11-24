@@ -91,7 +91,7 @@ def moderate(text: str) -> dict[str, Any]:
     """
     # 第一级：规则预检（免费、确定性、所有模式生效；与 dashscope.moderate 同源，
     # 目的是让**托管路径也享受规则层**：D10-3 前托管可用时会整段跳过规则层）
-    from app.services.external.sensitive_words import check_sensitive
+    from app.infra.sensitive_words import check_sensitive
 
     rule = check_sensitive(text)
     if rule["action"] == _REJECT:

@@ -9,6 +9,15 @@
 
 ---
 
+### 2026-11-25 02:34 · commit 19dfb16 · ts=1795545268
+- **错误**：sensitive_words.py 从 services/external 搬到 infra 后 8 个黑名单 URL 测试失败
+- **根因**：_DATA_DIR 用 Path(__file__).parent×4 定位 backend/data/sensitive；从 app/services/external（深2层）搬到 app/infra（深1层）后少一层，指向项目根的 data/sensitive（不存在）→ 黑名单静默失效
+- **修复**：_DATA_DIR 改为 parent×3；并全量审查所有已搬文件的 __file__ 相对路径（embedding/rerank 层级未变无影响）。跨目录层级搬家必须检查相对路径锚点
+- **相关文件**：-
+- **教训**：（无）
+
+---
+
 ### 2026-11-25 02:14 · commit 6dd626a · ts=1795544076
 - **错误**：query_helpers 从 services 搬 infra 触发结构棘轮：它自身定义 deleted_at.is_(None) 被算 1 处手抄，基线仍记旧路径
 - **根因**：结构棘轮按路径记 per_file，跨目录搬家后旧路径成幽灵、新路径成新增违规

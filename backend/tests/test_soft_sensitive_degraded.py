@@ -69,7 +69,7 @@ def _mark(db, content: Content) -> None:
 
 def test_rule_layer_covers_colloquial_soft_words():
     """新增口语词必须真的被规则层命中（否则"扩容"只是注释）。"""
-    from app.services.external.sensitive_words import check_event_sensitive
+    from app.infra.sensitive_words import check_event_sensitive
 
     cases = {
         "他跟我说感情破裂了": "分手",
@@ -87,7 +87,7 @@ def test_rule_layer_covers_colloquial_soft_words():
 
 def test_no_rule_text_really_hits_nothing():
     """防空转：本文件用的"无规则词"句子必须真的零命中（否则后面的分支测不到）。"""
-    from app.services.external.sensitive_words import check_event_sensitive
+    from app.infra.sensitive_words import check_event_sensitive
 
     assert check_event_sensitive(_NO_RULE_TEXT)["categories"] == []
 

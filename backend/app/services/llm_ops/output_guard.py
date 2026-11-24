@@ -51,7 +51,7 @@ def rule_screen(text: str) -> dict[str, Any]:
     只看**硬规则**（reject 类：涉政/色情/涉枪涉爆/违规网址域名）——`mask` 类
     （广告词/号码）在生成态不做打码，交由调用方按需处理（生成文本本就不该出现号码）。
     """
-    from app.services.external.sensitive_words import check_sensitive
+    from app.infra.sensitive_words import check_sensitive
 
     verdict = check_sensitive(text or "")
     action = verdict.get("action", "pass")

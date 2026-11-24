@@ -184,7 +184,7 @@ def _process_text(db: Session, content: Content) -> None:
 def _process_voice(db: Session, content: Content) -> str:
     """语音主步骤：先完成转写；本地情绪由独立低优先级任务增强。"""
 
-    from app.services.external.asr import (
+    from app.infra.asr import (
         EMOTION_ACTION_THRESHOLD,
         AsrError,
         should_enhance_with_local_emotion,
@@ -435,7 +435,7 @@ def process_content(content_id: str, _inner=None) -> dict:
 
 def _process_content_impl(content_id: str) -> dict:
     """process_content 的实现体（由应用层硬超时守护调用；勿直接注册为 RQ 任务）"""
-    from app.services.external.asr import AsrError
+    from app.infra.asr import AsrError
 
     # 边界校验：content_id 必须是合法 uuid（worker 队列可能收到脏 id），
     # 否则后续 select/db.get 会抛 PG InvalidTextRepresentation（PR#1 回归修复）

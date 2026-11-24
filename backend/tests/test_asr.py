@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from app.core.config import settings
-from app.services.external.asr import AsrError, AsrResult, transcribe
+from app.infra.asr import AsrError, AsrResult, transcribe
 from app.services.external.dashscope import moderate
 
 
@@ -81,7 +81,7 @@ def test_production_rejects_global_mock_mode(wav_file: Path, monkeypatch):
 
 
 def test_workspace_base_url_uses_configured_region(monkeypatch):
-    from app.services.external.asr import _dashscope_base_url
+    from app.infra.asr import _dashscope_base_url
 
     monkeypatch.delenv("DASHSCOPE_BASE_URL", raising=False)
     monkeypatch.setattr(settings, "dashscope_workspace_id", "ws-example")
@@ -92,7 +92,7 @@ def test_workspace_base_url_uses_configured_region(monkeypatch):
 
 
 def test_explicit_dashscope_base_url_overrides_region(monkeypatch):
-    from app.services.external.asr import _dashscope_base_url
+    from app.infra.asr import _dashscope_base_url
 
     monkeypatch.setenv("DASHSCOPE_BASE_URL", "https://custom.example/api/v1/")
     monkeypatch.setattr(settings, "dashscope_workspace_id", "ws-example")
@@ -101,7 +101,7 @@ def test_explicit_dashscope_base_url_overrides_region(monkeypatch):
 
 
 def test_production_requires_preloaded_sensevoice(monkeypatch):
-    from app.services.external.asr import _sensevoice_model_dir
+    from app.infra.asr import _sensevoice_model_dir
 
     monkeypatch.setattr(settings, "app_env", "production")
     monkeypatch.setattr(settings, "sensevoice_model_dir", "")
@@ -111,7 +111,7 @@ def test_production_requires_preloaded_sensevoice(monkeypatch):
 
 
 def test_prepare_sensevoice_assets_downloads_and_validates(tmp_path):
-    from app.services.external import asr as asr_mod
+    from app.infra import asr as asr_mod
 
     target = tmp_path / "sensevoice"
     tokenizer_dir = tmp_path / "tokenizer"
@@ -136,7 +136,7 @@ def test_prepare_sensevoice_assets_downloads_and_validates(tmp_path):
 
 
 def test_primary_emotion_skips_local_enhancement(monkeypatch):
-    from app.services.external import asr as asr_mod
+    from app.infra import asr as asr_mod
 
     result = AsrResult(
         text="主通道已返回情绪",
@@ -171,7 +171,7 @@ def test_channel_fallback_on_real_failure(wav_file: Path, monkeypatch):
     monkeypatch.setattr(settings, "mock_external_ai", False)
     monkeypatch.setattr(settings, "dashscope_api_key", "test-key")
 
-    import app.services.external.asr as asr_mod
+    import app.infra.asr as asr_mod
 
     calls = []
 
@@ -209,7 +209,7 @@ def test_configured_sensevoice_runs_without_dashscope_key(wav_file: Path, monkey
     monkeypatch.setattr(settings, "mock_external_ai", False)
     monkeypatch.setattr(settings, "dashscope_api_key", "")
     monkeypatch.setattr(settings, "sensevoice_model_dir", "configured-local-model")
-    import app.services.external.asr as asr_mod
+    import app.infra.asr as asr_mod
 
     def fake_sensevoice(_path):
         return AsrResult(
@@ -245,8 +245,8 @@ def test_mock_mode_digital_silence_does_not_create_fake_text(tmp_path: Path):
 
 
 def test_funasr_flash_accepts_m4a_and_keeps_audit_fields(tmp_path: Path, monkeypatch):
-    from app.services.external import asr as asr_mod
-    from app.services.external.asr import SenseVoiceResult
+    from app.infra import asr as asr_mod
+    from app.infra.asr import SenseVoiceResult
 
     m4a = tmp_path / "phone.m4a"
     m4a.write_bytes(b"\x00\x00\x00\x18ftypM4A " + b"audio-data")
@@ -292,7 +292,7 @@ def test_funasr_flash_accepts_m4a_and_keeps_audit_fields(tmp_path: Path, monkeyp
 
 
 def test_local_emotion_failure_keeps_successful_cloud_transcript(tmp_path: Path, monkeypatch):
-    from app.services.external import asr as asr_mod
+    from app.infra import asr as asr_mod
 
     m4a = tmp_path / "phone.m4a"
     m4a.write_bytes(b"\x00\x00\x00\x18ftypM4A " + b"audio-data")
@@ -319,7 +319,7 @@ def test_local_emotion_failure_keeps_successful_cloud_transcript(tmp_path: Path,
 
 def test_sensevoice_emotion_confidence_uses_emotion_logits():
     import numpy as np
-    from app.services.external import asr as asr_mod
+    from app.infra import asr as asr_mod
 
     tags = [
         *asr_mod.SENSEVOICE_EMOTION_TAGS,
@@ -349,7 +349,7 @@ def test_sensevoice_emotion_confidence_uses_emotion_logits():
 
 
 def test_retry_only_for_retryable_provider_error(monkeypatch):
-    from app.services.external.asr import _call_with_retry
+    from app.infra.asr import _call_with_retry
 
     calls = []
 
@@ -563,7 +563,7 @@ VAD_SEGMENT_CASES = [
 )
 def test_vad_segments(seconds, with_speech, expected, tmp_path):
     """>4min 含语音 → 分段（每段 ≤4min）；≤4min → 不分段；长静音 → 空分段"""
-    from app.services.external.asr import _segments_for
+    from app.infra.asr import _segments_for
 
     wav = _make_long_wav(tmp_path / "vad.wav", seconds=seconds, with_speech=with_speech)
     segs = _segments_for(wav)
@@ -579,7 +579,7 @@ def test_vad_segments(seconds, with_speech, expected, tmp_path):
 
 def test_transcribe_long_audio_merges_segments(tmp_path, monkeypatch):
     """长录音转写：分段转写合并（mock 通道验证合并行为）"""
-    from app.services.external.asr import transcribe
+    from app.infra.asr import transcribe
 
     wav = _make_long_wav(tmp_path / "long2.wav", seconds=360)
     result = transcribe(str(wav), preferred="auto")
@@ -622,7 +622,7 @@ AUDIO_EVENT_PARSE_CASES = [
 )
 def test_parse_audio_events(raw, expected):
     """J-1：SenseVoice 富文本标签 → 音频事件 3 类（笑声/静音/键盘环境音）"""
-    from app.services.external.asr import _parse_audio_events
+    from app.infra.asr import _parse_audio_events
 
     assert _parse_audio_events(raw) == expected
 
@@ -656,7 +656,7 @@ def test_audio_event_effects(
     exp_source,
 ):
     """J-1：apply_audio_event_effects —— 笑声加分 / 静音空段 / 环境音非口述"""
-    from app.services.external.asr import AsrResult, apply_audio_event_effects
+    from app.infra.asr import AsrResult, apply_audio_event_effects
 
     r = AsrResult(text="t", channel="mock", emotion=base_emotion, emotion_confidence=base_conf, mock=True)
     r.audio_events = list(events)
@@ -672,8 +672,8 @@ def test_audio_event_effects(
 
 def test_sensevoice_transcribe_propagates_audio_events(tmp_path, monkeypatch):
     """J-1：SenseVoice 通道把本地推理的音频事件传播到 AsrResult"""
-    from app.services.external import asr as asr_mod
-    from app.services.external.asr import SenseVoiceResult
+    from app.infra import asr as asr_mod
+    from app.infra.asr import SenseVoiceResult
 
     wav = _make_wav(tmp_path / "sv.wav")
     monkeypatch.setattr(
@@ -699,7 +699,7 @@ def test_estimate_snr_clean_vs_noisy(tmp_path):
     """J-2：轻量 SNR —— 干净语音（有静音间隙）→ 高 SNR；白噪声 → 低 SNR（降权）"""
     import wave
 
-    from app.services.external.asr import (
+    from app.infra.asr import (
         NOISE_SNR_THRESHOLD_DB,
         _noise_weight,
         estimate_snr,
@@ -737,7 +737,7 @@ def test_estimate_snr_clean_vs_noisy(tmp_path):
 
 def test_merge_segment_emotion_dominant_longest_peak_max():
     """J-3：段级合并 —— 主导=时长最长段；峰值=置信度最高段（保留标记）"""
-    from app.services.external.asr import AsrResult, merge_segment_emotion
+    from app.infra.asr import AsrResult, merge_segment_emotion
 
     results = [
         AsrResult(text="a", channel="mock", emotion="平静", emotion_confidence=0.2, duration_ms=120_000, mock=True),
@@ -767,7 +767,7 @@ def test_merge_segment_emotion_dominant_longest_peak_max():
 
 def test_single_segment_emotion_merge():
     """J-3：非分段路径 —— dominant == peak == 自身"""
-    from app.services.external.asr import AsrResult, single_segment_emotion_merge
+    from app.infra.asr import AsrResult, single_segment_emotion_merge
 
     r = AsrResult(text="t", channel="mock", emotion="难过", emotion_confidence=0.8, duration_ms=60_000, mock=True)
     m = single_segment_emotion_merge(r, noise_weight="high")
