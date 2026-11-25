@@ -12,6 +12,16 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.ports.person_relations import (
+    CLOSENESS_MAX,
+    CLOSENESS_MIN,
+    MAX_PHASE_EVENTS,
+    MAX_TYPE_LABEL,
+    ORIGIN_DEFAULT,
+    SIDE_DEFAULT,
+    UNEVALUATED,
+)
+
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -35,6 +45,20 @@ class PersonAgentCreate(_Strict):
     relation: str = Field(default="other", max_length=32)
     birth_date: date | None = None
     notes: str = Field(default="", max_length=2000)
+    # 第25项六维：上限/默认取 ports 单一真源；取值域合法性由 domain 纯校验兜底 → 422。
+    kin_term: str | None = Field(default=None, max_length=80)
+    origin: str = Field(default=ORIGIN_DEFAULT, max_length=24)
+    type_label: list[str] = Field(default_factory=list, max_length=MAX_TYPE_LABEL)
+    closeness: int | None = Field(default=None, ge=CLOSENESS_MIN, le=CLOSENESS_MAX)
+    closeness_overridden: bool = False
+    generation_delta: int = 0
+    rank: str | None = Field(default=None, max_length=16)
+    side: str = Field(default=SIDE_DEFAULT, max_length=16)
+    exchange: dict | None = None
+    phase_state: dict | None = None
+    phase_events: list[dict] = Field(default_factory=list, max_length=MAX_PHASE_EVENTS)
+    valid_from: date | None = None
+    valid_to: date | None = None
 
 
 class PersonAgentOut(_Strict):
@@ -44,6 +68,20 @@ class PersonAgentOut(_Strict):
     birth_date: date | None = None
     source: str = "user"
     confidence: float = 1.0
+    kin_term: str | None = None
+    origin: str = ORIGIN_DEFAULT
+    type_label: list[str] = Field(default_factory=list)
+    closeness: int | None = None
+    closeness_overridden: bool = False
+    generation_delta: int = 0
+    rank: str | None = None
+    side: str = SIDE_DEFAULT
+    exchange: dict | None = None
+    phase_state: dict | None = None
+    phase_events: list[dict] = Field(default_factory=list)
+    valid_from: date | None = None
+    valid_to: date | None = None
+    effective_state: str = UNEVALUATED
 
 
 class EchoAgentRequest(_Strict):

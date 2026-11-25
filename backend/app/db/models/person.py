@@ -12,8 +12,8 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, Float, ForeignKey, Index, String, Text, func, text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Index, SmallInteger, String, Text, func, text
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.models._base import _uuid
@@ -34,6 +34,38 @@ class Person(Base):
     display_name: Mapped[str] = mapped_column(String(80))
     name_norm: Mapped[str] = mapped_column(String(80))
     relation: Mapped[str] = mapped_column(String(32), default="other", server_default=text("'other'"))
+
+    # 第25项 T02：六维新列（增量，relation 与 RELATIONS 五值枚举保持不动）。
+    # 类型/nullable/default 严格对应增量架构 §1.1；派生列 closeness_band / effective_state 不落库。
+    # D1 缘起：10 值有限枚举，内部默认码 other_unknown；具体类型走开放 type_label。
+    origin: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="other_unknown", server_default=text("'other_unknown'")
+    )
+    type_label: Mapped[list | None] = mapped_column(
+        JSONB, nullable=True, default=list, server_default=text("'[]'::jsonb")
+    )
+    # D2 差序圈层：C 0..9，NULL=未评估；弱默认只作复述起点、不写列（已拍板 #4）。
+    closeness: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    closeness_overridden: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # D3 辈分：+n 长辈 / -n 晚辈 / 0 平辈；rank 存用户原话标签。
+    generation_delta: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
+    rank: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # D4 内外宗支：内部默认码 na。
+    side: Mapped[str] = mapped_column(String(16), nullable=False, default="na", server_default=text("'na'"))
+    # D5 交往法则：4 必填主轴 + 选填子对象；NULL=未记录。
+    exchange: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # D6 时态：缘起驱动状态机当前态 + 强度事件数组；phase_events NOT NULL / '[]'。
+    phase_state: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    phase_events: Mapped[list] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    # 中文称呼本期只存用户原话（25D），不反推；整体有效期独立于 D6 每段/事件窗口。
+    kin_term: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    valid_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    valid_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+
     birth_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     notes: Mapped[str] = mapped_column(Text, default="", server_default=text("''"))
     source: Mapped[str] = mapped_column(String(32), default="user", server_default=text("'user'"))

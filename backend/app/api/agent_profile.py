@@ -7,8 +7,11 @@ token + X-On-Behalf-Of) and are excluded from the public OpenAPI schema.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, date, datetime
+from typing import Literal
 
 from fastapi import Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -17,6 +20,13 @@ from app.api.deps import agent_service_user
 from app.api.rules.echo import peek_today_echo
 from app.db.models import User, UserProfile
 from app.db.session import get_db
+from app.domain.memory.agent_write import (
+    ENTRY_ID_RE,
+    batch_hash_for,
+    restore_snapshot,
+    update_summaries,
+    valid_evidence,
+)
 from app.domain.person import PersonRuleError
 from app.infra.consent import get_consent_port
 from app.infra.person import get_person_port
@@ -28,8 +38,6 @@ from app.schemas.agent_digest import (
     EchoAgentCandidate,
     EchoAgentRequest,
     EchoAgentResponse,
-    MemoryWriteIn,
-    MemoryWriteOut,
     PersonAgentCreate,
     PersonAgentOut,
 )
@@ -38,6 +46,90 @@ from app.schemas.common import ApiResponse
 logger = logging.getLogger(__name__)
 
 router = make_router(prefix="/api/v1", tags=["agent-internal"])
+
+
+# ---------------------------------------------------------------------------
+# T17 写入 wire 契约（backend 侧 L3）——单条与整批共用一份请求/响应模型。
+# 写入核心（证据校验 / 幂等键 / 快照回滚 / 摘要更新）已下沉到
+# ``app.domain.memory.agent_write``；这里只保留 Pydantic schema 与路由编排。
+# ---------------------------------------------------------------------------
+class AgentMemoryWriteItem(BaseModel):
+    """一条 canonical 写入项；字段名沿用 MemoryWriteIn，额外补双时间与幂等键。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entry_id: str = Field(min_length=1, max_length=64, pattern=r"^m_[0-9a-f]{12}$")
+    person_id: str = Field(default="p1", max_length=64)
+    # create 路径仍要求非空（由 AgentMemoryWriteIn._require_text_for_create 校验，
+    # 保持 422）；update_summary 路径忽略 text，故允许省略。
+    text: str = Field(default="", max_length=4000)
+    kind: Literal["episode", "impression", "story_segment", "emotion_trace"] = "episode"
+    layer: Literal["narrative", "fact_claim"] = "narrative"
+    evidence: list[dict] = Field(default_factory=list)
+    valid_from: date | None = None
+    recorded_at: datetime | None = None
+    summary: str = Field(default="", max_length=120)
+    story_arc: str = Field(default="", max_length=200)
+    confidence: float = Field(default=0.6, ge=0.0, le=1.0)
+    sensitivity: Literal["normal", "sensitive", "forbidden"] = "normal"
+    operation_id: str | None = Field(default=None, max_length=128)
+
+
+class AgentMemoryWriteIn(BaseModel):
+    """整批写入请求；单条旧形状自动包成一项。
+
+    ``op`` 是**显式意图标记**，默认 ``create`` 保持历史幂等语义（同 entry_id
+    只回执、不覆盖任何字段）。只有显式传 ``op='update_summary'`` 才走摘要
+    更新分支：同 entry_id 仅覆盖 ``summary``，text/evidence/valid_from 一律
+    不可改。这样跨平台重试（不带标记）与真正的摘要更新不会互相误伤。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    entries: list[AgentMemoryWriteItem] = Field(default_factory=list, min_length=1, max_length=100)
+    op: Literal["create", "update_summary"] = "create"
+    operation_id: str | None = Field(default=None, max_length=128)
+    batch_hash: str | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _wrap_single(cls, values: object) -> object:
+        if not isinstance(values, dict):
+            return values
+        data = dict(values)
+        if "entries" not in data:
+            # 单条旧形状：把批次级字段从 item 里提出来，避免 extra=forbid 把
+            # op/batch_hash 判为未知字段（B 链 update_memory_summary 会带 op）。
+            item = dict(data)
+            wrapped: dict[str, object] = {"entries": [item]}
+            for key in ("op", "operation_id", "batch_hash"):
+                if key in item:
+                    wrapped[key] = item.pop(key)
+            return wrapped
+        return data
+
+    @model_validator(mode="after")
+    def _require_text_for_create(self) -> AgentMemoryWriteIn:
+        """create 路径必须带正文（422），update_summary 路径不需要。"""
+        if self.op == "create":
+            for entry in self.entries:
+                if not entry.text.strip():
+                    raise ValueError("text 不能为空（create 路径；update_summary 无需正文）")
+        return self
+
+
+class AgentMemoryWriteOut(BaseModel):
+    """逐条结果 + 整批回执；单条字段保持旧名以兼容已上线工具。"""
+
+    entry_id: str = ""
+    status: Literal["ok", "rejected", "idempotent", "updated"] = "ok"
+    reason: str = ""
+    idempotent: bool = False
+    operation_id: str = ""
+    batch_hash: str = ""
+    written: int = 0
+    rejected: int = 0
+    results: list[dict] = Field(default_factory=list)
 
 
 def _person_out(row) -> PersonAgentOut:
@@ -49,6 +141,20 @@ def _person_out(row) -> PersonAgentOut:
         birth_date=row.birth_date,
         source=row.source,
         confidence=float(row.confidence or 1.0),
+        kin_term=row.kin_term,
+        origin=row.origin,
+        type_label=list(row.type_label or []),
+        closeness=row.closeness,
+        closeness_overridden=row.closeness_overridden,
+        generation_delta=row.generation_delta,
+        rank=row.rank,
+        side=row.side,
+        exchange=row.exchange,
+        phase_state=row.phase_state,
+        phase_events=list(row.phase_events or []),
+        valid_from=row.valid_from,
+        valid_to=row.valid_to,
+        effective_state=row.effective_state,
     )
 
 
@@ -123,6 +229,19 @@ def create_person_for_agent(
             birth_date=req.birth_date,
             notes=req.notes,
             epistemic="user_confirmed",
+            kin_term=req.kin_term,
+            origin=req.origin,
+            type_label=req.type_label,
+            closeness=req.closeness,
+            closeness_overridden=req.closeness_overridden,
+            generation_delta=req.generation_delta,
+            rank=req.rank,
+            side=req.side,
+            exchange=req.exchange,
+            phase_state=req.phase_state,
+            phase_events=req.phase_events,
+            valid_from=req.valid_from,
+            valid_to=req.valid_to,
         )
     except PersonRuleError as exc:
         raise HTTPException(status_code=422, detail={"code": "PERSON_INVALID", "message": str(exc)}) from exc
@@ -186,60 +305,152 @@ def echo_for_agent(
 
 @router.post(
     "/memory/agent",
-    response_model=ApiResponse[MemoryWriteOut],
+    response_model=ApiResponse[AgentMemoryWriteOut],
     include_in_schema=False,
 )
 def write_memory_for_agent(
-    req: MemoryWriteIn,
+    req: AgentMemoryWriteIn,
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
 ):
-    """B5 合并：Agent 对话记忆写入 canonical 账本（替代旧的 V3 大 JSON 自写）。
+    """B5 合并：Agent 对话记忆**整批原子**写入 canonical 账本（T17）。
 
-    entry_id 由 agent 侧 ledger 生成（m_<12hex>），服务端原样采用——这样 agent
-    的幂等键与 canonical 主键一致，重试不会写两条。
+    不变量：
 
-    **写入默认开、无 personalization 闸**：记用户自己的事是基础功能（consent.py
-    模块契约明示「基础功能不是授权项」）。授权闸只管额外用途——agent 拿记忆做
-    个性化回复（GET /memory/agent）仍受 personalization 约束。
+    1. **证据铁律**：先校验整批证据，缺 evidence / 全部无效 / LLM 自报
+       `message_id` ⇒ ``status='rejected'``（200，不是 422 也不是静默丢弃）。
+    2. **整批事务**：任一条失败整批不落盘；commit 前快照 before-image，
+       异常时 savepoint + 显式快照回滚，不留半批。
+    3. **应用写变更日志**：`memory_change_log` 由本 L3 端点写，绝不依赖模型
+       钩子或让 LLM 自己写审计。旧 `record_audit` 保留兼容。
+    4. **双幂等键**：`entry_id`（单条跨平台重试）+ `operation_id/batch_hash`
+       （整批重试），同输入重跑收敛为单行、单条回执。
+    5. **双时间**：`valid_from`（事实生效）与 `recorded_at`（记录时间）分开落库。
+    6. **显式摘要更新**：仅当 ``op='update_summary'`` 时进入摘要更新分支（只改
+       summary，复用原 evidence，op='update' 审计）；默认 ``op='create'`` 的
+       同 entry_id 请求仍是幂等 no-op，绝不覆盖正文——这条防重复写入/防越权
+       改写的语义必须保留。
+
+    写入默认开、无 personalization 闸：记用户自己的事是基础功能；agent 拿
+    记忆做个性化回复（GET /memory/agent）仍受 personalization 约束。
     """
-    from datetime import UTC, datetime
-
-    from app.db.models.memory import MemoryEntry
+    from app.db.models.memory import MemoryBatch, MemoryChangeLog, MemoryEntry
     from app.infra.audit import record_audit
 
-    existing = db.get(MemoryEntry, req.entry_id)
-    if existing is not None:
-        return ApiResponse(data=MemoryWriteOut(entry_id=req.entry_id, idempotent=True))
+    user_id = str(user.id)
+    batch_key = batch_hash_for(req, user_id)
+    operation_id = req.operation_id or ""
 
-    valid = [e for e in req.evidence if isinstance(e, dict)
-             and str(e.get("type") or "").strip() and str(e.get("id") or "").strip()]
-    if not valid:
-        return ApiResponse(data=MemoryWriteOut(
-            entry_id=req.entry_id, status="rejected", reason="missing_evidence"))
+    # --- 幂等：批次回执存在 ⇒ 整批 no-op（不再逐条写） ---
+    existing_batch = db.get(MemoryBatch, batch_key)
+    if existing_batch is not None:
+        return ApiResponse(data=AgentMemoryWriteOut(
+            status="idempotent", idempotent=True, operation_id=operation_id,
+            batch_hash=batch_key, written=0,
+            results=[{"entry_id": e.entry_id, "idempotent": True} for e in req.entries],
+        ))
 
-    row = MemoryEntry(
-        entry_id=req.entry_id,
-        user_id=user.id,
-        layer=req.layer,
-        kind=req.kind,
-        text=req.text,
-        summary=req.summary,
-        story_arc=req.story_arc,
-        valid_from=req.valid_from or datetime.now(UTC).date(),
-        evidence=valid,
-        confidence=req.confidence,
-        sensitivity=req.sensitivity,
-        created_by="agent_merge",
-    )
+    # --- 显式摘要更新意图：单独分支；无标记的请求永远走下面的 create 幂等路径 ---
+    if req.op == "update_summary":
+        return ApiResponse(data=AgentMemoryWriteOut(
+            **update_summaries(req, db, user_id, batch_key, operation_id)
+        ))
+
+    # --- 整批校验（在事务外做，失败绝不产生部分写入） ---
+    validated: list[tuple[AgentMemoryWriteItem, list[dict]]] = []
+    rejected_results: list[dict] = []
+    for item in req.entries:
+        if not ENTRY_ID_RE.match(item.entry_id):
+            rejected_results.append({"entry_id": item.entry_id, "status": "rejected", "reason": "invalid_entry_id"})
+            continue
+        evidence, reason = valid_evidence(item.evidence, db, user_id)
+        if not evidence:
+            rejected_results.append({
+                "entry_id": item.entry_id, "status": "rejected",
+                "reason": reason or "missing_evidence",
+            })
+            continue
+        validated.append((item, evidence))
+    if rejected_results:
+        return ApiResponse(data=AgentMemoryWriteOut(
+            status="rejected", reason="evidence_required", rejected=len(rejected_results),
+            operation_id=operation_id, batch_hash=batch_key, results=rejected_results,
+        ))
+
+    # --- 快照：已存在条目的 before-image，失败时显式回滚 ---
+    snapshot: dict[str, dict] = {}
+    for item, _ in validated:
+        old = db.get(MemoryEntry, item.entry_id)
+        if old is not None:
+            snapshot[item.entry_id] = {
+                "text": old.text, "summary": old.summary, "valid_from": old.valid_from,
+                "valid_to": old.valid_to, "evidence": list(old.evidence or []),
+                "confidence": old.confidence, "sensitivity": old.sensitivity,
+            }
+
+    written = 0
+    results: list[dict] = []
     try:
-        db.add(row)
-        record_audit(db, str(user.id), action="memory_written", target=req.entry_id)
+        with db.begin_nested():
+            for item, evidence in validated:
+                if item.entry_id in snapshot:
+                    # 同 entry_id 幂等：只回执，不覆盖（跨用户也走这条，防越权改写）。
+                    results.append({"entry_id": item.entry_id, "idempotent": True, "status": "idempotent"})
+                    continue
+                now = datetime.now(UTC)
+                row = MemoryEntry(
+                    entry_id=item.entry_id,
+                    user_id=user.id,
+                    layer=item.layer,
+                    kind=item.kind,
+                    text=item.text,
+                    summary=item.summary,
+                    story_arc=item.story_arc,
+                    valid_from=item.valid_from or now.date(),
+                    recorded_at=item.recorded_at or now,
+                    evidence=evidence,
+                    confidence=item.confidence,
+                    sensitivity=item.sensitivity,
+                    created_by="agent_merge",
+                )
+                db.add(row)
+                # 应用写 change log（DB trigger/ORM hook 一律不参与）。
+                db.add(MemoryChangeLog(
+                    user_id=user.id,
+                    batch_hash=batch_key,
+                    entry_id=item.entry_id,
+                    op="insert",
+                    before="",
+                    after=item.text[:2000],
+                    reason=operation_id or "agent_write",
+                    evidence=evidence,
+                ))
+                record_audit(db, user_id, action="memory_written", target=item.entry_id)
+                written += 1
+                results.append({"entry_id": item.entry_id, "status": "ok"})
+            db.add(MemoryBatch(batch_hash=batch_key, receipt={
+                "operation_id": operation_id,
+                "entry_ids": [item.entry_id for item, _ in validated],
+                "written": written,
+            }))
+            db.flush()
         db.commit()
-    except Exception:  # noqa: BLE001 —— 写入失败必须整体回滚，不留无审计的记忆
+    except Exception:  # noqa: BLE001 —— 整批回滚 + 快照复原，绝不留半批
         db.rollback()
+        restore_snapshot(db, snapshot)
+        logger.exception("B5 memory batch write failed; rolled back whole batch batch_hash=%s", batch_key)
         raise
-    return ApiResponse(data=MemoryWriteOut(entry_id=req.entry_id))
+
+    all_idempotent = written == 0 and bool(results) and all(
+        r.get("idempotent") for r in results
+    )
+    return ApiResponse(data=AgentMemoryWriteOut(
+        entry_id=req.entries[0].entry_id if len(req.entries) == 1 else "",
+        status="idempotent" if all_idempotent else "ok",
+        idempotent=all_idempotent,
+        operation_id=operation_id, batch_hash=batch_key,
+        written=written, results=results,
+    ))
 
 
 @router.delete(
@@ -249,21 +460,54 @@ def write_memory_for_agent(
 )
 def delete_memory_for_agent(
     entry_id: str,
+    superseded_by: str = Query("", max_length=64, description="替代条目 entry_id（修正链）"),
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
 ):
-    """B5 合并：Agent purge 回写 canonical 账本，避免下次 hydrate 复活。
+    """B5 合并：软删除 + 替代链（T17，不做物理删除）。
 
-    删除用户自己的记忆与写入同属基础功能，默认开、无授权闸。
+    关闭 ``valid_to``、保留 ``superseded_by``，下次 hydrate / Recall Kernel 不会
+    复活已修正的旧事实；物理行保留供审计与回滚。应用侧写 correction + change
+    log，模型不写。删除用户自己的记忆与写入同属基础功能，默认开、无授权闸。
     """
-    from app.db.models.memory import MemoryEntry
+    from app.db.models.memory import MemoryChangeLog, MemoryCorrection, MemoryEntry
 
     row = db.get(MemoryEntry, entry_id)
     if row is None or str(row.user_id) != str(user.id):
         return ApiResponse(data={"entry_id": entry_id, "deleted": False})
-    db.delete(row)
-    db.commit()
-    return ApiResponse(data={"entry_id": entry_id, "deleted": True})
+    if row.valid_to is not None:
+        return ApiResponse(data={"entry_id": entry_id, "deleted": True, "idempotent": True})
+
+    today = datetime.now(UTC).date()
+    try:
+        with db.begin_nested():
+            row.valid_to = today
+            if superseded_by:
+                row.superseded_by = superseded_by
+                db.add(MemoryCorrection(
+                    user_id=user.id, target_type="entry", target_id=entry_id,
+                    field="text", value=superseded_by, reason="agent_supersede",
+                ))
+            db.add(MemoryChangeLog(
+                user_id=user.id,
+                batch_hash=f"delete:{entry_id}",
+                entry_id=entry_id,
+                op="delete",
+                before=row.text[:2000],
+                after="",
+                reason=superseded_by or "agent_purge",
+                evidence=list(row.evidence or []),
+            ))
+            db.flush()
+        db.commit()
+    except Exception:  # noqa: BLE001 —— 软删除失败整批回滚
+        db.rollback()
+        logger.exception("B5 memory soft-delete failed entry_id=%s", entry_id)
+        raise
+    return ApiResponse(data={
+        "entry_id": entry_id, "deleted": True, "soft": True,
+        "valid_to": today.isoformat(), "superseded_by": superseded_by or None,
+    })
 
 
 @router.get(

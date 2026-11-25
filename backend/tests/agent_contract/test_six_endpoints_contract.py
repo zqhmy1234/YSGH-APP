@@ -25,11 +25,15 @@ EXPECTED = {
     ("GET", "/api/v1/persons/agent"),
     ("DELETE", "/api/v1/persons/agent/{person_id}"),
     ("POST", "/api/v1/echo/agent"),
+    ("POST", "/api/v1/memory/agent"),
+    ("DELETE", "/api/v1/memory/agent/{entry_id}"),
     ("GET", "/api/v1/memory/agent"),
     ("GET", "/api/v1/persona/agent"),
 }
 # The plan's six business endpoints; the persons GET is the read pair of the
-# same B5-03 resource and is explicitly listed above. Nothing else may appear.
+# same B5-03 resource and is explicitly listed above. The memory agent write /
+# soft-delete pair shipped with T17 and is listed above too. Nothing else may
+# appear — this set is the exact drift guard, so keep it in sync with the app.
 PLAN_SIX = {
     ("POST", "/api/v1/search/agent"),
     ("POST", "/api/v1/contents/agent"),

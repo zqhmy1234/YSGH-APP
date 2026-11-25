@@ -126,12 +126,28 @@ class AgentDigest(_Strict):
 # ------------------------------------------------------------------ persons
 
 
+# 第25项六维：本模块是跨进程 wire 契约，刻意不 import backend/app（agent 侧无 backend
+# 的 sys.path）。上限数值与 app.ports.person_relations 一致，并由
+# backend/tests/agent_contract/test_shared_contract_parity.py 逐项断言对齐，防止硬编码漂移。
 class AgentPersonCreate(_Strict):
     idempotency_key: str = Field(min_length=8, max_length=64)
     display_name: str = Field(min_length=1, max_length=80)
     relation: str = Field(default="other", max_length=32)
     birth_date: date | None = None
     notes: str = Field(default="", max_length=2000)
+    kin_term: str | None = Field(default=None, max_length=80)
+    origin: str = Field(default="other_unknown", max_length=24)
+    type_label: list[str] = Field(default_factory=list, max_length=10)
+    closeness: int | None = Field(default=None, ge=0, le=9)
+    closeness_overridden: bool = False
+    generation_delta: int = 0
+    rank: str | None = Field(default=None, max_length=16)
+    side: str = Field(default="na", max_length=16)
+    exchange: dict | None = None
+    phase_state: dict | None = None
+    phase_events: list[dict] = Field(default_factory=list, max_length=50)
+    valid_from: date | None = None
+    valid_to: date | None = None
 
 
 class AgentPerson(_Strict):
@@ -141,6 +157,20 @@ class AgentPerson(_Strict):
     birth_date: date | None = None
     source: str = "user"
     confidence: float = 1.0
+    kin_term: str | None = None
+    origin: str = "other_unknown"
+    type_label: list[str] = Field(default_factory=list)
+    closeness: int | None = None
+    closeness_overridden: bool = False
+    generation_delta: int = 0
+    rank: str | None = None
+    side: str = "na"
+    exchange: dict | None = None
+    phase_state: dict | None = None
+    phase_events: list[dict] = Field(default_factory=list)
+    valid_from: date | None = None
+    valid_to: date | None = None
+    effective_state: str = "未评估"
 
 
 class AgentPersonList(_Strict):

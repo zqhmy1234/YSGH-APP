@@ -1,0 +1,27 @@
+sequenceDiagram
+  participant U as 用户
+  participant L as Agent(LLM+sp)
+  participant T as record_person 工具
+  participant C as backend_client
+  participant A as POST /persons/agent(L3)
+  participant P as PersonPort/adapter
+  participant D as domain 纯函数/service
+  participant DB as persons 表
+  U->>L: "记一下我三舅，我妈那边的长辈，心里一般偏近…"
+  L->>L: 依 sp 把中文填成六维草稿（不推断未说内容）
+  L-->>U: 复述：主维度+D5 四主轴+D6 派生态（"在世但疏远"），"对吗？"
+  U-->>L: 确认
+  L->>T: record_person(display_name, idempotency_key, 六维值…)
+  T->>C: record_person(payload)
+  C->>A: POST + X-On-Behalf-Of + token
+  A->>A: consent.is_granted(user,"personalization")? 否→403
+  A->>P: port.create(..., 六维 kwarg)
+  P->>D: 纯校验(exchange/phase) → create_person()
+  D->>D: 名字规范化 / 同名幂等 / epistemic=user_confirmed
+  D->>DB: INSERT 13 新列 + 老列
+  P->>D: derive_effective_state(...) → DTO
+  A->>A: backfill_person_contents(savepoint, 失败不撤销)
+  A-->>C: ApiResponse(data=PersonAgentOut)
+  C-->>T: BackendResponse(data=dict)
+  T-->>L: {status:ok, effective_state, person_id}
+  L-->>U: "已记下：三舅 … 现在算『在世但疏远』"

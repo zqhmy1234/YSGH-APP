@@ -6,6 +6,7 @@ behaviour, not SQL correctness (that has its own tests).
 
 from __future__ import annotations
 
+import contextlib
 import sys
 from pathlib import Path
 
@@ -18,6 +19,7 @@ if str(BACKEND) not in sys.path:
 from app.api.deps import agent_service_user  # noqa: E402
 from app.db.models import User  # noqa: E402
 from app.db.session import get_db  # noqa: E402
+from app.infra.consent import get_consent_port  # noqa: E402
 from app.main import create_app  # noqa: E402
 
 
@@ -44,6 +46,39 @@ class _DB:
     def execute(self, *args, **kwargs):
         return _Result(self._profile)
 
+    def get(self, model, key, **kwargs):
+        """SQLAlchemy ``Session.get``: primary-key lookup, ``None`` when absent.
+
+        The fake starts with no persisted rows, so lookups for things like an
+        EchoPreference miss and the caller falls back to its defaults. Rows
+        ``add``ed during the request are visible, mirroring the identity map.
+        """
+        mapper = getattr(model, "__mapper__", None)
+        if mapper is None:
+            return None
+        pk_keys = [column.key for column in mapper.primary_key]
+        values = key if isinstance(key, tuple) else (key,)
+        if len(pk_keys) != len(values):
+            return None
+        for row in self.added:
+            if type(row) is model and all(
+                getattr(row, name, None) == value
+                for name, value in zip(pk_keys, values, strict=True)
+            ):
+                return row
+        return None
+
+    def scalar(self, *args, **kwargs):
+        """``Session.scalar``: first column of the first row, ``None`` if empty.
+
+        The echo gate uses this for COUNT queries; no rows means zero shown.
+        """
+        return None
+
+    def begin_nested(self):
+        """``Session.begin_nested``: savepoint context manager (no-op here)."""
+        return contextlib.nullcontext()
+
     def add(self, row):
         self.added.append(row)
 
@@ -61,11 +96,34 @@ class _DB:
         return None
 
 
+class _GrantedConsentPort:
+    """ConsentPort stub for a user who has granted ``personalization``.
+
+    The L3 consent gate still runs for real — this only supplies the port's
+    granted state, so the tests exercise the authorized path rather than a
+    bypassed one. Other scopes stay ungranted, as for a real user who only
+    turned on one purpose.
+    """
+
+    def get(self, user_id, scope):
+        return "ok" if scope == "personalization" else "not_granted"
+
+    def is_granted(self, user_id, scope):
+        return scope == "personalization"
+
+    def set(self, user_id, scope, granted, *, actor_id=None):
+        raise AssertionError("consent changes are not part of these contract tests")
+
+    def list(self, user_id):
+        return ()
+
+
 def _client(profile=None):
     app = create_app()
     user = User(id="00000000-0000-0000-0000-000000000001", status=1)
     app.dependency_overrides[get_db] = lambda: _DB(profile)
     app.dependency_overrides[agent_service_user] = lambda: user
+    app.dependency_overrides[get_consent_port] = _GrantedConsentPort
     return TestClient(app)
 
 
