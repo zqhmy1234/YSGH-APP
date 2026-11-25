@@ -25,7 +25,7 @@ class GuardVerdict:
     action: GuardAction = "allow"
     detector: str = ""
     reason: str = ""
-    matched: tuple[dict, ...] = ()
+    matched: tuple[str, ...] = ()  # sensitive_words 产出的是词字符串列表
     categories: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:

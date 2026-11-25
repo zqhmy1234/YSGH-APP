@@ -20,9 +20,7 @@ class OutputGuardAdapter:
         return _rule_screen(text)
 
 
-def get_guard_port() -> GuardPort:
-    """FastAPI dependency provider — stateless guard, no session needed."""
-    return OutputGuardAdapter()
+# 无状态缝合约件：全进程单实例即可（不绑 session/user，无串话风险）。
+GUARD_PORT: GuardPort = OutputGuardAdapter()
 
-
-__all__ = ["OutputGuardAdapter", "get_guard_port"]
+__all__ = ["OutputGuardAdapter", "GUARD_PORT"]

@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Any
 
 from app.ports.guard import GuardVerdict
 
@@ -47,7 +46,7 @@ logger = logging.getLogger("yishu.output_guard")
 _HASH_SPACE = float(1 << 64)
 
 
-def rule_screen(text: str) -> dict[str, Any]:
+def rule_screen(text: str) -> GuardVerdict:
     """规则层筛查（同步、零成本、确定性；所有模式一致生效）。
 
     只看**硬规则**（reject 类：涉政/色情/涉枪涉爆/违规网址域名）——`mask` 类
@@ -67,7 +66,7 @@ def rule_screen(text: str) -> dict[str, Any]:
     )
 
 
-def llm_screen(text: str) -> dict[str, Any]:
+def llm_screen(text: str) -> GuardVerdict:
     """LLM 级护栏（托管优先 + chat 兜底 + 规则层预检；fail-safe 拒发）。
 
     判定用 `moderate.verdict_action` 统一解读（D10-1）：`pass is False` ⇒ `reject`，
@@ -88,7 +87,7 @@ def llm_screen(text: str) -> dict[str, Any]:
     )
 
 
-def screen_generated(text: str, *, deep: bool = False) -> dict[str, Any]:
+def screen_generated(text: str, *, deep: bool = False) -> GuardVerdict:
     """生成态文本统一筛查入口。
 
     - `deep=False`（默认）：只跑规则层（成本≈0）；

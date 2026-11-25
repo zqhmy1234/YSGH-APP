@@ -173,11 +173,8 @@ class ExportPort(Protocol):
     ) -> ExportPayload: ...
 
 
-@runtime_checkable
-class PersonaPort(Protocol):
-    def snapshot(self, user_id: str) -> dict[str, Any]: ...
-
-    def set_active(self, user_id: str, role_id: str) -> int: ...
+# PersonaPort 已独立到 ports/persona.py（2026-11-25 切片 11），此处 re-export 兼容。
+from app.ports.persona import PersonaPort  # noqa: E402
 
 
 @runtime_checkable

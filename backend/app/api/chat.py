@@ -59,16 +59,15 @@ from app.db.session import SessionLocal, get_db
 from app.domain.guard.empathy import check_empathy
 from app.domain.human import build_response_brief
 from app.infra.crisis import DbCrisisAdapter, get_crisis_port
-from app.infra.guard import OutputGuardAdapter
+from app.infra.guard import GUARD_PORT
 from app.ports.crisis import CrisisPort
 from app.schemas.chat import ChatMessageIn, ChatMessageOut, ChatReplyOut
 from app.schemas.common import ApiResponse
 from app.services.external.agent import AgentServiceError, call_agent_chat, stream_agent_chat
 
 # 模块级绑定：既满足 GuardPort 单一入口，也保留测试 patch 目标（chat.screen_generated）。
-_guard_port = OutputGuardAdapter()
-screen_generated = _guard_port.screen_generated
-rule_screen = _guard_port.rule_screen
+screen_generated = GUARD_PORT.screen_generated
+rule_screen = GUARD_PORT.rule_screen
 
 logger = logging.getLogger("yishu.api.chat")
 

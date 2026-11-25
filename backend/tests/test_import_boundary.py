@@ -34,6 +34,7 @@ SLICED_PORTS: dict[str, str] = {
     "EchoPort": "app.services.echo",
     "PersonPort": "app.domain.person.service",
     "SearchPort": "app.services.rag",
+    "GuardPort": "app.services.llm_ops.output_guard",
 }
 
 BASELINE: dict[str, frozenset[str]] = {
@@ -62,7 +63,6 @@ BASELINE: dict[str, frozenset[str]] = {
     "api/media.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_type_for', 'app.services.external.media_url.verify_media', 'app.services.external.storage', 'app.services.external.storage.StorageError', 'app.services.external.storage.get_storage_backend', 'app.services.storage_keys', 'app.services.storage_keys.is_media_key_allowed', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/memory.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/messages.py": frozenset(['sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select', 'sqlalchemy.update']),
-    "api/persona.py": frozenset(['sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/profile.py": frozenset(['app.services.profile_locked_tags', 'app.services.profile_locked_tags.get_locked_tags', 'app.services.profile_locked_tags.replace_locked_tags', 'app.services.profile_rebuild', 'app.services.profile_rebuild.rebuild_user_profile', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/rules/echo.py": frozenset(['app.services.llm_ops.base', 'app.services.llm_ops.base.moderate', 'app.services.llm_ops.moderate', 'app.services.llm_ops.moderate.verdict_action', 'sqlalchemy', 'sqlalchemy.exc', 'sqlalchemy.exc.IntegrityError', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/rules/person.py": frozenset(['sqlalchemy', 'sqlalchemy.dialects.postgresql', 'sqlalchemy.dialects.postgresql.insert', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
@@ -86,6 +86,8 @@ BASELINE: dict[str, frozenset[str]] = {
     "domain/search/rewrite.py": frozenset(['app.services.llm_ops', 'app.services.llm_ops.rewrite_query', 'app.services.ner', 'app.services.ner.extract_entities']),
     "schemas/content.py": frozenset(['app.services.storage_keys', 'app.services.storage_keys.CONTENT_KEY_PATTERN']),
 }
+
+
 def _forbidden_imports(path: Path) -> frozenset[str]:
     """AST 解析所有 import 形态，返回命中的完整模块名（非顶层根）。
 
@@ -228,7 +230,11 @@ L3_MUST_USE_PORT: dict[str, tuple[str, frozenset[str]]] = {
     "MemoryPort": ("app.domain.memory.ledger", frozenset({"MemoryWritePort", "MemoryWriteResult"})),
     "PersonPort": ("app.domain.person.service", frozenset({"create_person", "list_persons", "soft_delete_person"})),
 }
-assert set(RETIRED_MODULES) | set(L3_MUST_USE_PORT) == set(SLICED_PORTS), (
+# 契约对齐型：实现留原层（L0），但 L3 必须走 Port 适配器，不得直调实现模块。
+PORT_MUST_BE_USED: dict[str, str] = {
+    "GuardPort": "app.services.llm_ops.output_guard",
+}
+assert set(RETIRED_MODULES) | set(L3_MUST_USE_PORT) | set(PORT_MUST_BE_USED) == set(SLICED_PORTS), (
     "SLICED_PORTS 每个端口必须归入 RETIRED_MODULES 或 L3_MUST_USE_PORT"
 )
 
@@ -275,4 +281,16 @@ def test_l3_uses_port_not_domain_impl():
             for p in API.rglob("*.py")
             if "__pycache__" not in p.parts and _imports_module(p, module, symbols)
         ]
+        assert not offenders, f"{port} 已切片，L3 仍直调实现 {module}：{offenders}"
+
+
+def test_l3_uses_guard_port_not_raw_impl():
+    """PORT_MUST_BE_USED：L3 不得直调 Guard 原始实现（须走 L2 Port adapter）。"""
+    for port, module in PORT_MUST_BE_USED.items():
+        offenders = [
+            p.relative_to(APP).as_posix()
+            for p in API.rglob("*.py")
+            if "__pycache__" not in p.parts and _imports_module(p, module)
+        ]
+        # 注意：测试模块里 patch 用字符串路径不算 import；这里只查真实 import。
         assert not offenders, f"{port} 已切片，L3 仍直调实现 {module}：{offenders}"
