@@ -25,12 +25,17 @@ import yaml
 
 
 def _request(method: str, url: str, key: str, payload: dict | None = None) -> tuple[int, object]:
+    # 只接受 http/https：base_url 虽来自配置，但 file:/data: 等 scheme 会让
+    # urlopen 读本地文件，且 Authorization 头可能被误发——在此显式挡住。
+    if not url.lower().startswith(("http://", "https://")):
+        raise SystemExit(f"refusing non-HTTP URL for LiteLLM admin API: {url[:80]!r}")
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(url, data=data, method=method)
+    request = urllib.request.Request(url, data=data, method=method)  # noqa: S310 -- scheme 已在上方限制为 http/https
     request.add_header("Authorization", f"Bearer {key}")
     request.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 -- 同上
+
             body = response.read().decode("utf-8")
             return response.status, json.loads(body) if body else None
     except urllib.error.HTTPError as exc:

@@ -235,3 +235,8 @@ nohup.out
 deploy/data/
 
 deploy/.env
+
+# Mutmut generated mutants + caches are re-creatable; keep only reports/logs/evidence.
+research/mutation_testing/mutmut-run/mutants/
+research/mutation_testing/__pycache__/
+research/mutation_testing/mutmut-run/__pycache__/
