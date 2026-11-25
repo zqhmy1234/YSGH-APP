@@ -48,3 +48,14 @@ def test_negative_contract_has_no_imaginary_methods():
     from app.ports.guard import GuardAction
 
     assert "handoff" not in GuardAction.__args__
+    # 两条判定路的 action 取值域并集——rule_screen 放行时产出 "pass"（非 "allow"）
+    assert {"allow", "pass", "mask", "reject"} <= set(GuardAction.__args__)
+
+
+def test_negative_rule_pass_action_fits_contract():
+    """回归钉子：check_sensitive 的 'pass' 能装进 GuardVerdict 不炸。"""
+    import app.infra.sensitive_words as sw
+
+    monkeypatch.setattr(sw, "check_sensitive", lambda text: {"action": "pass"})
+    v = OutputGuardAdapter().rule_screen("无害文本")
+    assert v.passed is True and v.action == "pass"

@@ -11,7 +11,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
-GuardAction = Literal["allow", "mask", "reject"]
+# 两条判定路的 action 取值域并集：
+#   llm_screen → verdict_action() 产出 allow/mask/reject；
+#   rule_screen → check_sensitive() 原始产出 pass/mask/reject（"pass" 即放行）。
+# 契约必须容纳两者，否则 rule_screen 放行时把 "pass" 塞进来类型不符（审判抓到）。
+GuardAction = Literal["allow", "pass", "mask", "reject"]
 
 
 @dataclass(frozen=True)
