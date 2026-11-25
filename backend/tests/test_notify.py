@@ -243,7 +243,7 @@ def test_care_sad_without_reason_asks(db_user, monkeypatch):
     assert msg.msg_type == "care_followup"
     assert msg.channel == "in_app"
     assert msg.payload["template"] == "sad_ask"
-    assert "愿意" in msg.body  # 正式文案（2026-11-26）：给选择权而非直接追问
+    assert "怎么啦" in msg.body
 
 
 def test_care_sad_with_reason_responds(db_user, monkeypatch):
@@ -254,7 +254,7 @@ def test_care_sad_with_reason_responds(db_user, monkeypatch):
     msg = maybe_send_emotion_care(db, c)
     assert msg is not None
     assert msg.payload["template"] == "sad_respond"
-    assert "不容易" in msg.body  # 正式文案（2026-11-26）：承认诉说的分量
+    assert "辛苦" in msg.body
 
 
 def test_care_angry_companion_exit(db_user):
