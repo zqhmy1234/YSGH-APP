@@ -16,6 +16,9 @@ from app.db.models import User
 from app.domain.persona import (
     RELATIONSHIP_QUESTIONS,
     ROLE_CARD_OPTIONS,
+    YIGUANG_DISPLAY_NAME,
+    YIGUANG_INTRO,
+    YIGUANG_ROLE_ID,
     PersonaSnapshot,
     PersonaUpdate,
 )
@@ -31,7 +34,26 @@ from app.schemas.persona import (
 )
 
 router = make_router(prefix="/api/v1/persona", tags=["persona"])
-_ALLOWED_ROLE_IDS = {item["role_id"] for item in ROLE_CARD_OPTIONS}
+
+
+def _ui_role_cards() -> tuple[dict[str, str], ...]:
+    """六张既有卡 + 第七张忆光（用户拍板进选择列表）。
+
+    忆光的人格片由 `PERSONA_CARDS` 单独构建（文案单一真源），这里只补 UI 展示用的
+    三字段（role_id/display_name/intro）；`intro` 逐字取自原稿 002，不做改写。
+    persona_prompt 仍不下发 UI，客户端契约（extra=forbid 三字段）保持不变。
+    """
+    return (
+        *ROLE_CARD_OPTIONS,
+        {
+            "role_id": YIGUANG_ROLE_ID,
+            "display_name": YIGUANG_DISPLAY_NAME,
+            "intro": YIGUANG_INTRO,
+        },
+    )
+
+
+_ALLOWED_ROLE_IDS = {item["role_id"] for item in _ui_role_cards()}
 
 
 def _out(snapshot: PersonaSnapshot) -> PersonaOut:
@@ -55,7 +77,16 @@ def get_persona_options():
                 PersonaChoiceQuestionOut(question=item["question"], options=item["options"])
                 for item in RELATIONSHIP_QUESTIONS
             ),
-            role_cards=tuple(RoleCardOptionOut(**item) for item in ROLE_CARD_OPTIONS),
+            # persona_prompt 只进 prompt（经 chat_helpers），不暴露给 UI；
+            # RoleCardOptionOut 保持 extra=forbid 的三字段契约不变。
+            role_cards=tuple(
+                RoleCardOptionOut(
+                    role_id=item["role_id"],
+                    display_name=item["display_name"],
+                    intro=item["intro"],
+                )
+                for item in _ui_role_cards()
+            ),
         )
     )
 

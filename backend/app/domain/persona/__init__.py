@@ -1,9 +1,23 @@
 """Persona domain: three written relationship choices, no global prompt mutation."""
 
+from app.domain.persona.cards import (
+    MAX_PERSONA_PROMPT_CHARS,
+    PERSONA_CARDS,
+    PERSONA_CARDS_BY_ID,
+    AuditPersonaMeta,
+    PersonaCard,
+    PromptPersonaView,
+    resolve_persona_card,
+    view_from_mapping,
+)
 from app.domain.persona.service import (
     DEFAULT_ROLE_ID,
     RELATIONSHIP_QUESTIONS,
     ROLE_CARD_OPTIONS,
+    YIGUANG_DISPLAY_NAME,
+    YIGUANG_INTRO,
+    YIGUANG_PERSONA_PROMPT,
+    YIGUANG_ROLE_ID,
     PersonaSnapshot,
     PersonaUpdate,
     RelationshipChoices,
@@ -14,12 +28,24 @@ from app.domain.persona.service import (
 
 __all__ = [
     "DEFAULT_ROLE_ID",
+    "MAX_PERSONA_PROMPT_CHARS",
+    "PERSONA_CARDS",
+    "PERSONA_CARDS_BY_ID",
     "RELATIONSHIP_QUESTIONS",
     "ROLE_CARD_OPTIONS",
+    "YIGUANG_DISPLAY_NAME",
+    "YIGUANG_INTRO",
+    "YIGUANG_PERSONA_PROMPT",
+    "YIGUANG_ROLE_ID",
+    "AuditPersonaMeta",
+    "PersonaCard",
     "PersonaSnapshot",
     "PersonaUpdate",
+    "PromptPersonaView",
     "RelationshipChoices",
     "apply_update",
     "default_snapshot",
+    "resolve_persona_card",
     "snapshot_from_row",
+    "view_from_mapping",
 ]

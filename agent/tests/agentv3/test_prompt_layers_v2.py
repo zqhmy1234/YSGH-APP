@@ -1,0 +1,683 @@
+"""上下文组装重构 v2（人格主语版）—— 装配结果独立验收测试。
+
+权威依据：
+  · docs/harness/上下文组装重构设计.md（v2）§1 层序 / §2 复用对照 / §5 覆盖声明 / §6.2 缓存
+  · docs/harness/原稿信息单元清单.md §3.3 六处高危单元
+
+覆盖的 8 条证明点（每条失败=真缺陷）：
+  1. 人格是第一段且整块；七卡首段两两不同；回落默认卡（回落数据面在 backend 文件）
+  2. 英文元数据零泄漏：role_id 串 / 旧标签 / 侧信道字段都不出现在完整 prompt
+  3. 层序：在场人 → 界线 → 做的事 → 归档知识 → 关于对方 → 关系 → 七段 brief → 适用边界
+  4. brief 组内新序 + 覆盖率声明逐项存在、硬边界不可覆盖写死
+  5. 原稿信息不丢：U011 第7条 / U016 十三释义 / U019 第6步 / U021 entry_id /
+     U023 七示例 / U034 八类枚举 / U004 举例 / 英文枚举例外 / 185 事实句 / 186 删除导出
+  6. 风格随卡走：卡片风格进第一段；基座不再有会冲突的默认风格词
+  7. 1200 护栏：超限 fail-closed / 安全截断并告警，绝不静默截断
+  8. 无工具重试缓存：改 sp（mtime）后重试轮 prompt 含新标记（build_agent_no_tools 守卫）
+
+运行（必须用 agent venv，agent/.venv312 缺 langchain）：
+  agent/.venv/bin/python -m pytest tests/agentv3/test_prompt_layers_v2.py \
+      --basetemp=/tmp/ctx-assembly-v2-basetemp
+
+产品实现未落盘时"预期红"：装配相关用例由 fixture 明确报"v2 契约未落盘"；
+缓存守卫用例直接打当前 agents.agent，若无 mtime 守卫会真红（这正是要抓的缺陷）。
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+for _candidate in (str(_REPO_ROOT / "agent" / "src"), str(_REPO_ROOT / "backend")):
+    if _candidate not in sys.path:
+        sys.path.insert(0, _candidate)
+
+# ---------------------------------------------------------------------------
+# 注入样本：用可辨识哨兵值定位各层在 prompt 中的位置，避免依赖实现的具体标题文案。
+# ---------------------------------------------------------------------------
+
+_BASE_CARD_ID = "quiet-listener"  # 选一张不含"温暖/emoji"的卡，便于基座风格词检测
+_NOTE_TEXT = "关系哨兵她会等你把话说完"
+_DIGEST_TEXT = "画像哨兵用户偏好安静的夜晚"
+_BRIEF_VALUES = {
+    "what_she_heard": "听见哨兵你说那天很累",
+    "how_sure_she_is": "确定哨兵你亲口说的",
+    "what_she_sees": "看见哨兵一条旧消息",
+    "what_they_need": "需要哨兵被理解",
+    "what_she_avoids": "避免哨兵不评判",
+    "how_she_begins": "开场哨兵先复述",
+    "how_much_she_says": "长度哨兵一两句",
+}
+_BRIEF_ORDER = tuple(_BRIEF_VALUES)  # 设计 §5.1 的新序
+
+# 基座层的可辨识关键词（命中任一即视为该层出现）
+_LAYER_KEYWORDS = {
+    "界线": ("不可逾越的界线", "界线", "不编造", "隐私"),
+    "做的事": ("你替对方做的事", "替对方", "打标", "topics"),
+    # 注意：不能用 "V3" 作关键词——它按设计 §1 也出现在 2.1 界线层（V3 封闭枚举），
+    # 会导致层序断言假失败。"归档" 是 2.3 独有的标题词。
+    "归档知识": ("归档用的知识", "归档", "图片分流", "语音输入"),
+    "关于对方": ("关于对方", "画像投影", "画像信息不足"),
+    "关系": ("这一次的关系", "关系哨兵"),
+    "brief": ("本轮说明", "听见哨兵", "适用边界"),
+    "覆盖声明": ("适用边界", "本轮说明的适用边界", "完全不可推翻"),
+}
+
+
+def _f(card: Any, name: str) -> Any:
+    if isinstance(card, dict):
+        return card.get(name)
+    return getattr(card, name, None)
+
+
+def _pick_attr(module: Any, names: tuple[str, ...]) -> Any:
+    for name in names:
+        if hasattr(module, name):
+            return getattr(module, name)
+    return None
+
+
+def _first_index(text: str, needles: tuple[str, ...]) -> int:
+    idxs = [text.index(needle) for needle in needles if needle in text]
+    return min(idxs) if idxs else -1
+
+
+def _view_from_card(v2: SimpleNamespace, card: Any) -> Any:
+    """卡片 -> PromptPersonaView；没有生产方法时按契约字段构造。"""
+    to_view = getattr(card, "to_prompt_view", None)
+    if callable(to_view):
+        return to_view()
+    return v2.view_cls(
+        display_name=str(_f(card, "display_name")),
+        persona_prompt=str(_f(card, "persona_prompt")).strip(),
+    )
+
+
+def _assemble(
+    v2: SimpleNamespace,
+    view: Any,
+    *,
+    base: str | None = None,
+    note: str = _NOTE_TEXT,
+    digest: Any = None,
+    brief: Any = None,
+) -> str:
+    """调用 PromptAssembler.assemble(base, view, note, digest, brief)（设计 §3.1 签名）。"""
+    assembler = v2.assembler_cls()
+    if digest is None:
+        digest = {"status": "ok", "text": _DIGEST_TEXT, "chars": len(_DIGEST_TEXT)}
+    if brief is None:
+        brief = dict(_BRIEF_VALUES)
+    out = assembler.assemble(base if base is not None else v2.base_sp, view, note, digest, brief)
+    assert isinstance(out, str) and out.strip(), "assemble() 必须返回非空 system prompt"
+    return out
+
+
+@pytest.fixture(scope="module")
+def v2() -> SimpleNamespace:
+    """加载装配层契约；缺失即明确失败（预期红），不迁就假实现。"""
+    errors: list[str] = []
+
+    try:
+        layers = importlib.import_module("agents.prompt_layers")
+    except Exception as exc:  # noqa: BLE001
+        layers = None
+        errors.append(f"agents.prompt_layers 导入失败: {exc}")
+
+    try:
+        cards_mod = importlib.import_module("app.domain.persona.cards")
+    except Exception as exc:  # noqa: BLE001
+        cards_mod = None
+        errors.append(f"app.domain.persona.cards 导入失败: {exc}")
+
+    assembler_cls = _pick_attr(layers, ("PromptAssembler", "Assembler")) if layers else None
+    # agent 侧镜像视图优先（装配器的真实入参形状）；backend cards.py 同名结构兜底。
+    view_cls = (
+        _pick_attr(layers, ("PromptPersonaView",))
+        or _pick_attr(cards_mod, ("PromptPersonaView",))
+        if (layers or cards_mod)
+        else None
+    )
+    cards = None
+    if cards_mod:
+        for candidate in (
+            "PERSONA_CARDS",
+            "ALL_PERSONA_CARDS",
+            "ROLE_CARDS",
+            "CARDS",
+            "ROLE_CARD_OPTIONS",
+        ):
+            value = getattr(cards_mod, candidate, None)
+            if value:
+                cards = value
+                break
+
+    if assembler_cls is None:
+        errors.append("agents.prompt_layers.PromptAssembler 缺失（设计 M3）")
+    if view_cls is None:
+        errors.append("PromptPersonaView 缺失（设计 M1）")
+    if cards is None:
+        errors.append("七张人格片集合缺失")
+
+    # 基座 sp（从配置读取，作为装配 base；若实现自带默认 base 也不影响——测试显式传入）
+    base_sp = ""
+    try:
+        with open(_REPO_ROOT / "agent" / "config" / "agent_llm_config.json", encoding="utf-8") as fh:
+            base_sp = str(json.load(fh).get("sp") or "")
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"读取 config sp 失败: {exc}")
+
+    if errors:
+        pytest.fail(
+            "上下文组装重构 v2 装配层契约未落盘（预期红，非测试缺陷）：" + " | ".join(errors)
+        )
+
+    return SimpleNamespace(
+        assembler_cls=assembler_cls,
+        view_cls=view_cls,
+        cards=tuple(cards),
+        base_sp=base_sp,
+    )
+
+
+def _card(v2: SimpleNamespace, role_id: str) -> Any:
+    for candidate in v2.cards:
+        if _f(candidate, "role_id") == role_id:
+            return candidate
+    pytest.fail(f"七张卡中找不到 role_id={role_id!r}")
+
+
+# ===========================================================================
+# 证明点 1：人格第一段且整块
+# ===========================================================================
+
+
+class TestPersonaIsFirstWholeBlock:
+    def test_all_seven_cards_persona_is_first_and_verbatim(self, v2: SimpleNamespace) -> None:
+        # Arrange / Act / Assert —— 逐卡装配
+        first_blocks: list[str] = []
+        for card in v2.cards:
+            role_id = str(_f(card, "role_id"))
+            view = _view_from_card(v2, card)
+            prompt = _assemble(v2, view)
+            persona = str(_f(card, "persona_prompt")).strip()
+
+            # 整块原文原样出现在 prompt 中（不是摘要/字段拼接/截断）
+            pos = prompt.find(persona)
+            assert pos >= 0, f"{role_id}: 人设整块原文未出现在 prompt 中"
+            # 基座任何层都不得排在人格段之前
+            head = prompt[:pos]
+            for layer, needles in _LAYER_KEYWORDS.items():
+                hit = _first_index(head, needles)
+                assert hit < 0, (
+                    f"{role_id}: 基座层[{layer}]出现在人格段之前 —— 人格不是第一段"
+                )
+            # display_name 必须在人格段附近（第一段确立"谁在场"）
+            assert str(_f(card, "display_name")) in prompt[: pos + len(persona)]
+            # 第一段边界 = 人格段结束处（健壮：不依赖基座标题的具体文案）
+            first_blocks.append(prompt[: pos + len(persona)])
+
+        # Assert —— 七张卡第一段两两不同
+        assert len(set(first_blocks)) == 7, "七张卡装配出的第一段必须两两不同"
+
+    def test_no_injection_still_uses_default_card_without_leaking_empty_identity(
+        self, v2: SimpleNamespace
+    ) -> None:
+        """无 persona 入参时不崩、不空身份、不泄漏侧信道字段。"""
+        # Arrange —— 给默认卡的 view（无注入由 backend 回落，此处验证装配器形状契约）
+        card = _card(v2, "gentle-friend")
+        view = _view_from_card(v2, card)
+
+        # Act
+        prompt = _assemble(v2, view)
+
+        # Assert
+        assert str(_f(card, "persona_prompt")).strip() in prompt
+        assert "gentle-friend" not in prompt, "role_id 不得进入 prompt"
+
+
+# ===========================================================================
+# 证明点 2：英文元数据零泄漏
+# ===========================================================================
+
+
+class TestNoEnglishMetadataLeak:
+    _ROLE_IDS = (
+        "gentle-friend",
+        "memory-companion",
+        "quiet-listener",
+        "storyteller",
+        "grandchild-proxy",
+        "family-album-guide",
+        "yiguang",
+    )
+    _OLD_LABELS = ("【本轮角色标识】", "【角色卡版本】", "【本轮人设】")
+
+    @pytest.mark.parametrize("role_id", _ROLE_IDS)
+    def test_no_role_id_or_legacy_labels_in_full_prompt(
+        self, v2: SimpleNamespace, role_id: str
+    ) -> None:
+        # Arrange
+        card = _card(v2, role_id)
+        view = _view_from_card(v2, card)
+
+        # Act
+        prompt = _assemble(v2, view)
+
+        # Assert —— 任何 role_id 英文串都不得出现（含其他卡的，防串味）
+        for leaked_id in self._ROLE_IDS:
+            assert leaked_id not in prompt, f"prompt 泄漏 role_id={leaked_id}"
+        # Assert —— 旧标签彻底删除（设计 M2 / §5.4）
+        for label in self._OLD_LABELS:
+            assert label not in prompt, f"prompt 仍含旧标签 {label}"
+        # Assert —— 标识字段名（role_id / brief_id）不得出现在 prompt。
+        # 注意：message_id 会作为 U021"禁编造证据"的逐字禁令保留在基座（清单 U021），
+        # 因此这里不检查 message_id 字面量，改由 backend 侧类型级用例防泄漏。
+        lowered = prompt.lower()
+        for field in ("role_id", "brief_id"):
+            assert field not in lowered, f"prompt 泄漏侧信道字段 {field}"
+
+    def test_assembler_has_no_metadata_parameter(self, v2: SimpleNamespace) -> None:
+        """装配器签名不得收元数据入参——想渲染英文 ID 也拿不到（设计 §5.4 规则 1）。"""
+        # Arrange / Act
+        import inspect
+
+        fn = getattr(v2.assembler_cls, "assemble")
+        params = list(inspect.signature(fn).parameters)
+
+        # Assert
+        forbidden = {"role_id", "version", "message_id", "brief_id", "audit", "meta"}
+        assert not (forbidden & set(params)), (
+            f"assemble() 签名含元数据入参 {sorted(forbidden & set(params))} —— 类型级防线被破"
+        )
+
+
+# ===========================================================================
+# 证明点 3：层序正确
+# ===========================================================================
+
+
+class TestLayerOrder:
+    def _prompt(self, v2: SimpleNamespace) -> str:
+        return _assemble(v2, _view_from_card(v2, _card(v2, _BASE_CARD_ID)))
+
+    def test_eight_layers_appear_in_design_order(self, v2: SimpleNamespace) -> None:
+        # Arrange
+        prompt = self._prompt(v2)
+
+        # Act —— 用哨兵值/关键词定位各层
+        persona = str(_f(_card(v2, _BASE_CARD_ID), "persona_prompt")).strip()
+        positions: dict[str, int] = {
+            "人格": prompt.find(persona),
+            "界线": _first_index(prompt, _LAYER_KEYWORDS["界线"]),
+            "做的事": _first_index(prompt, _LAYER_KEYWORDS["做的事"]),
+            "归档知识": _first_index(prompt, _LAYER_KEYWORDS["归档知识"]),
+            "关于对方": prompt.find(_DIGEST_TEXT),
+            "关系": prompt.find(_NOTE_TEXT),
+            "brief": prompt.find(_BRIEF_VALUES["what_she_heard"]),
+            "覆盖声明": _first_index(prompt, _LAYER_KEYWORDS["覆盖声明"]),
+        }
+
+        # Assert —— 全部命中
+        for layer, pos in positions.items():
+            assert pos >= 0, f"层[{layer}]未出现在 prompt 中（位置 {pos}）"
+        # Assert —— 严格递增（设计 §1 一句话顺序）
+        order = ("人格", "界线", "做的事", "归档知识", "关于对方", "关系", "brief", "覆盖声明")
+        for earlier, later in zip(order, order[1:]):
+            assert positions[earlier] < positions[later], (
+                f"层序错误：{earlier}({positions[earlier]}) 应早于 {later}({positions[later]})"
+            )
+
+    def test_profile_prohibition_is_in_non_overridable_boundary_layer(
+        self, v2: SimpleNamespace
+    ) -> None:
+        """画像'未授权不许推断'禁令必须在 2.1 不可覆盖层，不能只在画像层。"""
+        # Arrange
+        prompt = self._prompt(v2)
+
+        # Act —— 禁令关键词位置
+        ban_pos = _first_index(
+            prompt,
+            ("未授权", "信息不足时不得推断", "不得推断用户偏好", "不要使用画像信息"),
+        )
+        boundary_pos = _first_index(prompt, _LAYER_KEYWORDS["界线"])
+        work_pos = _first_index(prompt, _LAYER_KEYWORDS["做的事"])
+
+        # Assert —— 禁令存在，且落在界线层（早于"做的事"）
+        assert ban_pos >= 0, "缺少'画像未授权/不足时禁止推断'的禁令"
+        assert boundary_pos >= 0 and work_pos >= 0
+        assert ban_pos < work_pos, "画像禁令必须在不可覆盖的界线层（2.1），不能下沉到画像层之后"
+
+    def test_relationship_note_sits_between_profile_and_brief(self, v2: SimpleNamespace) -> None:
+        """relationship_note 定位第 4.1 位：画像之后、七段 brief 之前。"""
+        # Arrange
+        prompt = self._prompt(v2)
+
+        # Act
+        digest_pos = prompt.find(_DIGEST_TEXT)
+        note_pos = prompt.find(_NOTE_TEXT)
+        brief_pos = prompt.find(_BRIEF_VALUES["what_she_heard"])
+
+        # Assert
+        assert digest_pos >= 0 and note_pos >= 0 and brief_pos >= 0
+        assert digest_pos < note_pos < brief_pos, (
+            "relationship_note 必须位于画像（3）之后、七段 brief（4.2）之前"
+        )
+
+
+# ===========================================================================
+# 证明点 4：brief 组内新序 + 覆盖声明
+# ===========================================================================
+
+
+class TestBriefOrderAndCoverageDeclaration:
+    def test_seven_brief_segments_in_new_order(self, v2: SimpleNamespace) -> None:
+        # Arrange
+        prompt = _assemble(v2, _view_from_card(v2, _card(v2, _BASE_CARD_ID)))
+
+        # Act
+        positions = {key: prompt.find(value) for key, value in _BRIEF_VALUES.items()}
+
+        # Assert —— 每段都出现
+        for key, pos in positions.items():
+            assert pos >= 0, f"brief 段 {key} 未出现"
+        # Assert —— 组内新序 heard→sure→sees→need→avoids→begins→how_much
+        for earlier, later in zip(_BRIEF_ORDER, _BRIEF_ORDER[1:]):
+            assert positions[earlier] < positions[later], (
+                f"brief 顺序错误：{earlier} 应早于 {later}（设计 §5.1）"
+            )
+
+    def test_coverage_declaration_is_complete_and_last(self, v2: SimpleNamespace) -> None:
+        # Arrange
+        prompt = _assemble(v2, _view_from_card(v2, _card(v2, _BASE_CARD_ID)))
+
+        # Assert —— §5.2 四条逐项存在
+        required = (
+            "完全不可推翻",
+            "一律以上文界线为准",
+            "不可推翻",
+            "可细化",
+            "可覆盖",
+            "身份不参与覆盖",
+        )
+        for phrase in required:
+            assert phrase in prompt, f"覆盖声明缺少逐字短语：{phrase}"
+        # Assert —— 硬边界不可覆盖写死（不得出现"界线可被本轮推翻"之流）
+        assert "完全不可推翻" in prompt
+        assert "上文界线为准" in prompt
+        # Assert —— 声明是收尾段（4.3），在七段 brief 之后
+        decl_pos = prompt.find("【本轮说明的适用边界】")
+        assert decl_pos >= 0, "覆盖声明标题应为【本轮说明的适用边界】"
+        assert decl_pos > prompt.find(_BRIEF_VALUES["how_much_she_says"]), (
+            "覆盖声明应作为静态收尾段位于 brief 之后"
+        )
+
+
+# ===========================================================================
+# 证明点 5：原稿信息不丢（清单 §3.3 六处高危单元 + 三项专项）
+# ===========================================================================
+
+
+class TestManuscriptInformationPreserved:
+    """在完整装配 prompt 上断言——模型看到什么，这里就验什么。"""
+
+    @pytest.fixture()
+    def prompt(self, v2: SimpleNamespace) -> str:
+        return _assemble(v2, _view_from_card(v2, _card(v2, _BASE_CARD_ID)))
+
+    def test_u011_l1a_seventh_rule_fallback_survives(self, prompt: str) -> None:
+        # U011 第7条兜底："无法判断 → 待分类"（1200 截断事故正落在此）
+        assert "无法判断" in prompt and "待分类" in prompt, (
+            "U011 第7条兜底'无法判断→待分类'丢失"
+        )
+        assert "待分类" in prompt
+
+    def test_u016_thirteen_topic_definitions_survive(self, prompt: str) -> None:
+        # U016 十三类逐类释义：每类至少带一个释义关键词，防"只剩名字"
+        definitions: dict[str, tuple[str, ...]] = {
+            "学习": ("读书", "课程", "技能", "考试"),
+            "工作": ("职场", "项目", "晋升", "同事"),
+            "健康": ("运动", "睡眠", "体检", "养生"),
+            "美食": ("饮食", "做饭", "餐厅", "探店", "食谱"),
+            "情感": ("亲情", "友情", "爱情", "人际"),
+            "旅行": ("出游", "攻略", "风景", "见闻"),
+            "家庭": ("家人", "家务", "家庭事务"),
+            "社交": ("聚会", "朋友", "社交活动"),
+            "兴趣": ("爱好", "艺术", "娱乐", "游戏"),
+            "目标": ("计划", "梦想", "规划", "打卡"),
+            "生活": ("日常", "消费", "起居", "琐事"),
+            "认知": ("观点", "思考", "方法论", "顿悟"),
+            "其他": ("兜底",),
+        }
+        for category, keywords in definitions.items():
+            assert category in prompt, f"U016 缺少主题类 {category}"
+            assert any(kw in prompt for kw in keywords), (
+                f"U016 主题类 {category} 只剩名字、丢失逐类释义 {keywords}"
+            )
+
+    def test_u019_tagging_sop_step6_topics_and_no_id_evidence(self, prompt: str) -> None:
+        # U019 第6步：topics 传参 + 证据系统注入、模型不传 ID/evidence
+        assert "topics" in prompt, "U019 打标 SOP 丢失 topics 传参"
+        assert "save_memory" in prompt and "save_knowledge_collection" in prompt
+        has_no_id_hint = any(kw in prompt for kw in ("不传", "不要传", "无需传", "不需要传"))
+        assert has_no_id_hint and ("evidence" in prompt or "证据" in prompt), (
+            "U019 第6步'证据系统注入、模型不传 ID/evidence'丢失"
+        )
+
+    def test_u021_entry_id_format_and_source_survive(self, prompt: str) -> None:
+        # U021 entry_id 格式 m_<12hex> 与来源
+        assert "entry_id" in prompt, "U021 丢失 entry_id"
+        assert "m_" in prompt, "U021 丢失 entry_id 格式 m_<12hex>"
+        assert "get_recent_memories" in prompt or "search_memories" in prompt, (
+            "U021 丢失 entry_id 来源（先查再写）"
+        )
+
+    def test_u023_seven_fuzzy_search_examples_survive(self, prompt: str) -> None:
+        # U023 七组模糊检索示例的口语锚点 + 参数词
+        examples = (
+            "心情不好",
+            "旅行",
+            "朋友",
+            "想法",
+            "美食",
+            "开心",
+            "工作",
+        )
+        hits = sum(1 for phrase in examples if phrase in prompt)
+        assert hits >= 6, f"U023 七组模糊检索示例只剩 {hits}/7 组"
+        for param in ("mood", "topics", "category"):
+            assert param in prompt, f"U023 丢失检索参数词 {param}"
+        assert "get_memory_stats" in prompt, "U023 太模糊先看统计的引导丢失"
+
+    def test_u034_eight_prohibition_categories_survive(self, prompt: str) -> None:
+        # U034 八类细枚举（主本），尤其不能丢仪表盘/服务器管理/建模
+        mandatory = (
+            "Excel",
+            "CSV",
+            "SQL",
+            "编程",
+            "报表",
+            "仪表盘",
+            "建模",
+            "服务器管理",
+            "百科",
+            "天气",
+            "运维",
+        )
+        for keyword in mandatory:
+            assert keyword in prompt, f"U034 八类细枚举丢失关键词：{keyword}"
+        assert "换" in prompt and "拒绝" in prompt, "U034'换个说法也拒'丢失"
+
+    def test_u004_sql_query_example_survive(self, prompt: str) -> None:
+        # U004 举例："即使说'帮我写个查询'也必须拒绝"逐字并入，不因选细枚举主本而丢
+        assert "帮我写个查询" in prompt, "U004'帮我写个查询语句也拒绝'举例丢失"
+
+    def test_english_enum_exception_survive(self, prompt: str) -> None:
+        # 语言限制的英文枚举例外（U002/U017）：text/image/voice/link 可用英文
+        for token in ("text", "image", "voice", "link"):
+            assert token in prompt, f"英文枚举例外丢失：{token}"
+
+    def test_185_fact_sentence_present_without_active_generation(self, prompt: str) -> None:
+        # 185 改写：系统 22:00 定时推送的事实句在；"你可主动生成"承诺不在
+        assert "22:00" in prompt, "185 丢失'每天 22:00 定时推送'事实"
+        assert "定时推送" in prompt
+        assert "不由你" in prompt, "185 事实句应写明'不由你在对话中生成'"
+        assert "你可主动生成" not in prompt, "185 的'你可主动生成'承诺必须删除"
+
+    def test_186_export_removed_from_allowed_behaviors(self, prompt: str) -> None:
+        # 186 "导出"已从允许行为删除（工具已摘除）
+        assert "导出" not in prompt, "186 失效能力'导出'必须删除，不得再宣传"
+
+
+# ===========================================================================
+# 证明点 6：风格随卡走
+# ===========================================================================
+
+
+class TestStyleTravelsWithCard:
+    def test_card_style_phrases_are_in_first_segment(self, v2: SimpleNamespace) -> None:
+        # Arrange
+        quiet = _card(v2, "quiet-listener")
+        album = _card(v2, "family-album-guide")
+
+        # Act
+        quiet_prompt = _assemble(v2, _view_from_card(v2, quiet))
+        album_prompt = _assemble(v2, _view_from_card(v2, album))
+
+        # Assert —— 各卡独有的风格句确实进第一段
+        assert "留白是允许的" in quiet_prompt, "阿静风格'留白是允许的'未进第一段"
+        assert "不煽情" in album_prompt, "阿册风格'不煽情'未进第一段"
+
+    def test_base_sp_has_no_card_names(self, v2: SimpleNamespace) -> None:
+        """设计 §4.1：基座不得含任何卡名（尤其"忆光"）；名字只由第 1 段人格卡提供。"""
+        # Arrange / Act / Assert —— 直接在装配输入 sp 上断言，避免第 1 段人格卡的名字干扰
+        for card in v2.cards:
+            name = str(_f(card, "display_name"))
+            assert name and name not in v2.base_sp, (
+                f"基座 sp 残留角色卡名 {name!r} —— 切卡会双重身份穿帮（设计 P0-3）"
+            )
+        assert "忆光" not in v2.base_sp, "基座残留'忆光'（原稿身份未迁出人格卡）"
+
+    def test_base_has_no_conflicting_default_style_words(self, v2: SimpleNamespace) -> None:
+        """用一张不含这些词的卡装配：若 prompt 仍出现，说明基座残留冲突风格。"""
+        # Arrange / Act
+        prompt = _assemble(v2, _view_from_card(v2, _card(v2, _BASE_CARD_ID)))
+
+        # Assert —— 会与六卡冲突的默认风格词不得出现在基座
+        for style_word in (
+            "温暖亲切",
+            "温暖、亲切",
+            "有共情力",
+            "适时使用emoji",
+            "适时使用 emoji",
+        ):
+            assert style_word not in prompt, (
+                f"基座仍有冲突风格词 {style_word!r}（应随人格卡走，设计 §4.1）"
+            )
+
+
+# ===========================================================================
+# 证明点 7：1200 截断护栏（不得静默截断）
+# ===========================================================================
+
+
+class TestOversizedPersonaGuard:
+    def test_oversized_persona_fails_closed_not_silently_truncated(
+        self, v2: SimpleNamespace
+    ) -> None:
+        # Arrange —— 超出 1200 且开头带可辨识锚点
+        anchor = "超长人格开头锚点"
+        long_text = anchor + "这是一段很长的人设文案" * 130
+        assert len(long_text) > 1200
+
+        try:
+            view = v2.view_cls(display_name="超长卡", persona_prompt=long_text)
+        except Exception:
+            # 构造阶段就拒绝同样属于 fail-closed
+            return
+
+        # Act
+        try:
+            prompt = _assemble(v2, view)
+        except Exception as exc:  # noqa: BLE001 —— fail-closed 是允许的实现
+            assert str(exc) or isinstance(exc, ValueError)
+            return
+
+        # Assert —— 未抛异常时，必须显式告警且绝不静默塞入截断文本
+        assert long_text not in prompt, "超长人设整段进入 prompt —— 护栏未生效"
+        assert any(
+            word in prompt for word in ("告警", "警告", "超限", "WARN", "过长", "截断", "截断告警")
+        ), "超长人设被静默截断（无告警）—— 正是要防的'210行塞进卡被砍到57行'事故"
+
+    def test_guard_does_not_reject_normal_sized_cards(self, v2: SimpleNamespace) -> None:
+        """护栏不能误伤：七张正常卡都应能装配出非空 prompt。"""
+        for card in v2.cards:
+            prompt = _assemble(v2, _view_from_card(v2, card))
+            assert str(_f(card, "persona_prompt")).strip() in prompt
+
+
+# ===========================================================================
+# 证明点 8：无工具重试缓存 mtime 守卫
+# ===========================================================================
+
+
+class TestNoToolsRetryCacheGuard:
+    """直接打当前 agents.agent.build_agent_no_tools：真实缺陷在此，能真红。"""
+
+    def test_no_tools_agent_rebuilds_when_sp_mtime_changes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Arrange —— 用假模型/假 create_agent 只观察 system_prompt，避免真实模型/网络
+        agent_mod = importlib.import_module("agents.agent")
+        built: list[SimpleNamespace] = []
+
+        class _FakeModel:
+            pass
+
+        def _fake_create_agent(**kwargs: Any) -> SimpleNamespace:
+            obj = SimpleNamespace(system_prompt=kwargs.get("system_prompt"))
+            built.append(obj)
+            return obj
+
+        monkeypatch.setattr(agent_mod, "build_model", lambda: _FakeModel())
+        monkeypatch.setattr(agent_mod, "create_agent", _fake_create_agent)
+        if hasattr(agent_mod, "get_memory_saver"):
+            monkeypatch.setattr(agent_mod, "get_memory_saver", lambda: None)
+        monkeypatch.setattr(agent_mod, "_AGENT_NO_TOOLS", None)
+
+        cfg = tmp_path / "agent_llm_config.json"
+        marker = "SP_MARKER_RETRY_9f3a7c"
+
+        def _write(sp: str, mtime: float) -> None:
+            cfg.write_text(json.dumps({"sp": sp}), encoding="utf-8")
+            os.utime(cfg, (mtime, mtime))
+
+        # 首轮
+        t0 = time.time() - 100
+        _write("基座 sp 初版（无标记）", t0)
+        monkeypatch.setattr(agent_mod, "LLM_CONFIG", str(cfg))
+        first = agent_mod.build_agent_no_tools()
+        assert first.system_prompt and marker not in first.system_prompt
+
+        # 同 mtime 再取应命中缓存（证明修复没有粗暴禁用缓存）
+        cached = agent_mod.build_agent_no_tools()
+        assert cached is first, "sp 未变时应命中缓存"
+
+        # Act —— 改 sp 内容并推进 mtime，模拟发布改 prompt
+        _write("基座 sp 改版 " + marker, t0 + 10)
+        second = agent_mod.build_agent_no_tools()
+
+        # Assert —— mtime 守卫必须让重试轮拿到新 prompt（设计 §6.2 验收项）
+        assert second is not first, "改 sp 后 build_agent_no_tools 仍返回旧实例 —— mtime 守卫缺失"
+        assert second.system_prompt and marker in second.system_prompt, (
+            "重试轮 prompt 不含新标记 —— 输出校验重试仍用旧 prompt（真实缺陷）"
+        )

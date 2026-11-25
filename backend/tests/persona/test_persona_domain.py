@@ -104,7 +104,9 @@ def test_agent_payload_is_prose_only():
             )
 
     payload = _persona_payload(FakePersonaPort(), "u1")
-    assert payload["role_id"] == "quiet-listener"
-    assert payload["version"] == 4
+    # v2：角色卡版本来自卡常量（人格片真源），快照 version 只做审计侧信道。
+    assert payload["audit_meta"]["role_id"] == "quiet-listener"
+    assert payload["audit_meta"]["version"] == 1
+    assert "role_id" not in payload["prompt_view"]
     assert "她会在你停下时先开口" in payload["relationship_note"]
     assert "initiative" not in payload["relationship_note"]

@@ -15,18 +15,45 @@ from app.api.rules.crisis import t2_reply, t3_reply
 from app.api.rules.persona import relationship_note
 from app.core.errors import ERR_CHAT_003, ApiError
 from app.db.models import ChatMessage
+from app.domain.persona.cards import resolve_persona_card
 from app.ports.crisis import CrisisPort, CrisisSignal
 from app.ports.persona import PersonaPort
 from app.schemas.chat import ChatReplyOut
 
 
+def _resolve_role(role_id: str | None) -> tuple[str, str]:
+    """解析 (role_id, 人设段)：**两者永远来自同一张卡**。
+
+    未知/空 id 整卡回落默认卡（标识 + 人设一起换），避免冲突身份。
+    七张卡（六张现有 + 忆光）的单一真源在 ``domain.persona.cards``。
+    """
+    card = resolve_persona_card(role_id)
+    return card.role_id, card.persona_prompt.strip()
+
+
+def _role_card_text(role_id: str | None) -> str:
+    """兼容旧调用方：只取人设段；真源是 `_resolve_role`。"""
+    return _resolve_role(role_id)[1]
+
+
 def _persona_payload(port: PersonaPort, user_id: str) -> dict[str, object]:
-    """Read one snapshot via L2 port; the Agent gets prose, never 0/1/2 positions."""
+    """Read one snapshot via L2 port and split prompt view from audit meta.
+
+    设计 v2 §5.4（类型级防泄漏）：
+      * ``prompt_view`` 只有 display_name / persona_prompt 两个键 —— 模型可见的唯一形状；
+      * ``audit_meta`` 含 role_id / version —— 只走 agent 侧 ctx.extra 与审计日志；
+      * 切卡 = 整块替换人格片，旧人设不累积；relationship_note 仍由 choices 独立渲染。
+
+    ``role_id`` 仍对 UI 可见（快照本身），但**不再作为 prompt 字段下发**。
+    """
     snapshot = port.snapshot(user_id)
+    card = resolve_persona_card(snapshot.role_id)
+    view = card.to_prompt_view()
+    audit = card.to_audit_meta()
     return {
-        "role_id": snapshot.role_id,
+        "prompt_view": view.as_dict(),
+        "audit_meta": {"role_id": audit.role_id, "version": audit.version},
         "relationship_note": relationship_note(snapshot.choices),
-        "version": snapshot.version,
     }
 
 
