@@ -9,84 +9,57 @@
 
 ---
 
-### 2026-11-25 12:31 · commit c60cf44 · ts=1795581075
-- **错误**：PersonaPort 提交(2754920)打破 tests/persona/test_persona_domain.py::test_agent_payload_is_prose_only 却报 593 passed 全绿
-- **根因**：全量验证用手工挑选的文件清单，漏掉 tests/persona/ 等子目录；提交信息据此谎报全绿
-- **修复**：终审抓出后修好测试桩（改 L2 PersonaPort 替身，反而真正验证了契约可替换性）；此后禁用手挑清单，改 pytest tests/ 全目录跑（后台跑给足超时）。教训：手挑测试清单 = 假绿温床
+### 2026-11-25 21:33 · commit db3c817 · ts=1795613611
+- **错误**：全量静态门禁首次运行被 120s 工具超时 SIGTERM 中断，last-failure.json 误记 audit_axes 失败
+- **根因**：review_agent.py --full --skip-tests 实测耗时 3m19s；前台管道运行超过工具默认超时，被杀前写入失败状态，后续 lessons 强制登记阻断
+- **修复**：改为后台运行并重定向日志到文件，完成后读取退出码与日志；所有检查项均 ✅，audit_axes 复跑通过
+- **相关文件**：scripts/review_agent.py
+- **教训**：长耗时门禁必须后台跑+日志落盘；工具超时不等于门禁失败，复跑确认后再登记教训
+
+---
+
+### 2026-11-25 21:15 · commit db3c817 · ts=1795612510
+- **错误**：第14项跨年对比实现时手写 Content.deleted_at.is_(None)，触犯 structure 棘轮 soft_delete_filter 上升（39→40）
+- **根因**：没先查公共 helper，凭直觉手抄过滤条件
+- **修复**：改用 app.infra.query_helpers.alive_clause(Content)。教训：新增任何 soft-delete 过滤前先搜 alive_clause；AST/结构棘轮比人眼可靠，它抓到了我没注意的重复模式。同类：L3 不得 import services，纯函数放 ports，业务编排走 Port。
 - **相关文件**：-
 - **教训**：（无）
 
 ---
 
-### 2026-11-25 11:48 · commit 2754920 · ts=1795578525
-- **错误**：Guard 审判修复 commit(dca29c6) 混入并行进行的 Persona 代码(7文件)，commit message 只提 Guard
-- **根因**：并行改 Guard/Persona 后用 git add -A 全量暂存，未按任务分组暂存
-- **修复**：代码完整正确(593 passed)故不 rebase 强拆；并行多任务时必须 git add <具体路径> 分组提交，或先 stash 另一任务。教训：commit message 与 diff 不符会误导后续审计
+### 2026-11-25 20:14 · commit db3c817 · ts=1795608884
+- **错误**：第16项导入端点实现时，L3 api/export.py 直接 import app.services.import_data，触犯 AST 分层门禁 baseline ratchet（2 failed）
+- **根因**：把'导入'当成新功能直接写服务调用，忘了 L3 只能依赖 L2 Port/纯契约函数；且把纯校验函数留在 services 层
+- **修复**：①ExportPort 加 import_payload 方法，DbExportAdapter 实现，L3 经 DI 调 port；②纯结构校验上移 ports/ports_extra.py（validate_import_payload）；③新端点触发 openapi_snapshot 过期，重导 docs/openapi.json。教训：新增 L3 端点前先想清楚依赖方向，纯函数放契约层，业务编排走 Port。
 - **相关文件**：-
 - **教训**：（无）
 
 ---
 
-### 2026-11-25 03:37 · commit 91736ac · ts=1795549075
-- **错误**：Echo 返工时多个测试 monkeypatch 目标因模块搬迁打空靶，且一处 import 替换丢了缩进导致 AST 门禁崩溃
-- **根因**：判定函数搬到 api/rules/echo.py 后，测试仍 patch infra.echo；批量字符串替换产生无缩进的 import 行，py_compile 才暴露
-- **修复**：rules 用模块引用 echo_data._local_now() 让 patch infra 生效；_screen_text 的 patch 单独指向 rules 模块；修复缩进并用 py_compile 扫描所有测试文件。教训：跨模块搬迁后必须逐个核对 monkeypatch 目标
-- **相关文件**：-
+### 2026-11-25 19:14 · commit db3c817 · ts=1795605273
+- **错误**：全量门禁 openapi_snapshot 漂移：RoleCardOptionOut 加 docstring 后 OpenAPI 快照不一致
+- **根因**：Pydantic 把模型 docstring 作为 description 写进生成的 OpenAPI schema；只改文档字符串也会造成 docs/openapi.json 快照漂移
+- **修复**：同步纪律改用普通 # 注释记录，不改 schema；若确需改 docstring 必须同步重生成 openapi 快照
+- **相关文件**：backend/app/schemas/persona.py
 - **教训**：（无）
 
 ---
 
-### 2026-11-25 03:22 · commit 26983db · ts=1795548130
-- **错误**：infra/person.py 里 list/create 各定义两次，Python 后者覆盖前者掩盖问题
-- **根因**：早先用 Python 字符串替换编辑时误插入重复方法；测试全绿因为行为一致，静态检查(ruff)也不报重复方法
-- **修复**：L3 返工时人工通读发现并删除重复；教训：大段字符串替换后要通读文件确认结构，不能只靠测试绿灯
-- **相关文件**：-
-- **教训**：（无）
+### 2026-11-25 18:14 · commit db3c817 · ts=1795601684
+- **错误**：全量门禁 tests 轴把 199 条失败全判为真违规，其中大量 Redis/Qdrant 连接失败被误判为代码问题
+- **根因**：review_agent 的用例级分流器假设 test-agent 报告含完整 '____ nodeid ____' traceback 块，但 test-agent 为可读性只返回失败清单+尾部 2500 字；_failure_blocks() 拿到空 blocks ⇒ evidence 为空 ⇒ 所有失败落入真违规分支。证据源不完整导致分流全错。
+- **修复**：双管齐下：test_agent 把完整 pytest 输出落盘到 .cowork-temp/pytest-full.log（2.4MB），review_agent 优先读它并兼容两种格式（完整 traceback 块 + 逐行 FAILED node - reason）；AssertionError 仍绝对优先。分流结果 199→111 real / 88 env，抽查确认 real 里的断言失败是真的、env 里的 Redis ConnectionRefused 判得对。
+- **相关文件**：scripts/review_agent.py,scripts/test_agent.py,scripts/tests/test_review_agent.py
+- **教训**：门禁做失败性质分流时，必须先确认证据源是完整的用例级 traceback，而不是为可读性裁剪过的摘要；摘要里缺的 traceback 会让所有失败被误判成真违规。证据要单独落盘完整版。
 
 ---
 
-### 2026-11-25 02:34 · commit 19dfb16 · ts=1795545268
-- **错误**：sensitive_words.py 从 services/external 搬到 infra 后 8 个黑名单 URL 测试失败
-- **根因**：_DATA_DIR 用 Path(__file__).parent×4 定位 backend/data/sensitive；从 app/services/external（深2层）搬到 app/infra（深1层）后少一层，指向项目根的 data/sensitive（不存在）→ 黑名单静默失效
-- **修复**：_DATA_DIR 改为 parent×3；并全量审查所有已搬文件的 __file__ 相对路径（embedding/rerank 层级未变无影响）。跨目录层级搬家必须检查相对路径锚点
-- **相关文件**：-
-- **教训**：（无）
-
----
-
-### 2026-11-25 02:14 · commit 6dd626a · ts=1795544076
-- **错误**：query_helpers 从 services 搬 infra 触发结构棘轮：它自身定义 deleted_at.is_(None) 被算 1 处手抄，基线仍记旧路径
-- **根因**：结构棘轮按路径记 per_file，跨目录搬家后旧路径成幽灵、新路径成新增违规
-- **修复**：结构基线把旧路径项改到新路径（total 不变 40）；这类'helper 定义处'的手抄是合法的唯一真源
-- **相关文件**：-
-- **教训**：（无）
-
----
-
-### 2026-11-25 02:05 · commit e1f0b3a · ts=1795543540
-- **错误**：rag 搬到 domain/search 触发结构棘轮：recall.py 手抄 deleted_at 过滤 2 处，且基线记着旧路径 services/rag/recall.py
-- **根因**：整包搬家原样带走了旧手抄；结构棘轮按路径记 per_file，搬家后旧路径成幽灵条目、新路径成新增违规
-- **修复**：recall.py 改用公共 alive_clause helper（真减少 2 处手抄）；结构基线删旧路径条目并把 total 42→40
-- **相关文件**：-
-- **教训**：（无）
-
----
-
-### 2026-11-25 01:40 · commit 4e4f546 · ts=1795542005
-- **错误**：Echo/Person 切片触发结构棘轮：infra/echo.py 639 行超 600 阈值，infra/person.py 手抄 deleted_at 软删过滤
-- **根因**：搬整文件+adapter 使 echo.py 超阈；person.py 为消除反向依赖重写查询时顺手抄了软删过滤，忘了公共 alive_clause helper
-- **修复**：adapter 拆到 infra/echo_port.py（echo.py 降到 553 行）；person.py 改用 alive_clause(Content) 式公共 helper
-- **相关文件**：-
-- **教训**：（无）
-
----
-
-### 2026-11-25 00:20 · commit 89c826a · ts=1795537215
-- **错误**：L2 VaultPort 切片搬实现时手抄 Content.deleted_at 软删过滤，结构棘轮 soft_delete_filter 42→43 阻断提交
-- **根因**：把消除 L0→L3 反向依赖误当成不能复用公共 SQL 工具；app.services.query_helpers.alive_clause 是无业务语义的公共 helper
-- **修复**：infra/vault.py 改用 alive_clause(Content)，手抄计数回到 42
-- **相关文件**：-
-- **教训**：（无）
+### 2026-11-25 17:54 · commit db3c817 · ts=1795600482
+- **错误**：全量门禁 structure 轴 FAIL：agent_profile.py 754 行、fact_job.py 722 行超 600 行阈值，且有 soft_delete_filter 手抄 39→40
+- **根因**：harness 接线时把 canonical 写入校验、摘要更新、Fact Job 数据类与纯函数直接堆进 L3 api 层和 worker 文件，没有按既有分层纪律抽到 domain 层；另在 docstring 里写了 deleted_at.is_(None) 字面量，被结构棘轮正则当成新增手抄
+- **修复**：纯搬移重构：写入核心抽到 domain/memory/agent_write.py，Fact Job 数据类与纯函数抽到 domain/memory/fact_job_core.py；api/worker 只留编排；软删过滤委托给 db/alive.py 唯一实现并移除注释里的字面模式。754→525、722→384 行，structure_findings()=[]
+- **相关文件**：backend/app/api/agent_profile.py,backend/app/workers/fact_job.py,backend/app/domain/memory/agent_write.py,backend/app/domain/memory/fact_job_core.py
+- **教训**：接线任务不要给 L3 api/worker 堆逻辑：写入校验与纯算法应在 domain 层，api/worker 只做编排；结构棘轮按字面正则计数，注释里也不要写被禁止的模式。
 
 ---
 
