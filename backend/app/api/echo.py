@@ -1,5 +1,6 @@
 """回响 API（P2-ECHO · 去年今日 + B4 合并八闸）
 
+GET  /api/v1/echo/compare      —— 同场景跨年两张照片对比（用户主动点，不占回响名额）
 GET  /api/v1/echo/today        —— 去年今日回响（八闸判定，敏感排除）
 GET  /api/v1/echo/preference   —— 用户设置（授权/静默/每日上限）
 PUT  /api/v1/echo/preference   —— 写入用户设置（用户隔离，字段白名单）
@@ -17,7 +18,13 @@ from app.db.session import get_db
 from app.infra.echo_port import get_echo_port
 from app.ports.echo import EchoPort
 from app.schemas.common import ApiResponse
-from app.schemas.echo import EchoDismissOut, EchoPreferenceIn, EchoPreferenceOut, EchoTodayOut
+from app.schemas.echo import (
+    EchoCompareOut,
+    EchoDismissOut,
+    EchoPreferenceIn,
+    EchoPreferenceOut,
+    EchoTodayOut,
+)
 
 router = make_router(prefix="/api/v1/echo", tags=["echo"])
 
@@ -58,6 +65,18 @@ def echo_preference_put(
     except ValueError as exc:
         _reject(str(exc))
     return ApiResponse(data=EchoPreferenceOut(**updated))
+
+
+@router.get("/compare", response_model=ApiResponse[EchoCompareOut | None])
+def echo_compare(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """同场景跨年对比（第 14 项 A）：复用去年今日八闸候选 + 今年 ±3 天照片。
+
+    不写 EchoHistory、不消耗当天回响名额；无配对返回 data=null，端侧不显示入口。
+    """
+    return ApiResponse(data=get_echo_port(db).compare_cross_year(str(user.id)))
 
 
 @router.get("/today", response_model=ApiResponse[EchoTodayOut])

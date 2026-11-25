@@ -57,6 +57,9 @@ from app.ports.memory import MemoryPort
 from app.schemas.common import ApiResponse, Page
 from app.schemas.content import (
     TRASH_RETENTION_DAYS,
+    BatchImportItemResult,
+    BatchImportRequest,
+    BatchImportResult,
     ContentCreate,
     ContentDeleteOut,
     ContentOut,
@@ -234,6 +237,73 @@ def upload_photo(
         raise ApiError(ERR_CONTENT_003, exc.message, http=422) from exc
     record = db.get(Content, content_id)
     return ApiResponse(data=_to_out(record))
+
+
+@router.post("/batch", response_model=ApiResponse[BatchImportResult])
+def batch_import_contents(
+    req: BatchImportRequest,
+    db: Session = Depends(get_db),
+    memory: MemoryPort = Depends(get_memory_port),
+    user: User = Depends(get_current_user),
+):
+    """历史批量入库（功能清单第 11 项 · 非备份恢复导入）。
+
+    与 POST /import（第 16 项六段 JSON 备份恢复）是两回事：本端点收内容元数据
+    列表，逐条复用 create_content 的幂等/护栏/去重/入队逻辑（不造第二套），
+    全批落库后跑一次 L0–L3 full 聚合。
+
+    - 单条失败（重复/敏感/非法）只记入结果，不中断整批
+    - client_generated_id 幂等：已存在的条目计 skipped，不重复入库
+    - run_aggregation=false 便于分批导入后手动触发一次聚合
+    """
+    items: list[BatchImportItemResult] = []
+    created = skipped = failed = 0
+
+    for index, item in enumerate(req.items):
+        try:
+            existing = None
+            if item.client_generated_id:
+                existing = find_alive_content_by_cgid(db, user.id, item.client_generated_id)
+            response = create_content(item, db, memory, user)
+            data = response.data or {}
+            content_id = str(data.get("id") or "")
+            if existing is not None and content_id == str(existing.id):
+                skipped += 1
+            else:
+                created += 1
+            items.append(BatchImportItemResult(
+                index=index,
+                client_generated_id=item.client_generated_id,
+                ok=True,
+                content_id=content_id,
+            ))
+        except ApiError as exc:
+            failed += 1
+            items.append(BatchImportItemResult(
+                index=index,
+                client_generated_id=item.client_generated_id,
+                ok=False,
+                error=exc.message,
+            ))
+
+    aggregation = None
+    if req.run_aggregation and created > 0:
+        try:
+            from app.services.events.aggregate import aggregate_user
+
+            aggregation = aggregate_user(db, str(user.id), mode="full")
+        except Exception as exc:  # noqa: BLE001 —— 聚合失败不否定已入库内容
+            logger.warning("batch aggregation failed user=%s: %s", user.id, exc, exc_info=True)
+            aggregation = {"status": "failed", "error": type(exc).__name__}
+
+    return ApiResponse(data=BatchImportResult(
+        total=len(req.items),
+        created=created,
+        skipped=skipped,
+        failed=failed,
+        items=items,
+        aggregation=aggregation,
+    ))
 
 
 @router.post("", response_model=ApiResponse[ContentOut])

@@ -25,6 +25,7 @@ import queue
 import threading
 import time
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import Depends
@@ -58,6 +59,11 @@ from app.db.models import ChatMessage, User
 from app.db.session import SessionLocal, get_db
 from app.domain.guard.empathy import check_empathy
 from app.domain.human import build_response_brief
+
+# PORT_MUST_BE_USED: 走 persona 域包的公共命名空间，不直连
+# app.domain.persona.service 实现模块；DB 细节已下沉到域函数。
+from app.domain.persona import service as persona_service
+from app.domain.profile.emotion_trend import EmotionSample, compute_emotion_trend
 from app.infra.crisis import DbCrisisAdapter, get_crisis_port
 from app.infra.guard import GUARD_PORT
 from app.infra.persona import DbPersonaAdapter, get_persona_port
@@ -74,6 +80,50 @@ rule_screen = GUARD_PORT.rule_screen
 logger = logging.getLogger("yishu.api.chat")
 
 router = make_router(prefix="/api/v1/chat", tags=["chat"])
+
+
+def _recent_emotion_text(db: Session, user_id: str) -> str:
+    """近 7 天情绪趋势（功能清单第 5 项 A）：L3 查 contents，纯函数在 domain 聚合。
+
+    查询失败/无数据一律返回空串——趋势是增益信息，不能因它中断聊天。
+    只在 unverified/图片/非语音之外的 voice 内容上取声学情绪标签。
+    """
+    try:
+        from app.db.models import Content
+
+        rows = (
+            db.query(Content)
+            .filter(Content.user_id == user_id, Content.emotion.isnot(None))
+            .order_by(Content.taken_at.desc())
+            .limit(200)
+            .all()
+        )
+        samples = []
+        for c in rows:
+            emo = c.emotion or {}
+            label = emo.get("emotion") or ""
+            conf = emo.get("confidence") or 0
+            if not label or not c.taken_at:
+                continue
+            samples.append(EmotionSample(c.taken_at, label, float(conf), str(c.id)))
+        trend = compute_emotion_trend(samples, today=datetime.now(UTC).date())
+        return trend.text if trend.state == "ok" else ""
+    except Exception:  # noqa: BLE001 —— 增益信息不得中断聊天
+        logger.warning("emotion trend projection failed user=%s", user_id, exc_info=True)
+        return ""
+
+
+def _persona_with_digest(db: Session, user_id: str, persona: dict) -> dict:
+    """Append the ≤600-char profile projection (domain-owned, T27 layering fix).
+
+    Consent gate, projection and persona assembly all live in
+    ``persona_service.attach_profile_digest_for_user``; L3 supplies the session
+    and the optional emotion trend text (2026-11-25, 功能清单第 5 项 A).
+    Ungranted users get an explicit ``unavailable`` state, never the profile text.
+    """
+    return persona_service.attach_profile_digest_for_user(
+        db, persona, user_id, _recent_emotion_text(db, user_id)
+    )
 
 
 @router.post("/messages", response_model=ApiResponse[ChatMessageOut])
@@ -99,6 +149,10 @@ def post_message(
     )
     db.add(user_row)
     db.commit()
+    # T29: 取数据库真正分配的 chat_messages.id 作 evidence 锚点。commit 后 refresh
+    # 确保 server_default=gen_random_uuid() 的值已回填；绝不交给 LLM 自报。
+    db.refresh(user_row)
+    message_id = str(user_row.id)
 
     # 1.5) B7-04: T2/T3 在 L3 短路 —— 固定话术、0 次 LLM、不拼角色卡。
     # 先落用户消息再短路，保证"问了但没进模型"也可复盘；危机事件单独留痕。
@@ -117,8 +171,10 @@ def post_message(
         )
 
     # 2) 调 agent（**单次尝试**：见 services/external/agent.py 的幂等性说明，不套重试）
-    persona = _persona_payload(persona_port, str(user.id))
-    response_brief = build_response_brief(req.content).model_dump()
+    # D→A 契约（T29/T27）：persona.profile_digest = 600 字画像段；
+    # response_brief.message_id = 本轮真实 user 消息 id（evidence 锚点，非 LLM 自报）。
+    persona = _persona_with_digest(db, str(user.id), _persona_payload(persona_port, str(user.id)))
+    response_brief = build_response_brief(req.content, message_id=message_id).model_dump()
     try:
         result = call_agent_chat(
             user_id=str(user.id),
@@ -235,6 +291,9 @@ def post_message_stream(
     )
     db.add(user_row)
     db.commit()
+    # T29: 与非流式同口径 —— 锚点是数据库分配的真实 id，闭包里只读不改写。
+    db.refresh(user_row)
+    message_id = str(user_row.id)
 
     def _frames():
         # ═══ A-1（2026-10-11 静态审查实锤）：消费+落库与**客户端连接解耦** ═══
@@ -309,8 +368,12 @@ def post_message_stream(
             session = SessionLocal()
             try:
                 _offer(("status", {"stage": "accepted"}))
-                persona = _persona_payload(DbPersonaAdapter(session), user_id)
-                response_brief = build_response_brief(req.content).model_dump()
+                persona = _persona_with_digest(
+                    session, user_id, _persona_payload(DbPersonaAdapter(session), user_id)
+                )
+                response_brief = build_response_brief(
+                    req.content, message_id=message_id
+                ).model_dump()
                 for kind, payload in stream_agent_chat(
                     user_id=user_id,
                     message=req.content,

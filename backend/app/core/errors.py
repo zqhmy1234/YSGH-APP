@@ -87,6 +87,9 @@ _ERROR_SPECS: list[ErrorSpec] = [
     ErrorSpec("EVENT_005", "内容不存在或不属于当前用户", 404),
     ErrorSpec("EVENT_006", "事件操作冲突（内容不属于该事件 / 封面不是事件成员）", 409),
     ErrorSpec("EVENT_007", "事件参数非法（拆分内容列表为空等）", 422),
+    # 数据导入（功能清单第 16 项 · 2026-11-25）：备份恢复导入的入参与事务失败
+    ErrorSpec("IMPORT_001", "导入文件不合规格", 400),
+    ErrorSpec("IMPORT_002", "导入失败，数据已回滚", 500),
     # 媒体下发票据域（Valet Key · 2026-08-31）
     ErrorSpec("MEDIA_001", "媒体票据无效或已过期", 401),
     ErrorSpec("MEDIA_002", "媒体对象不存在或不属于当前用户", 404),
