@@ -12,18 +12,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.rules.crisis import t2_reply, t3_reply
-from app.core.errors import ERR_CHAT_003, ApiError
-from app.db.models import ChatMessage, UserAIPersona
 from app.api.rules.persona import relationship_note
-from app.domain.persona import snapshot_from_row
+from app.core.errors import ERR_CHAT_003, ApiError
+from app.db.models import ChatMessage
+from app.infra.persona import DbPersonaAdapter
 from app.ports.crisis import CrisisPort, CrisisSignal
 from app.schemas.chat import ChatReplyOut
 
 
 def _persona_payload(db: Session, user_id: str) -> dict[str, object]:
     """Read one snapshot; the Agent receives prose, never the 0/1/2 positions."""
-    row = db.get(UserAIPersona, user_id)
-    snapshot = snapshot_from_row(user_id, row)
+    snapshot = DbPersonaAdapter(db).snapshot(user_id)
     return {
         "role_id": snapshot.role_id,
         "relationship_note": relationship_note(snapshot.choices),

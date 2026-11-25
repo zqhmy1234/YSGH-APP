@@ -294,3 +294,18 @@ def test_l3_uses_guard_port_not_raw_impl():
         ]
         # 注意：测试模块里 patch 用字符串路径不算 import；这里只查真实 import。
         assert not offenders, f"{port} 已切片，L3 仍直调实现 {module}：{offenders}"
+
+
+def test_l3_persona_uses_port_not_data_access():
+    """PersonaPort 切片：L3 不得直调 snapshot_from_row/apply_update（数据访问）。"""
+    banned = {"snapshot_from_row", "apply_update"}
+    offenders = []
+    for path in API.rglob("*.py"):
+        if "__pycache__" in path.parts:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("app.domain.persona"):
+                if any(a.name in banned for a in node.names):
+                    offenders.append(path.relative_to(APP).as_posix())
+    assert not offenders, f"PersonaPort 已切片，L3 仍直调数据访问：{offenders}"
