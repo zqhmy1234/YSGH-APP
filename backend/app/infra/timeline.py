@@ -8,10 +8,20 @@ from __future__ import annotations
 from fastapi import Depends
 from sqlalchemy.orm import Session
 
-from app.db.models import Event
 from app.db.session import get_db
-from app.ports.timeline import TimelinePageData, TimelinePort
+from app.ports.timeline import TimelineEventView, TimelinePageData, TimelinePort
 from app.services.events.timeline import get_timeline, get_timeline_page
+
+
+def _to_view(e) -> TimelineEventView:
+    """ORM Event → frozen View（L2 契约不碰 SQLAlchemy 对象）。"""
+    return TimelineEventView(
+        id=str(e.id), level=e.level, title=e.title, title_source=e.title_source,
+        cover_content_id=str(e.cover_content_id) if e.cover_content_id else None,
+        start_time=e.start_time, end_time=e.end_time, place=e.place,
+        emotion=e.emotion, sensitivity=e.sensitivity, confidence=e.confidence,
+        status=e.status, generated_by=e.generated_by,
+    )
 
 
 class DbTimelineAdapter:
@@ -32,7 +42,7 @@ class DbTimelineAdapter:
             self._db, user_id, level=level, status=status,
             pending=pending, limit=limit, cursor=cursor,
         )
-        return TimelinePageData(events=tuple(events), has_more=has_more)
+        return TimelinePageData(events=tuple(_to_view(e) for e in events), has_more=has_more)
 
     def all_events(
         self,
@@ -41,8 +51,8 @@ class DbTimelineAdapter:
         level: int | None = None,
         status: str | None = None,
         pending: bool = False,
-    ) -> tuple[Event, ...]:
-        return tuple(get_timeline(self._db, user_id, level=level, status=status, pending=pending))
+    ) -> tuple[TimelineEventView, ...]:
+        return tuple(_to_view(e) for e in get_timeline(self._db, user_id, level=level, status=status, pending=pending))
 
 
 def get_timeline_port(db: Session = Depends(get_db)) -> TimelinePort:

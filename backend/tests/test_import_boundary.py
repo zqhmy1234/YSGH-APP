@@ -323,3 +323,21 @@ def test_l3_timeline_uses_port_not_data_access():
                 if any(a.name in banned for a in node.names):
                     offenders.append(path.relative_to(APP).as_posix())
     assert not offenders, f"TimelinePort 已切片，L3 仍直调数据访问：{offenders}"
+
+
+def test_ports_never_import_sqlalchemy_or_db_models():
+    """L2 契约不得依赖 SQLAlchemy / db 模型（No port may import SQLAlchemy）。"""
+    offenders = []
+    for path in (APP / "ports").rglob("*.py"):
+        if "__pycache__" in path.parts:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            bad = None
+            if isinstance(node, ast.Import):
+                bad = [a.name for a in node.names if a.name.startswith(("sqlalchemy", "app.db"))]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                bad = [node.module] if node.module.startswith(("sqlalchemy", "app.db")) else None
+            if bad:
+                offenders.append(f"{path.relative_to(APP).as_posix()}: {bad}")
+    assert not offenders, f"L2 契约反向依赖数据层：{offenders}"
