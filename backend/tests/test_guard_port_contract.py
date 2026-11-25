@@ -52,7 +52,7 @@ def test_negative_contract_has_no_imaginary_methods():
     assert {"allow", "pass", "mask", "reject"} <= set(GuardAction.__args__)
 
 
-def test_negative_rule_pass_action_fits_contract():
+def test_negative_rule_pass_action_fits_contract(monkeypatch):
     """回归钉子：check_sensitive 的 'pass' 能装进 GuardVerdict 不炸。"""
     import app.infra.sensitive_words as sw
 
