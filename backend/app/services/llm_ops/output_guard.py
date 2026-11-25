@@ -39,6 +39,8 @@ import hashlib
 import logging
 from typing import Any
 
+from app.ports.guard import GuardVerdict
+
 logger = logging.getLogger("yishu.output_guard")
 
 # 抽样判定的哈希空间（2**64）
@@ -55,14 +57,14 @@ def rule_screen(text: str) -> dict[str, Any]:
 
     verdict = check_sensitive(text or "")
     action = verdict.get("action", "pass")
-    return {
-        "pass": action != "reject",
-        "action": action,
-        "matched": verdict.get("matched", []),
-        "categories": verdict.get("categories", []),
-        "detector": "rule",
-        "reason": "rule-reject" if action == "reject" else "",
-    }
+    return GuardVerdict(
+        passed=action != "reject",
+        action=action,
+        matched=tuple(verdict.get("matched", [])),
+        categories=tuple(verdict.get("categories", [])),
+        detector="rule",
+        reason="rule-reject" if action == "reject" else "",
+    )
 
 
 def llm_screen(text: str) -> dict[str, Any]:
@@ -76,14 +78,14 @@ def llm_screen(text: str) -> dict[str, Any]:
 
     verdict = moderate(text or "")
     action = verdict_action(verdict)
-    return {
-        "pass": action != "reject",
-        "action": action,
-        "matched": verdict.get("matched", []),
-        "categories": verdict.get("categories", []),
-        "detector": verdict.get("detector", "managed"),
-        "reason": verdict.get("reason", ""),
-    }
+    return GuardVerdict(
+        passed=action != "reject",
+        action=action,
+        matched=tuple(verdict.get("matched", [])),
+        categories=tuple(verdict.get("categories", [])),
+        detector=verdict.get("detector", "managed"),
+        reason=verdict.get("reason", ""),
+    )
 
 
 def screen_generated(text: str, *, deep: bool = False) -> dict[str, Any]:
@@ -94,7 +96,7 @@ def screen_generated(text: str, *, deep: bool = False) -> dict[str, Any]:
     - 空文本直接放行（无内容可审，避免"空串→调 LLM"的浪费）。
     """
     if not (text or "").strip():
-        return {"pass": True, "action": "allow", "matched": [], "categories": [], "detector": "empty", "reason": ""}
+        return GuardVerdict(passed=True, action="allow", detector="empty")
     verdict = rule_screen(text)
     if not verdict["pass"] or not deep:
         return verdict

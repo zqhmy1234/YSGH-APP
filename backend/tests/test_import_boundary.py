@@ -41,7 +41,7 @@ BASELINE: dict[str, frozenset[str]] = {
     "api/asr.py": frozenset(['app.services.llm_ops.moderate', 'app.services.llm_ops.moderate.moderate', 'app.services.llm_ops.moderate.verdict_action', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/auth.py": frozenset(['app.services.auth', 'app.services.auth.auth', 'app.services.auth.auth._hash_refresh_token', 'app.services.auth.auth._rotate_refresh_token', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/capsules.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_urls', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/chat.py": frozenset(['app.services.external.agent', 'app.services.external.agent.AgentServiceError', 'app.services.external.agent.call_agent_chat', 'app.services.external.agent.stream_agent_chat', 'app.services.llm_ops.output_guard', 'app.services.llm_ops.output_guard.rule_screen', 'app.services.llm_ops.output_guard.screen_generated', 'app.services.model_text', 'app.services.model_text.strip_model_markup', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
+    "api/chat.py": frozenset(['app.services.external.agent', 'app.services.external.agent.AgentServiceError', 'app.services.external.agent.call_agent_chat', 'app.services.external.agent.stream_agent_chat', 'app.services.model_text', 'app.services.model_text.strip_model_markup', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/chat_helpers.py": frozenset(['sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/chat_history.py": frozenset(['app.services.pagination', 'app.services.pagination.decode_ts_cursor', 'app.services.pagination.encode_ts_cursor', 'sqlalchemy', 'sqlalchemy.and_', 'sqlalchemy.or_', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/classify.py": frozenset(['app.services.classifier', 'app.services.classifier.classify_job', 'app.services.correction', 'app.services.correction.arbitrate_job']),
@@ -86,7 +86,6 @@ BASELINE: dict[str, frozenset[str]] = {
     "domain/search/rewrite.py": frozenset(['app.services.llm_ops', 'app.services.llm_ops.rewrite_query', 'app.services.ner', 'app.services.ner.extract_entities']),
     "schemas/content.py": frozenset(['app.services.storage_keys', 'app.services.storage_keys.CONTENT_KEY_PATTERN']),
 }
-
 def _forbidden_imports(path: Path) -> frozenset[str]:
     """AST 解析所有 import 形态，返回命中的完整模块名（非顶层根）。
 
