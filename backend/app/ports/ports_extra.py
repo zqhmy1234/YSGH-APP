@@ -16,16 +16,8 @@ class PortUnavailable(RuntimeError):
     pass
 
 
-@dataclass(frozen=True)
-class TimelinePage:
-    status: Literal["ok", "empty", "unavailable"]
-    items: tuple[dict, ...] = ()
-    next_cursor: str = ""
-
-
-@runtime_checkable
-class TimelinePort(Protocol):
-    def page(self, user_id: str, *, cursor: str = "", limit: int = 20) -> TimelinePage: ...
+# TimelinePort 已独立到 ports/timeline.py（2026-11-25 切片 12），此处 re-export 兼容。
+from app.ports.timeline import TimelinePort  # noqa: E402
 
 
 @dataclass(frozen=True)

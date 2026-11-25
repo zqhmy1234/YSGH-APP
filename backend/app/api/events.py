@@ -10,6 +10,8 @@ from app.core.errors import ERR_EVENT_004, ERR_EVENT_006, ERR_EVENT_007, ApiErro
 from app.db.alive import alive
 from app.db.models import User
 from app.db.session import get_db
+from app.infra.timeline import get_timeline_port
+from app.ports.timeline import TimelinePort
 from app.schemas.common import ApiResponse, Page
 from app.schemas.event import (
     EventConfirmRequest,
@@ -105,6 +107,7 @@ def timeline(
         description="分页游标（不透明字符串；取上次响应 data.cursor 原样回传，勿自行拼装）",
     ),
     db: Session = Depends(get_db),
+    port: TimelinePort = Depends(get_timeline_port),
     user: User = Depends(get_current_user),
 ):
     """时间轴（F8）：L1 日卡片 + L2 主题事件 + L3 主题流；按 start_time 排序
@@ -129,20 +132,13 @@ def timeline(
         不传 limit 时按默认 20 条续页。
     游标格式非法 → 422 EVENT_007（不静默退回第一页：那会让用户以为翻页生效了）。
     """
-    from app.services.events import (
-        encode_timeline_cursor,
-        get_event_last_activity,
-        get_timeline,
-        get_timeline_page,
-        l3_lifecycle,
-    )
+    from app.services.events import encode_timeline_cursor, get_event_last_activity, l3_lifecycle
 
     paged = limit is not None or cursor is not None
     has_more = False
     if paged:
         try:
-            events, has_more = get_timeline_page(
-                db,
+            page_data = port.page(
                 str(user.id),
                 level=level,
                 status=status,
@@ -150,10 +146,11 @@ def timeline(
                 limit=limit if limit is not None else _TIMELINE_DEFAULT_LIMIT,
                 cursor=cursor,
             )
+            events, has_more = list(page_data.events), page_data.has_more
         except ValueError as exc:
             raise ApiError(ERR_EVENT_007, f"游标格式无效：{exc}", http=422) from exc
     else:
-        events = get_timeline(db, str(user.id), level=level, status=status, pending=bool(pending))
+        events = list(port.all_events(str(user.id), level=level, status=status, pending=bool(pending)))
     event_ids = [e.id for e in events]
     # 审查修复(P1-11)：一次 GROUP BY 批量取计数，消除 N+1（原逐事件 count 查询）
     counts = _batch_counts(db, event_ids)

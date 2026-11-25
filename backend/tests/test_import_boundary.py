@@ -57,7 +57,7 @@ BASELINE: dict[str, frozenset[str]] = {
     "api/deps.py": frozenset(['app.services.errors', 'app.services.errors.NotFoundError', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/echo.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/event_items.py": frozenset(['app.services.errors', 'app.services.errors.NotFoundError', 'sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/events.py": frozenset(['app.services.errors', 'app.services.errors.ConflictError', 'app.services.errors.NotFoundError', 'app.services.errors.ValidationError', 'app.services.events', 'app.services.events.confirm_event', 'app.services.events.encode_timeline_cursor', 'app.services.events.get_event_items', 'app.services.events.get_event_last_activity', 'app.services.events.get_timeline', 'app.services.events.get_timeline_page', 'app.services.events.l3_lifecycle', 'app.services.events.merge_events', 'app.services.events.set_event_cover', 'app.services.events.split_event', 'app.services.events.sync_client_events_safe', 'app.services.external.media_url', 'app.services.external.media_url.content_urls', 'sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
+    "api/events.py": frozenset(['app.services.errors', 'app.services.errors.ConflictError', 'app.services.errors.NotFoundError', 'app.services.errors.ValidationError', 'app.services.events', 'app.services.events.confirm_event', 'app.services.events.encode_timeline_cursor', 'app.services.events.get_event_items', 'app.services.events.get_event_last_activity', 'app.services.events.l3_lifecycle', 'app.services.events.merge_events', 'app.services.events.set_event_cover', 'app.services.events.split_event', 'app.services.events.sync_client_events_safe', 'app.services.external.media_url', 'app.services.external.media_url.content_urls', 'sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/export.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/interview.py": frozenset(['app.services.interview', 'app.services.interview.QUESTIONS', 'app.services.interview.get_profile', 'app.services.interview.submit_answers', 'app.services.profile_admin', 'app.services.profile_admin.clear_profile', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/media.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_type_for', 'app.services.external.media_url.verify_media', 'app.services.external.storage', 'app.services.external.storage.StorageError', 'app.services.external.storage.get_storage_backend', 'app.services.storage_keys', 'app.services.storage_keys.is_media_key_allowed', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
@@ -86,7 +86,6 @@ BASELINE: dict[str, frozenset[str]] = {
     "domain/search/rewrite.py": frozenset(['app.services.llm_ops', 'app.services.llm_ops.rewrite_query', 'app.services.ner', 'app.services.ner.extract_entities']),
     "schemas/content.py": frozenset(['app.services.storage_keys', 'app.services.storage_keys.CONTENT_KEY_PATTERN']),
 }
-
 
 def _forbidden_imports(path: Path) -> frozenset[str]:
     """AST 解析所有 import 形态，返回命中的完整模块名（非顶层根）。
@@ -309,3 +308,18 @@ def test_l3_persona_uses_port_not_data_access():
                 if any(a.name in banned for a in node.names):
                     offenders.append(path.relative_to(APP).as_posix())
     assert not offenders, f"PersonaPort 已切片，L3 仍直调数据访问：{offenders}"
+
+
+def test_l3_timeline_uses_port_not_data_access():
+    """TimelinePort 切片：L3 不得直调 get_timeline/get_timeline_page。"""
+    banned = {"get_timeline", "get_timeline_page"}
+    offenders = []
+    for path in API.rglob("*.py"):
+        if "__pycache__" in path.parts:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("app.services.events"):
+                if any(a.name in banned for a in node.names):
+                    offenders.append(path.relative_to(APP).as_posix())
+    assert not offenders, f"TimelinePort 已切片，L3 仍直调数据访问：{offenders}"

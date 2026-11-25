@@ -9,6 +9,15 @@
 
 ---
 
+### 2026-11-25 11:48 · commit 2754920 · ts=1795578525
+- **错误**：Guard 审判修复 commit(dca29c6) 混入并行进行的 Persona 代码(7文件)，commit message 只提 Guard
+- **根因**：并行改 Guard/Persona 后用 git add -A 全量暂存，未按任务分组暂存
+- **修复**：代码完整正确(593 passed)故不 rebase 强拆；并行多任务时必须 git add <具体路径> 分组提交，或先 stash 另一任务。教训：commit message 与 diff 不符会误导后续审计
+- **相关文件**：-
+- **教训**：（无）
+
+---
+
 ### 2026-11-25 03:37 · commit 91736ac · ts=1795549075
 - **错误**：Echo 返工时多个测试 monkeypatch 目标因模块搬迁打空靶，且一处 import 替换丢了缩进导致 AST 门禁崩溃
 - **根因**：判定函数搬到 api/rules/echo.py 后，测试仍 patch infra.echo；批量字符串替换产生无缩进的 import 行，py_compile 才暴露
