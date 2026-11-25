@@ -10,18 +10,18 @@ from .echo import EchoPort
 from .guard import GuardPort
 from .memory import MemoryPort, MemorySnapshot
 from .person import PersonPort
+from .persona import PersonaPort
 from .ports_extra import (
     ConsentPort,
     EvalPort,
     ExportPort,
     IngestPort,
     LifecyclePort,
-    PersonaPort,
-    TimelinePort,
     VaultPort,
 )
 from .profile import ProfileDigestPort
 from .search import SearchPort
+from .timeline import TimelinePort
 
 # The 15 protocols (the read-model DTOs are not counted as ports).
 PORTS = (

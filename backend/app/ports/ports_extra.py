@@ -17,9 +17,20 @@ class PortUnavailable(RuntimeError):
 
 
 # TimelinePort 已独立到 ports/timeline.py（2026-11-25 切片 12），此处 re-export 兼容。
-from app.ports.timeline import TimelinePort  # noqa: E402
 
 
+# --- ingest：未实现的幻想契约（2026-11-25 审计结论，保留占位但禁止使用）---- #
+# 原契约 enqueue(user_id, items: list[dict]) -> IngestJob 全仓零调用方，且字段
+# 与真实实现全对不上：
+#   - 真实入队是 core/queue.py 的通用 RQ 原语（enqueue_high/low/unique/idempotent），
+#     按 func+key 单条入队，不存在"批量 items"入口；
+#   - 真实状态是 RQ 的 queued/started/finished/failed/deferred/scheduled，
+#     契约里的 "partial" 不存在；
+#   - 进度 DTO 各场景不同：classify 用 ClassifyJobOut(result/error)、profile 用
+#     ProfileRebuildStatusOut（8 字段批次进度）、contents/wechat 无进度端点。
+#     "IngestJob(total/done)" 不是任何一方的真源。
+# 决策：不造假 Port 薄壳包住 core/queue.py（L0 基础设施原语，不需可替换性）。
+# 以下符号仅为历史兼容保留，新代码禁止使用；真正要入队请直接用 app.core.queue。
 @dataclass(frozen=True)
 class IngestJob:
     job_id: str
@@ -30,6 +41,7 @@ class IngestJob:
 
 @runtime_checkable
 class IngestPort(Protocol):
+    """DEPRECATED — 未实现，勿用。真实能力见 app.core.queue。"""
     def enqueue(self, user_id: str, items: list[dict]) -> IngestJob: ...
 
     def progress(self, job_id: str) -> IngestJob: ...
@@ -166,7 +178,6 @@ class ExportPort(Protocol):
 
 
 # PersonaPort 已独立到 ports/persona.py（2026-11-25 切片 11），此处 re-export 兼容。
-from app.ports.persona import PersonaPort  # noqa: E402
 
 
 @runtime_checkable
