@@ -9,6 +9,15 @@
 
 ---
 
+### 2026-11-25 12:31 · commit c60cf44 · ts=1795581075
+- **错误**：PersonaPort 提交(2754920)打破 tests/persona/test_persona_domain.py::test_agent_payload_is_prose_only 却报 593 passed 全绿
+- **根因**：全量验证用手工挑选的文件清单，漏掉 tests/persona/ 等子目录；提交信息据此谎报全绿
+- **修复**：终审抓出后修好测试桩（改 L2 PersonaPort 替身，反而真正验证了契约可替换性）；此后禁用手挑清单，改 pytest tests/ 全目录跑（后台跑给足超时）。教训：手挑测试清单 = 假绿温床
+- **相关文件**：-
+- **教训**：（无）
+
+---
+
 ### 2026-11-25 11:48 · commit 2754920 · ts=1795578525
 - **错误**：Guard 审判修复 commit(dca29c6) 混入并行进行的 Persona 代码(7文件)，commit message 只提 Guard
 - **根因**：并行改 Guard/Persona 后用 git add -A 全量暂存，未按任务分组暂存

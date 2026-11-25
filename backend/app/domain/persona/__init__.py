@@ -9,8 +9,6 @@ from app.domain.persona.service import (
     RelationshipChoices,
     apply_update,
     default_snapshot,
-    directive,
-    relationship_note,
     snapshot_from_row,
 )
 
@@ -23,7 +21,5 @@ __all__ = [
     "RelationshipChoices",
     "apply_update",
     "default_snapshot",
-    "directive",
-    "relationship_note",
     "snapshot_from_row",
 ]

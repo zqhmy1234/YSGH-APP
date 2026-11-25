@@ -1,7 +1,7 @@
 """L0 adapter for EchoPort — split from infra/echo.py to keep files < 600 lines.
 
-The service functions (eight-gate selection, profile-sensitive screening) live
-in infra/echo.py; this module only binds the request session to the L2 port.
+纯数据访问原语留 infra/echo.py；八闸判定与编排已上移 L3 api/rules/echo.py
+（2026-11-25 返工）；本模块只绑定请求 session 到 L2 契约。
 """
 from __future__ import annotations
 

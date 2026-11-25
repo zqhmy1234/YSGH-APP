@@ -19,9 +19,7 @@ from app.db.models import User, UserProfile
 from app.db.session import get_db
 from app.domain.person import PersonRuleError
 from app.infra.consent import get_consent_port
-from app.infra.echo_port import get_echo_port
 from app.infra.person import get_person_port
-from app.ports.echo import EchoPort
 from app.ports.person import PersonPort
 from app.ports.ports_extra import ConsentPort
 from app.schemas.agent_digest import (
@@ -153,11 +151,15 @@ def create_person_for_agent(
 )
 def echo_for_agent(
     req: EchoAgentRequest,
-    echo: EchoPort = Depends(get_echo_port),
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
 ):
     """Read-only echo candidates for the agent's ECHO intent.
+
+    2026-11-25：去掉未使用的 EchoPort 死注入——本端点走 L3 规则层
+    (api/rules/echo.py::peek_today_echo) 直接编排 L0 数据原语，EchoPort
+    只覆盖 dismiss/preferences 等数据操作，不覆盖候选判定（见契约说明）。
+
 
     Reuses the same selection rules as ``get_today_echo`` but via
     ``peek_today_echo``: no EchoHistory row and no message is written here.

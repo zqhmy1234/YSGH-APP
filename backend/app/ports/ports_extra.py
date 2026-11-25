@@ -1,4 +1,5 @@
-"""The remaining L2 protocols: timeline/ingest/consent/vault/lifecycle/export/persona/eval.
+"""The remaining L2 protocols: ingest(deprecated)/consent/vault/lifecycle/export/eval.
+(timeline + persona 已独立为 ports/timeline.py / ports/persona.py；经 ports/__init__.py 导出。)
 
 They are declared here as one frozen contract file so the 15-port count has a
 single place to audit. Implementations appear only when the corresponding
@@ -16,7 +17,7 @@ class PortUnavailable(RuntimeError):
     pass
 
 
-# TimelinePort 已独立到 ports/timeline.py（2026-11-25 切片 12），此处 re-export 兼容。
+# TimelinePort 已独立到 ports/timeline.py（2026-11-25 切片 12），请从 ports/__init__.py 或新模块导入。
 
 
 # --- ingest：未实现的幻想契约（2026-11-25 审计结论，保留占位但禁止使用）---- #
@@ -177,7 +178,7 @@ class ExportPort(Protocol):
     ) -> ExportPayload: ...
 
 
-# PersonaPort 已独立到 ports/persona.py（2026-11-25 切片 11），此处 re-export 兼容。
+# PersonaPort 已独立到 ports/persona.py（2026-11-25 切片 11），请从 ports/__init__.py 或新模块导入。
 
 
 @runtime_checkable

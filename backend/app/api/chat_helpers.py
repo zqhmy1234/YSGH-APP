@@ -15,14 +15,14 @@ from app.api.rules.crisis import t2_reply, t3_reply
 from app.api.rules.persona import relationship_note
 from app.core.errors import ERR_CHAT_003, ApiError
 from app.db.models import ChatMessage
-from app.infra.persona import DbPersonaAdapter
 from app.ports.crisis import CrisisPort, CrisisSignal
+from app.ports.persona import PersonaPort
 from app.schemas.chat import ChatReplyOut
 
 
-def _persona_payload(db: Session, user_id: str) -> dict[str, object]:
-    """Read one snapshot; the Agent receives prose, never the 0/1/2 positions."""
-    snapshot = DbPersonaAdapter(db).snapshot(user_id)
+def _persona_payload(port: PersonaPort, user_id: str) -> dict[str, object]:
+    """Read one snapshot via L2 port; the Agent gets prose, never 0/1/2 positions."""
+    snapshot = port.snapshot(user_id)
     return {
         "role_id": snapshot.role_id,
         "relationship_note": relationship_note(snapshot.choices),

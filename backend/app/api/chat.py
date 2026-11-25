@@ -60,7 +60,9 @@ from app.domain.guard.empathy import check_empathy
 from app.domain.human import build_response_brief
 from app.infra.crisis import DbCrisisAdapter, get_crisis_port
 from app.infra.guard import GUARD_PORT
+from app.infra.persona import DbPersonaAdapter, get_persona_port
 from app.ports.crisis import CrisisPort
+from app.ports.persona import PersonaPort
 from app.schemas.chat import ChatMessageIn, ChatMessageOut, ChatReplyOut
 from app.schemas.common import ApiResponse
 from app.services.external.agent import AgentServiceError, call_agent_chat, stream_agent_chat
@@ -80,6 +82,7 @@ def post_message(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     crisis: CrisisPort = Depends(get_crisis_port),
+    persona_port: PersonaPort = Depends(get_persona_port),
 ):
     """发一条消息，返回智能体回复（非流式；失败不伪造）。"""
     started = time.monotonic()
@@ -114,7 +117,7 @@ def post_message(
         )
 
     # 2) 调 agent（**单次尝试**：见 services/external/agent.py 的幂等性说明，不套重试）
-    persona = _persona_payload(db, str(user.id))
+    persona = _persona_payload(persona_port, str(user.id))
     response_brief = build_response_brief(req.content).model_dump()
     try:
         result = call_agent_chat(
@@ -306,7 +309,7 @@ def post_message_stream(
             session = SessionLocal()
             try:
                 _offer(("status", {"stage": "accepted"}))
-                persona = _persona_payload(session, user_id)
+                persona = _persona_payload(DbPersonaAdapter(session), user_id)
                 response_brief = build_response_brief(req.content).model_dump()
                 for kind, payload in stream_agent_chat(
                     user_id=user_id,

@@ -10,9 +10,10 @@
 baseline 只减不增：新文件、已知文件的新模块、幽灵条目都会 FAIL。
 
 切片进度：SLICED_PORTS 记录已完成的端口，按 RETIRED_MODULES（已删模块，
-test_retired_modules_stay_deleted）与 L3_MUST_USE_PORT（L3 直调检查，
-test_l3_uses_port_not_domain_impl）两类做真防倒退。已完成 9 刀：Consent /
-Vault / Export / Lifecycle / Crisis / Memory / Echo / Person / Search。
+test_retired_modules_stay_deleted）、L3_MUST_USE_PORT / PORT_MUST_BE_USED（L3
+直调检查）做真防倒退。已完成 12 刀：Consent / Vault / Export / Lifecycle /
+Crisis / Memory / Echo / Person / Search / Guard / Persona / Timeline。
+Ingest 经全码审计判定为幻想契约已标废弃；Eval 未落地，均不计入切片。
 """
 from __future__ import annotations
 
@@ -35,6 +36,8 @@ SLICED_PORTS: dict[str, str] = {
     "PersonPort": "app.domain.person.service",
     "SearchPort": "app.services.rag",
     "GuardPort": "app.services.llm_ops.output_guard",
+    "PersonaPort": "app.domain.persona.service",
+    "TimelinePort": "app.services.events.timeline",
 }
 
 BASELINE: dict[str, frozenset[str]] = {
@@ -190,7 +193,12 @@ def test_l3_rules_not_imported_by_lower_layers():
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module == "app.api.rules":
+                hit = False
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    hit = node.module.startswith("app.api.rules")
+                elif isinstance(node, ast.Import):
+                    hit = any(a.name.startswith("app.api.rules") for a in node.names)
+                if hit:
                     offenders.append(path.relative_to(APP).as_posix())
     assert not offenders, (
         f"下层不得 import L3 规则层 {rules_path}/：{sorted(set(offenders))}"
@@ -232,6 +240,8 @@ L3_MUST_USE_PORT: dict[str, tuple[str, frozenset[str]]] = {
 # 契约对齐型：实现留原层（L0），但 L3 必须走 Port 适配器，不得直调实现模块。
 PORT_MUST_BE_USED: dict[str, str] = {
     "GuardPort": "app.services.llm_ops.output_guard",
+    "PersonaPort": "app.domain.persona.service",
+    "TimelinePort": "app.services.events.timeline",
 }
 assert set(RETIRED_MODULES) | set(L3_MUST_USE_PORT) | set(PORT_MUST_BE_USED) == set(SLICED_PORTS), (
     "SLICED_PORTS 每个端口必须归入 RETIRED_MODULES 或 L3_MUST_USE_PORT"
@@ -297,16 +307,24 @@ def test_l3_uses_guard_port_not_raw_impl():
 
 def test_l3_persona_uses_port_not_data_access():
     """PersonaPort 切片：L3 不得直调 snapshot_from_row/apply_update（数据访问）。"""
-    banned = {"snapshot_from_row", "apply_update"}
+    banned = {"snapshot_from_row", "apply_update", "DbPersonaAdapter"}
+    # 已知例外：chat.py 流式分支在后台线程自建 SessionLocal，无法 DI port，
+    # 在线程内实例化 adapter 是设计约束（见 chat.py:311）。
+    allowed = {"api/chat.py"}
     offenders = []
     for path in API.rglob("*.py"):
         if "__pycache__" in path.parts:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("app.domain.persona"):
+            rel = path.relative_to(APP).as_posix()
+            if rel in allowed:
+                continue
+            if isinstance(node, ast.ImportFrom) and node.module and (
+                node.module.startswith("app.domain.persona") or node.module.startswith("app.infra.persona")
+            ):
                 if any(a.name in banned for a in node.names):
-                    offenders.append(path.relative_to(APP).as_posix())
+                    offenders.append(rel)
     assert not offenders, f"PersonaPort 已切片，L3 仍直调数据访问：{offenders}"
 
 

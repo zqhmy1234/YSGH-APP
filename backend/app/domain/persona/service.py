@@ -165,17 +165,8 @@ def apply_update(row: Any, choices: RelationshipChoices, *, role_id: str | None 
     return row.version
 
 
-def relationship_note(choices: RelationshipChoices) -> str:
-    """Compose the full paragraph that reaches the Agent; never a label list."""
-    initiative = RELATIONSHIP_QUESTIONS[0]["options"][choices.initiative]
-    density = RELATIONSHIP_QUESTIONS[1]["options"][choices.density]
-    advice = RELATIONSHIP_QUESTIONS[2]["options"][choices.advice_bias]
-    return f"这一次，{initiative} {density} {advice}"
-
-
-# Backward-compatible name for callers/tests that still import ``directive``.
-def directive(choices: RelationshipChoices) -> str:
-    return relationship_note(choices)
+# relationship_note / directive 已上移 L3（api/rules/persona.py，2026-11-25）。
+# 本模块只保留数据模型与选项常量，不再含"AI 怎么说话"的策略判定。
 
 
 __all__ = [
@@ -187,7 +178,5 @@ __all__ = [
     "RelationshipChoices",
     "apply_update",
     "default_snapshot",
-    "directive",
-    "relationship_note",
     "snapshot_from_row",
 ]
