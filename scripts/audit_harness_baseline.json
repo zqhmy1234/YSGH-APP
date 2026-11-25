@@ -109,7 +109,7 @@
  "dup_patterns": {
   "soft_delete_filter": {
    "regex": "deleted_at\\.is_\\(None\\)",
-   "total": 40,
+   "total": 39,
    "per_file": {
     "backend/app/api/contents/__init__.py": 5,
     "backend/app/api/contents/favorites.py": 1,
@@ -129,8 +129,7 @@
     "backend/app/services/events/timeline.py": 1,
     "backend/app/services/pipeline_ext/emotion.py": 1,
     "backend/app/services/pipeline_ext/sensitive.py": 2,
-    "backend/app/services/upload/register.py": 1,
-    "backend/app/infra/query_helpers.py": 1
+    "backend/app/services/upload/register.py": 1
    },
    "reason": "L-09 收敛 helper 后的最新分场；2026-10-06 W1 记忆镜像删除是第三处同款查询，三处收敛到 deps.find_alive_content_by_cgid；2026-10-28 精确搜索把 pg_fallback 的软删除条件迁到 services/query_helpers.alive_clause，total 保持 43、per_file 从 pg_fallback 移至 query_helpers",
    "target": "维持 total≤43；新增软删过滤一律走 find_alive_content_by_cgid，不再手抄"

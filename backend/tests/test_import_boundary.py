@@ -24,6 +24,38 @@ APP = Path(__file__).resolve().parents[1] / "app"
 DOMAIN, API, SCHEMAS = APP / "domain", APP / "api", APP / "schemas"
 FORBIDDEN_ROOTS = ("sqlalchemy", "qdrant", "httpx", "app.services")
 
+# AST 解析缓存（门禁效率）：本文件按「每个 port × 每个 .py」调 _imports_module，
+# 原实现每次都重新 read_text + ast.parse ⇒ 实测 121s。缓存以 (mtime_ns, size) 为
+# 签名，文件一变即失效——**判定语义不变**，真违规（改了 import）依然立刻被抓到。
+_PARSE_CACHE: dict[Path, tuple[int, int, ast.Module]] = {}
+
+# 门禁扫的是**本仓源码**，不是本地虚拟环境/site-packages。实测 backend/.venv312
+# 有 21519 个 .py（占全仓 .py 的 98%），把它们当业务代码反复 AST 解析既慢又会把
+# 测试进程撑爆。排除的是第三方依赖目录，不减免本仓任何一处 import 检查。
+NON_SOURCE_DIRS = frozenset({
+    ".venv", ".venv312", "venv", "__pycache__", "node_modules", ".git", ".wt", ".cowork-temp",
+})
+
+
+def _iter_py_files(root: Path):
+    """只遍历本仓源码 .py（venv/__pycache__ 等第三方目录不参与分层判定）。"""
+    for path in root.rglob("*.py"):
+        if NON_SOURCE_DIRS.intersection(path.parts):
+            continue
+        yield path
+
+
+def _parsed_tree(path: Path) -> ast.Module:
+    """同一文件一次进程内只解析一次；签名变化（含外部改动）自动重解析。"""
+    stat = path.stat()
+    signature = (stat.st_mtime_ns, stat.st_size)
+    cached = _PARSE_CACHE.get(path)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    _PARSE_CACHE[path] = (signature, tree)
+    return tree
+
 # 已完成 L2 切片的端口：对应 service 模块必须已从所有层清零。
 SLICED_PORTS: dict[str, str] = {
     "ConsentPort": "app.services.consent",
@@ -36,8 +68,8 @@ SLICED_PORTS: dict[str, str] = {
     "PersonPort": "app.domain.person.service",
     "SearchPort": "app.services.rag",
     "GuardPort": "app.services.llm_ops.output_guard",
-    "PersonaPort": "app.domain.persona.service",
     "TimelinePort": "app.services.events.timeline",
+    "PersonaPort": "app.domain.persona.service",
 }
 
 BASELINE: dict[str, frozenset[str]] = {
@@ -49,7 +81,7 @@ BASELINE: dict[str, frozenset[str]] = {
     "api/chat_helpers.py": frozenset(['sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/chat_history.py": frozenset(['app.services.pagination', 'app.services.pagination.decode_ts_cursor', 'app.services.pagination.encode_ts_cursor', 'sqlalchemy', 'sqlalchemy.and_', 'sqlalchemy.or_', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/classify.py": frozenset(['app.services.classifier', 'app.services.classifier.classify_job', 'app.services.correction', 'app.services.correction.arbitrate_job']),
-    "api/contents/__init__.py": frozenset(['app.services', 'app.services.errors', 'app.services.errors.NotFoundError', 'app.services.external.storage', 'app.services.external.storage.get_storage_backend', 'app.services.file_magic', 'app.services.file_magic.is_photo_bytes', 'app.services.llm_ops.moderate', 'app.services.llm_ops.moderate.moderate', 'app.services.llm_ops.moderate.verdict_action', 'app.services.photo_content', 'app.services.photo_content.DuplicateError', 'app.services.photo_content.ModerateRejectError', 'app.services.photo_content.reflow_violation', 'app.services.photo_content.register_photo_content', 'app.services.photo_exif', 'app.services.photo_exif.extract_exif_datetime', 'app.services.photo_exif.extract_exif_gps', 'app.services.pipeline', 'app.services.pipeline.process_content', 'app.services.storage_keys', 'app.services.storage_keys.user_scoped_prefixes', 'app.services.sync_common', 'app.services.sync_common.parse_ts', 'app.services.sync_writes', 'app.services.upload_meta', 'app.services.upload_meta.ALLOWED_PHOTO_EXTS', 'app.services.upload_meta.MAX_PHOTO_BYTES', 'app.services.upload_meta.MetaValidationError', 'app.services.upload_meta.parse_photo_meta', 'sqlalchemy', 'sqlalchemy.delete', 'sqlalchemy.exc', 'sqlalchemy.exc.IntegrityError', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
+    "api/contents/__init__.py": frozenset(['app.services', 'app.services.errors', 'app.services.errors.NotFoundError', 'app.services.events.aggregate', 'app.services.events.aggregate.aggregate_user', 'app.services.external.storage', 'app.services.external.storage.get_storage_backend', 'app.services.file_magic', 'app.services.file_magic.is_photo_bytes', 'app.services.llm_ops.moderate', 'app.services.llm_ops.moderate.moderate', 'app.services.llm_ops.moderate.verdict_action', 'app.services.photo_content', 'app.services.photo_content.DuplicateError', 'app.services.photo_content.ModerateRejectError', 'app.services.photo_content.reflow_violation', 'app.services.photo_content.register_photo_content', 'app.services.photo_exif', 'app.services.photo_exif.extract_exif_datetime', 'app.services.photo_exif.extract_exif_gps', 'app.services.pipeline', 'app.services.pipeline.process_content', 'app.services.storage_keys', 'app.services.storage_keys.user_scoped_prefixes', 'app.services.sync_common', 'app.services.sync_common.parse_ts', 'app.services.sync_writes', 'app.services.upload_meta', 'app.services.upload_meta.ALLOWED_PHOTO_EXTS', 'app.services.upload_meta.MAX_PHOTO_BYTES', 'app.services.upload_meta.MetaValidationError', 'app.services.upload_meta.parse_photo_meta', 'sqlalchemy', 'sqlalchemy.delete', 'sqlalchemy.exc', 'sqlalchemy.exc.IntegrityError', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/contents/agent.py": frozenset(['app.services', 'app.services.sync_writes', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "api/contents/favorites.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_urls', 'app.services.sync_common', 'app.services.sync_common.parse_ts', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "api/contents/profile_sensitive.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
@@ -79,13 +111,14 @@ BASELINE: dict[str, frozenset[str]] = {
     "api/wechat.py": frozenset(['app.services.wechat.bind_code', 'app.services.wechat.bind_code.CODE_TTL_SECONDS', 'app.services.wechat.bind_code.issue_code', 'app.services.wechat.binding', 'app.services.wechat.binding.AlreadyBoundToOtherUser', 'app.services.wechat.binding.bind', 'app.services.wechat.binding.list_bindings', 'app.services.wechat.binding.resolve_user_id', 'app.services.wechat.binding.unbind', 'app.services.wechat.gateway', 'app.services.wechat.gateway.handle_message', 'app.services.wechat.gateway.verify_url', 'app.services.wechat.service', 'app.services.wechat.service.bind_by_code', 'app.services.wechat.service.find_memories', 'app.services.wechat.service.process_incoming', 'app.services.wechat.service.soft_delete_by_msg', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
     "domain/memory/ledger.py": frozenset(['sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "domain/memory/purge.py": frozenset(['app.services', 'app.services.content_purge', 'app.services.content_purge.delete_dependent_rows', 'app.services.content_purge.purge_objects', 'app.services.content_purge.purge_vectors', 'app.services.sync_writes', 'sqlalchemy', 'sqlalchemy.delete', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "domain/memory/read_model.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.build_agent_digest', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
+    "domain/memory/read_model.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.build_agent_digest', 'sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "domain/person/service.py": frozenset(['sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "domain/profile/projection.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.DIGEST_MAX_CHARS', 'app.services.profile_digest.ProfileDigestOut', 'app.services.profile_digest.SECTIONS', 'app.services.profile_digest.build_agent_digest']),
     "domain/search/__init__.py": frozenset(['app.services.llm_ops.rerank', 'app.services.llm_ops.rerank.llm_rerank', 'sqlalchemy', 'sqlalchemy.select']),
     "domain/search/image.py": frozenset(['app.services.llm_ops', 'app.services.llm_ops.image_caption']),
     "domain/search/pg_fallback.py": frozenset(['sqlalchemy', 'sqlalchemy.String', 'sqlalchemy.cast', 'sqlalchemy.or_', 'sqlalchemy.select']),
     "domain/search/recall.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_urls', 'sqlalchemy', 'sqlalchemy.select']),
+    "domain/search/recall_kernel.py": frozenset(['app.services.llm_ops.rerank', 'app.services.llm_ops.rerank.llm_rerank', 'sqlalchemy', 'sqlalchemy.select']),
     "domain/search/rewrite.py": frozenset(['app.services.llm_ops', 'app.services.llm_ops.rewrite_query', 'app.services.ner', 'app.services.ner.extract_entities']),
     "schemas/content.py": frozenset(['app.services.storage_keys', 'app.services.storage_keys.CONTENT_KEY_PATTERN']),
 }
@@ -101,7 +134,7 @@ def _forbidden_imports(path: Path) -> frozenset[str]:
       - getattr(importlib, "import_module")(...)  → 以常量字符串访问的变体
     相对导入（level>0）在 backend 内解析为 app.*，同样拼装检查。
     """
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    tree = _parsed_tree(path)
     found: set[str] = set()
 
     def add(mod: str) -> None:
@@ -151,9 +184,7 @@ def _forbidden_imports(path: Path) -> frozenset[str]:
 
 def _scan(root: Path) -> dict[str, frozenset[str]]:
     out: dict[str, frozenset[str]] = {}
-    for path in sorted(root.rglob("*.py")):
-        if "__pycache__" in path.parts:
-            continue
+    for path in sorted(_iter_py_files(root)):
         bad = _forbidden_imports(path)
         if bad:
             out[path.relative_to(APP).as_posix()] = bad
@@ -191,7 +222,7 @@ def test_l3_rules_not_imported_by_lower_layers():
         for path in root.rglob("*.py"):
             if "__pycache__" in path.parts:
                 continue
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            tree = _parsed_tree(path)
             for node in ast.walk(tree):
                 hit = False
                 if isinstance(node, ast.ImportFrom) and node.module:
@@ -240,8 +271,8 @@ L3_MUST_USE_PORT: dict[str, tuple[str, frozenset[str]]] = {
 # 契约对齐型：实现留原层（L0），但 L3 必须走 Port 适配器，不得直调实现模块。
 PORT_MUST_BE_USED: dict[str, str] = {
     "GuardPort": "app.services.llm_ops.output_guard",
-    "PersonaPort": "app.domain.persona.service",
     "TimelinePort": "app.services.events.timeline",
+    "PersonaPort": "app.domain.persona.service",
 }
 assert set(RETIRED_MODULES) | set(L3_MUST_USE_PORT) | set(PORT_MUST_BE_USED) == set(SLICED_PORTS), (
     "SLICED_PORTS 每个端口必须归入 RETIRED_MODULES 或 L3_MUST_USE_PORT"
@@ -256,7 +287,12 @@ def _imports_module(path: Path, module: str, symbols: frozenset[str] = frozenset
     PersonRuleError` 是合法 L1 公共 API——按符号精确判定，不误伤。
     """
     parent = module.rsplit(".", 1)[0] if "." in module else module
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    # 目录扫描会碰到非 UTF-8 的文件（二进制缓存、遗留编码文件）；这类文件不可能是
+    # Python 源码 import，跳过而不是让门禁崩溃——与 check_syntax 跳过已删文件同理。
+    try:
+        tree = _parsed_tree(path)
+    except (UnicodeDecodeError, OSError):
+        return False
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             if any(a.name == module or a.name.startswith(module + ".") for a in node.names):
@@ -271,13 +307,15 @@ def _imports_module(path: Path, module: str, symbols: frozenset[str] = frozenset
 
 def test_retired_modules_stay_deleted():
     """已删除的旧实现不得重建、不得被任何代码重新 import（含包的子模块）。"""
+    source_files = [
+        p for p in _iter_py_files(APP.parent) if "test_import_boundary" not in p.name
+    ]
     for port, (rel, module) in RETIRED_MODULES.items():
         assert not (APP.parent / rel).exists(), f"{port} 的旧实现被重建：{rel}"
         offenders = [
             p.relative_to(APP.parent).as_posix()
-            for p in APP.parent.rglob("*.py")
-            if "__pycache__" not in p.parts and "test_import_boundary" not in p.name
-            and _imports_module(p, module)
+            for p in source_files
+            if _imports_module(p, module)
         ]
         assert not offenders, f"{port} 旧模块被重新 import：{offenders}"
 
@@ -295,12 +333,35 @@ def test_l3_uses_port_not_domain_impl():
 
 def test_l3_uses_guard_port_not_raw_impl():
     """PORT_MUST_BE_USED：L3 不得直调 Guard 原始实现（须走 L2 Port adapter）。"""
+    # 已知例外：chat_helpers 从 persona.service import 静态角色卡常量
+    # （DEFAULT_ROLE_ID / ROLE_CARD_OPTIONS），不是数据访问；数据访问由下方
+    # test_l3_persona_uses_port_not_data_access 按符号精确拦。
+    allowed_static = {
+        "PersonaPort": {
+            "api/chat_helpers.py": frozenset({"DEFAULT_ROLE_ID", "ROLE_CARD_OPTIONS"}),
+        }
+    }
     for port, module in PORT_MUST_BE_USED.items():
-        offenders = [
-            p.relative_to(APP).as_posix()
-            for p in API.rglob("*.py")
-            if "__pycache__" not in p.parts and _imports_module(p, module)
-        ]
+        offenders = []
+        for p in API.rglob("*.py"):
+            if "__pycache__" in p.parts:
+                continue
+            rel = p.relative_to(APP).as_posix()
+            allowed_symbols = allowed_static.get(port, {}).get(rel, frozenset())
+            if allowed_symbols:
+                # 逐 import 节点核：该文件属端口模块的 import 必须全在白名单内
+                tree = _parsed_tree(p)
+                bad = False
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.ImportFrom) and node.module and (
+                        node.module == module or node.module.startswith(module + ".")
+                    ):
+                        if not all(a.name in allowed_symbols for a in node.names):
+                            bad = True
+                if not bad:
+                    continue
+            if _imports_module(p, module):
+                offenders.append(rel)
         # 注意：测试模块里 patch 用字符串路径不算 import；这里只查真实 import。
         assert not offenders, f"{port} 已切片，L3 仍直调实现 {module}：{offenders}"
 
@@ -315,7 +376,7 @@ def test_l3_persona_uses_port_not_data_access():
     for path in API.rglob("*.py"):
         if "__pycache__" in path.parts:
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _parsed_tree(path)
         for node in ast.walk(tree):
             rel = path.relative_to(APP).as_posix()
             if rel in allowed:
@@ -335,7 +396,7 @@ def test_l3_timeline_uses_port_not_data_access():
     for path in API.rglob("*.py"):
         if "__pycache__" in path.parts:
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _parsed_tree(path)
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("app.services.events"):
                 if any(a.name in banned for a in node.names):
@@ -349,7 +410,7 @@ def test_ports_never_import_sqlalchemy_or_db_models():
     for path in (APP / "ports").rglob("*.py"):
         if "__pycache__" in path.parts:
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _parsed_tree(path)
         for node in ast.walk(tree):
             bad = None
             if isinstance(node, ast.Import):

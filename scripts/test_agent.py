@@ -355,6 +355,14 @@ def run_pytest(cov_threshold: int) -> tuple[bool, str]:
 
     _emit_warnings(warnings)
     combined = "\n\n".join(outputs)
+    # 保留**完整** pytest 输出供 review_agent 做用例级环境/违规分流（2026-11-25）：
+    # 返回串为了可读性只给"摘要 + 尾部 2500 字"，但逐用例 traceback 可能散在中间；
+    # 分流器若只见摘要会把 Redis/Qdrant 环境失败误判成真违规（实测 199 全红）。
+    # 这里额外落盘完整输出，review_agent 优先读它，判据不变（AssertionError 仍绝对优先）。
+    try:
+        (REPORT_DIR / "pytest-full.log").write_text(combined, encoding="utf-8")
+    except (OSError, UnicodeError):  # 证据落盘失败不阻断测试本身，继续走摘要返回
+        warnings.append("完整 pytest 输出落盘失败，review_agent 将退回摘要输出做失败分流")
     if not failed:
         return True, combined.strip()[-3500:]
     # 2026-10-31（走查 门禁稳定性）：**先判原生崩溃**。崩溃时 pytest 来不及输出任何
