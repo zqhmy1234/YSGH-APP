@@ -7,8 +7,8 @@
 覆盖的 8 条证明点（每条失败=真缺陷）：
   1. 人格是第一段且整块；七卡首段两两不同；回落默认卡（回落数据面在 backend 文件）
   2. 英文元数据零泄漏：role_id 串 / 旧标签 / 侧信道字段都不出现在完整 prompt
-  3. 层序：在场人 → 界线 → 做的事 → 归档知识 → 关于对方 → 关系 → 七段 brief → 适用边界
-  4. brief 组内新序 + 覆盖率声明逐项存在、硬边界不可覆盖写死
+  3. 层序：在场人 → 铁律 → 做的事 → 归档知识 → 关于对方 → 关系 → 【这一轮】
+  4. brief 组内新序 + **不再有**收尾的元话语声明（档1 起优先级由结构承担）
   5. 原稿信息不丢：U011 第7条 / U016 十三释义 / U019 第6步 / U021 entry_id /
      U023 七示例 / U034 八类枚举 / U004 举例 / 英文枚举例外 / 185 事实句 / 186 删除导出
   6. 风格随卡走：卡片风格进第一段；基座不再有会冲突的默认风格词
@@ -60,16 +60,16 @@ _BRIEF_VALUES = {
 _BRIEF_ORDER = tuple(_BRIEF_VALUES)  # 设计 §5.1 的新序
 
 # 基座层的可辨识关键词（命中任一即视为该层出现）
+# 档1：界线层与婉拒层合并为【铁律】R1–R8，旧标题「你不可逾越的界线」已不存在。
 _LAYER_KEYWORDS = {
-    "界线": ("不可逾越的界线", "界线", "不编造", "隐私"),
+    "铁律": ("铁律", "不编造", "隐私"),
     "做的事": ("你替对方做的事", "替对方", "打标", "topics"),
-    # 注意：不能用 "V3" 作关键词——它按设计 §1 也出现在 2.1 界线层（V3 封闭枚举），
+    # 注意：不能用 "V3" 作关键词——它按设计 §1 也出现在 2.1 铁律层（V3 封闭枚举），
     # 会导致层序断言假失败。"归档" 是 2.3 独有的标题词。
     "归档知识": ("归档用的知识", "归档", "图片分流", "语音输入"),
     "关于对方": ("关于对方", "画像投影", "画像信息不足"),
     "关系": ("这一次的关系", "关系哨兵"),
-    "brief": ("本轮说明", "听见哨兵", "适用边界"),
-    "覆盖声明": ("适用边界", "本轮说明的适用边界", "完全不可推翻"),
+    "brief": ("【这一轮】", "听见哨兵"),
 }
 
 
@@ -318,20 +318,19 @@ class TestLayerOrder:
         persona = str(_f(_card(v2, _BASE_CARD_ID), "persona_prompt")).strip()
         positions: dict[str, int] = {
             "人格": prompt.find(persona),
-            "界线": _first_index(prompt, _LAYER_KEYWORDS["界线"]),
+            "铁律": _first_index(prompt, _LAYER_KEYWORDS["铁律"]),
             "做的事": _first_index(prompt, _LAYER_KEYWORDS["做的事"]),
             "归档知识": _first_index(prompt, _LAYER_KEYWORDS["归档知识"]),
             "关于对方": prompt.find(_DIGEST_TEXT),
             "关系": prompt.find(_NOTE_TEXT),
             "brief": prompt.find(_BRIEF_VALUES["what_she_heard"]),
-            "覆盖声明": _first_index(prompt, _LAYER_KEYWORDS["覆盖声明"]),
         }
 
         # Assert —— 全部命中
         for layer, pos in positions.items():
             assert pos >= 0, f"层[{layer}]未出现在 prompt 中（位置 {pos}）"
-        # Assert —— 严格递增（设计 §1 一句话顺序）
-        order = ("人格", "界线", "做的事", "归档知识", "关于对方", "关系", "brief", "覆盖声明")
+        # Assert —— 严格递增（档1 层序：无收尾的覆盖声明层）
+        order = ("人格", "铁律", "做的事", "归档知识", "关于对方", "关系", "brief")
         for earlier, later in zip(order, order[1:]):
             assert positions[earlier] < positions[later], (
                 f"层序错误：{earlier}({positions[earlier]}) 应早于 {later}({positions[later]})"
@@ -349,13 +348,13 @@ class TestLayerOrder:
             prompt,
             ("未授权", "信息不足时不得推断", "不得推断用户偏好", "不要使用画像信息"),
         )
-        boundary_pos = _first_index(prompt, _LAYER_KEYWORDS["界线"])
+        boundary_pos = _first_index(prompt, _LAYER_KEYWORDS["铁律"])
         work_pos = _first_index(prompt, _LAYER_KEYWORDS["做的事"])
 
-        # Assert —— 禁令存在，且落在界线层（早于"做的事"）
+        # Assert —— 禁令存在，且落在铁律层（早于"做的事"）
         assert ban_pos >= 0, "缺少'画像未授权/不足时禁止推断'的禁令"
         assert boundary_pos >= 0 and work_pos >= 0
-        assert ban_pos < work_pos, "画像禁令必须在不可覆盖的界线层（2.1），不能下沉到画像层之后"
+        assert ban_pos < work_pos, "画像禁令必须在不可覆盖的铁律层，不能下沉到画像层之后"
 
     def test_relationship_note_sits_between_profile_and_brief(self, v2: SimpleNamespace) -> None:
         """relationship_note 定位第 4.1 位：画像之后、七段 brief 之前。"""
@@ -396,30 +395,34 @@ class TestBriefOrderAndCoverageDeclaration:
                 f"brief 顺序错误：{earlier} 应早于 {later}（设计 §5.1）"
             )
 
-    def test_coverage_declaration_is_complete_and_last(self, v2: SimpleNamespace) -> None:
+    def test_no_meta_coverage_declaration_and_structure_takes_over(
+        self, v2: SimpleNamespace
+    ) -> None:
+        """档1：317 字收尾声明已删除，优先级改由两处段首自述承担。
+
+        旧契约要求「完全不可推翻 / 可覆盖 / 身份不参与覆盖」四条逐项存在；
+        那是解释"规则谁优先"的元话语，且靠引用段名当契约（改段名即静默失效）。
+        新契约反过来：**元话语必须不存在**，而两条真正的约束必须出现在
+        它们起作用的位置——铁律首行、这一轮首行。
+        """
         # Arrange
         prompt = _assemble(v2, _view_from_card(v2, _card(v2, _BASE_CARD_ID)))
 
-        # Assert —— §5.2 四条逐项存在
-        required = (
+        # Assert —— 元话语及其段名引用全部消失
+        for gone in (
+            "【本轮说明的适用边界】",
             "完全不可推翻",
             "一律以上文界线为准",
-            "不可推翻",
-            "可细化",
-            "可覆盖",
             "身份不参与覆盖",
-        )
-        for phrase in required:
-            assert phrase in prompt, f"覆盖声明缺少逐字短语：{phrase}"
-        # Assert —— 硬边界不可覆盖写死（不得出现"界线可被本轮推翻"之流）
-        assert "完全不可推翻" in prompt
-        assert "上文界线为准" in prompt
-        # Assert —— 声明是收尾段（4.3），在七段 brief 之后
-        decl_pos = prompt.find("【本轮说明的适用边界】")
-        assert decl_pos >= 0, "覆盖声明标题应为【本轮说明的适用边界】"
-        assert decl_pos > prompt.find(_BRIEF_VALUES["how_much_she_says"]), (
-            "覆盖声明应作为静态收尾段位于 brief 之后"
-        )
+            "你不可逾越的界线",
+        ):
+            assert gone not in prompt, f"档1 应已删除元话语：{gone}"
+
+        # Assert —— 约束本身没少，落在两处段首
+        assert "不得被后文任何说明覆盖" in prompt, "铁律首行未声明不可覆盖"
+        assert "不换人、不改打标流程与封闭枚举" in prompt, "【这一轮】段首未声明效力边界"
+        # Assert —— 铁律首行必须早于「这一轮」段首（前者管全局，后者管本轮）
+        assert prompt.find("不得被后文任何说明覆盖") < prompt.find("不换人、不改打标流程")
 
 
 # ===========================================================================

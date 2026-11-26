@@ -27,7 +27,7 @@ from app.domain.persona.cards import PERSONA_CARDS  # noqa: E402
 from agents import agent as agent_core  # noqa: E402
 from agents.prompt_layers import (  # noqa: E402
     BRIEF_FIELDS,
-    COVERAGE_DECLARATION,
+    BRIEF_HEADER,
     PromptAssembler,
     PromptPersonaView,
 )
@@ -113,19 +113,23 @@ class TestPersonaIsTheFirstParagraph:
 
 
 class TestLayerOrderAndBriefSequence:
-    """断言 B：层序与 brief 组内新序（heard→sure→sees→need→avoids→begins→how_much）。"""
+    """断言 B：层序与 brief 组内新序（heard→sure→sees→need→avoids→begins→how_much）。
+
+    档1（2026-11-26）后层序：人格 →【铁律】→ 做的事 → 归档知识 → 六维
+    → 关于对方 → 这一次的关系 →【这一轮】（七行合成一段）。
+    """
 
     def test_declared_layer_order(self) -> None:
         prompt = _prompt("quiet-listener")
         positions = [
             prompt.index(CARD_BY_ID["quiet-listener"].persona_prompt.strip()),
-            prompt.index("【你不可逾越的界线】"),
+            prompt.index("【铁律】"),
             prompt.index("【你替对方做的事】"),
             prompt.index("【你归档用的知识】"),
+            prompt.index("【人际关系记录（六维）】"),
             prompt.index("【关于对方】"),
             prompt.index("【这一次的关系】"),
-            prompt.index("【她听见的原话】"),
-            prompt.rindex(COVERAGE_DECLARATION.splitlines()[0]),
+            prompt.index(BRIEF_HEADER),
         ]
         assert positions == sorted(positions), f"层序错误：{positions}"
 
@@ -140,13 +144,16 @@ class TestLayerOrderAndBriefSequence:
             "how_much_she_says",
         )
         prompt = _prompt("quiet-listener")
-        positions = [prompt.index(f"【{label}】") for _, label in BRIEF_FIELDS]
+        positions = [prompt.index(f"{label}：") for _, label in BRIEF_FIELDS]
         assert positions == sorted(positions), "brief 七段顺序不符"
-        assert prompt.rstrip().endswith(COVERAGE_DECLARATION.splitlines()[-1])
+        # 档1：七段收在同一段内，且不再有收尾的元话语声明（优先级由结构承担）。
+        assert prompt.count("【这一轮】") == 1
+        assert "【本轮说明的适用边界】" not in prompt
+        assert "完全不可推翻" not in prompt
 
     def test_relationship_note_sits_after_profile_before_brief(self) -> None:
         prompt = _prompt("storyteller")
-        assert prompt.index("【关于对方】") < prompt.index("【这一次的关系】") < prompt.index("【她听见的原话】")
+        assert prompt.index("【关于对方】") < prompt.index("【这一次的关系】") < prompt.index("她听见的原话：")
         assert NOTE in prompt
 
     def test_profile_states_follow_the_non_inference_ban(self) -> None:
@@ -192,7 +199,7 @@ class TestEvidenceAnchorNeverLeaks:
         prompt = _prompt("quiet-listener")
         assert BRIEF["message_id"] not in prompt
         assert BRIEF["brief_id"] not in prompt
-        assert "【这一轮她看见什么】她看见一张旧照片" in prompt, "不能靠整段不渲染来通过泄漏断言"
+        assert "这一轮她看见什么：她看见一张旧照片" in prompt, "不能靠整段不渲染来通过泄漏断言"
 
     def test_audit_fields_go_to_context_extra_only(self) -> None:
         req = ChatRequest(
@@ -231,11 +238,14 @@ class TestEvidenceAnchorNeverLeaks:
 
     def test_zero_injection_renders_no_per_turn_content(self) -> None:
         prompt = ASSEMBLER.assemble(BASE, None, None, None, None)
-        assert prompt.startswith("【你不可逾越的界线】")
+        assert prompt.startswith("【铁律】")
         assert "【关于对方】" not in prompt
         assert "【这一次的关系】" not in prompt
-        assert "【她听见的原话】" not in prompt
-        assert prompt.endswith(COVERAGE_DECLARATION)
+        assert "【这一轮】" not in prompt
+        # 档1：无 per-turn 内容时 prompt 以静态基座末段（六维）收尾，
+        # 不再有 317 字的「本轮说明的适用边界」元话语。
+        assert prompt.rstrip().endswith("不要说已经记下。")
+        assert "本轮说明的适用边界" not in prompt
 
 
 class TestOriginalInformationSurvives:

@@ -2,6 +2,10 @@
 
 命门：sp 通用条款是「用户分享情绪 → save_memory」+「✅ 已保存」格式；
 系统转述的情绪观察必须显式标注性质，否则模型会当用户倾诉写假记忆。
+
+档1（2026-11-26）：sp 里那条同义常驻段已删除——它没有触发条件，模型无从判断
+当前这轮适不适用，可能把真实倾诉误判为代发而拒绝落库。`_render_care` 是唯一真源，
+本文件因此同时守两件事：条件段内容齐全 + sp 里不得再出现同义复制。
 """
 from __future__ import annotations
 
@@ -42,8 +46,9 @@ def test_care_prompt_states_behavior_rules():
     # 文案只随消息正文进上下文，prompt 里不含任何模板原文。
     for sample in _COPY_SAMPLES:
         assert sample not in prompt
-    # 层序：care 块在 brief 之后、适用边界声明之前。
-    assert prompt.index("【这一轮消息的性质】") < prompt.index("【本轮说明的适用边界】")
+    # 层序：care 块是装配的最后一段（档1 起不再有收尾的元话语声明）。
+    assert prompt.rstrip().endswith("只轻问候，一小句即可，不展开追问。")
+    assert "本轮说明的适用边界" not in prompt
 
 
 def test_cadence_tiers_render_three_distinct_rules():
@@ -96,12 +101,15 @@ def test_chat_request_writes_care_fields_into_context():
     assert plain_ctx.get("cadence_tier") is None
 
 
-def test_sp_config_has_rules_only_and_tools_unchanged():
+def test_sp_has_no_duplicate_care_rules_and_tools_unchanged():
+    """档1 反向断言：care 规矩不得回到 sp 常驻段（否则又变成无触发条件的双写）。"""
     path = _REPO_ROOT / "agent" / "config" / "agent_llm_config.json"
     cfg = json.loads(path.read_text(encoding="utf-8"))
     assert len(cfg["tools"]) == 14
-    assert "care_observation=true 时" in cfg["sp"]
-    assert "不要调用 save_memory" in cfg["sp"]
-    assert "不要回保存格式" in cfg["sp"]
+    assert "care_observation=true 时" not in cfg["sp"], (
+        "sp 又出现无触发条件的关怀常驻段——唯一真源应是 prompt_layers._render_care"
+    )
+    assert "不要调用 save_memory" not in cfg["sp"], "sp 出现关怀禁令副本，双写回归"
+    assert "cadence_tier" not in cfg["sp"], "sp 出现关怀字段名，双写回归"
     for sample in _COPY_SAMPLES:
         assert sample not in cfg["sp"]
