@@ -7,7 +7,7 @@
 覆盖的证明点（每条失败=真缺陷）：
   1. 人格是第一段且整块；七卡首段两两不同
   2. 英文元数据零泄漏：role_id 串 / 旧标签 / 侧信道字段都不出现在完整 prompt
-  3. 层序：在场人 → 铁律 → 怎么做事 → 打标 → 怎么回 → 记人 → 关于对方 → 关系 → 这一轮
+  3. 层序：在场人 → 【铁律】（六条）→ 【协议】（路由表/失败/回执）→ 关于对方 → 关系 → 这一轮
   4. brief 组内新序 + **不再有**收尾的元话语声明（优先级由结构承担）
   5. 风格随卡走：卡片风格进第一段；基座不再有会冲突的默认风格词
   6. 1200 护栏：超限 fail-closed / 安全截断并告警，绝不静默截断
@@ -59,16 +59,13 @@ _BRIEF_VALUES = {
 _BRIEF_ORDER = tuple(_BRIEF_VALUES)  # 设计 §5.1 的新序
 
 # 基座各层的标题（层序按标题位置判定）与代表内容（判定策略确实在场）。
-# 档1 重写：sp 由「界线/做事/归档/婉拒/六维」五块改为「铁律/怎么做事/打标/怎么回/记人」五块。
+# 档1：sp 只留两层——【铁律】（语言/边界/拒答/隐私/画像/枚举封闭）与
+# 【协议】（工具路由一张表 / 失败语义 / 回执）。打标判定与记人细节下沉到工具说明。
 # 值域（七选一、八选一、十三类、六维枚举）不再写进 sp——由工具 docstring 承担；
 # 这里断言的是判定策略（SOP、边界、回执形状）在场。
 _LAYER_KEYWORDS = {
     "铁律": ("【铁律】",),
-    "说话": ("【怎么说话】",),
-    "做事": ("【怎么做事】",),
-    "打标": ("【打标】",),
-    "回执": ("【怎么回】",),
-    "记人": ("【记人】",),
+    "协议": ("【协议】",),
     "关于对方": ("【关于对方】",),
     "关系": ("【这一次的关系】",),
     "brief": ("【这一轮】",),
@@ -76,11 +73,7 @@ _LAYER_KEYWORDS = {
 
 _LAYER_CONTENT = {
     "铁律": "不编造",
-    "说话": "不堆 emoji",
-    "做事": "superseded_by",
-    "打标": "取最强的那一个",
-    "回执": "已保存｜",
-    "记人": "effective_state",
+    "协议": "receipt",
 }
 
 
@@ -330,11 +323,7 @@ class TestLayerOrder:
         positions: dict[str, int] = {
             "人格": prompt.find(persona),
             "铁律": _first_index(prompt, _LAYER_KEYWORDS["铁律"]),
-            "说话": _first_index(prompt, _LAYER_KEYWORDS["说话"]),
-            "做事": _first_index(prompt, _LAYER_KEYWORDS["做事"]),
-            "打标": _first_index(prompt, _LAYER_KEYWORDS["打标"]),
-            "回执": _first_index(prompt, _LAYER_KEYWORDS["回执"]),
-            "记人": _first_index(prompt, _LAYER_KEYWORDS["记人"]),
+            "协议": _first_index(prompt, _LAYER_KEYWORDS["协议"]),
             "关于对方": prompt.find(_DIGEST_TEXT),
             "关系": prompt.find(_NOTE_TEXT),
             "brief": prompt.find(_BRIEF_VALUES["what_she_heard"]),
@@ -346,10 +335,10 @@ class TestLayerOrder:
         # Assert —— 各层的判定策略确实在场（不是只剩一个空标题）
         for layer, needle in _LAYER_CONTENT.items():
             assert needle in prompt, f"层[{layer}]只剩标题，判定策略 {needle!r} 丢失"
-        # Assert —— 严格递增（档1 重写后的层序；无收尾的覆盖声明层）
-        order = (
-            "人格", "铁律", "说话", "做事", "打标", "回执", "记人", "关于对方", "关系", "brief"
-        )
+        # Assert —— 协议层确实是一张路由表，不是散段落
+        assert "| 对方在做什么 | 调什么 | 要点 |" in prompt
+        # Assert —— 严格递增（档1：铁律层 → 协议层 → 每请求段；无收尾元话语）
+        order = ("人格", "铁律", "协议", "关于对方", "关系", "brief")
         for earlier, later in zip(order, order[1:]):
             assert positions[earlier] < positions[later], (
                 f"层序错误：{earlier}({positions[earlier]}) 应早于 {later}({positions[later]})"
@@ -368,9 +357,9 @@ class TestLayerOrder:
             ("未授权", "信息不足时不得推断", "不得推断用户偏好", "不要使用画像信息"),
         )
         boundary_pos = _first_index(prompt, _LAYER_KEYWORDS["铁律"])
-        work_pos = _first_index(prompt, _LAYER_KEYWORDS["做事"])
+        work_pos = _first_index(prompt, _LAYER_KEYWORDS["协议"])
 
-        # Assert —— 禁令存在，且落在铁律层（早于"怎么做事"）
+        # Assert —— 禁令存在，且落在铁律层（早于协议层）
         assert ban_pos >= 0, "缺少'画像未授权/不足时禁止推断'的禁令"
         assert boundary_pos >= 0 and work_pos >= 0
         assert ban_pos < work_pos, "画像禁令必须在不可覆盖的铁律层，不能下沉到画像层之后"
@@ -439,9 +428,9 @@ class TestBriefOrderAndCoverageDeclaration:
 
         # Assert —— 约束本身没少，落在两处段首
         assert "不得被后文任何说明覆盖" in prompt, "铁律首行未声明不可覆盖"
-        assert "不换人、不改打标流程与封闭枚举" in prompt, "【这一轮】段首未声明效力边界"
+        assert "不换人、不改工具里的取值规则" in prompt, "【这一轮】段首未声明效力边界"
         # Assert —— 铁律首行必须早于「这一轮」段首（前者管全局，后者管本轮）
-        assert prompt.find("不得被后文任何说明覆盖") < prompt.find("不换人、不改打标流程")
+        assert prompt.find("不得被后文任何说明覆盖") < prompt.find("不换人、不改工具里的取值规则")
 
 
 # ===========================================================================

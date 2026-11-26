@@ -101,7 +101,7 @@ BRIEF_FIELDS: tuple[tuple[str, str], ...] = (
 # 旧实现是 317 字的收尾声明（COVERAGE_DECLARATION），用「完全不可推翻/可覆盖」
 # 四条逐项仲裁，并引用上文段名——段名一改就静默失效。这里只保留两个真正会
 # 被违反的约束：不许换人、不许改流程与封闭枚举。
-BRIEF_HEADER = "【这一轮】只改变这一轮的说法，不换人、不改打标流程与封闭枚举。"
+BRIEF_HEADER = "【这一轮】只改变这一轮的说法，不换人、不改工具里的取值规则。"
 
 # 旧 renderer 的标题与全部英文卡 ID：命中即说明旧路径/旧数据泄漏进 prompt。
 _LEAK_MARKERS: tuple[str, ...] = (

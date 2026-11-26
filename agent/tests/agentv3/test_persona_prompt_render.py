@@ -118,9 +118,9 @@ class TestPersonaIsTheFirstParagraph:
 class TestLayerOrderAndBriefSequence:
     """断言 B：层序与 brief 组内新序（heard→sure→sees→need→avoids→begins→how_much）。
 
-    档1 重写后层序：人格 →【铁律】→【怎么做事】→【打标】→【怎么回】→【记人（六维）】
+    档1 层序：人格 →【铁律】→【协议】
     →【关于对方】→【这一次的关系】→【这一轮】（七行合成一段）。
-    值域不进 sp（由工具 docstring 承担），sp 只留判定策略。
+    值域与判定都进工具 docstring；sp 只留铁律与协议（路由表/失败/回执）。
     """
 
     def test_declared_layer_order(self) -> None:
@@ -128,11 +128,7 @@ class TestLayerOrderAndBriefSequence:
         positions = [
             prompt.index(CARD_BY_ID["quiet-listener"].persona_prompt.strip()),
             prompt.index("【铁律】"),
-            prompt.index("【怎么说话】"),
-            prompt.index("【怎么做事】"),
-            prompt.index("【打标】"),
-            prompt.index("【怎么回】"),
-            prompt.index("【记人】"),
+            prompt.index("【协议】"),
             prompt.index("【关于对方】"),
             prompt.index("【这一次的关系】"),
             prompt.index(BRIEF_HEADER),
@@ -248,7 +244,7 @@ class TestEvidenceAnchorNeverLeaks:
         assert "【关于对方】" not in prompt
         assert "【这一次的关系】" not in prompt
         assert "【这一轮】" not in prompt
-        # 档1：静态基座以【记人】收尾；没有 317 字的「本轮说明的适用边界」元话语。
+        # 档1：静态基座以【协议】收尾；没有 317 字的「本轮说明的适用边界」元话语。
         # 不逐字断言末句——那是把文案当契约，改一句就红，没有守护价值。
         heads = [
             ln.split("】")[0] + "】"
@@ -256,7 +252,7 @@ class TestEvidenceAnchorNeverLeaks:
             if ln.startswith("【")
         ]
         assert heads[0] == "【铁律】"
-        assert heads[-1] == "【记人】"
+        assert heads[-1] == "【协议】"
         assert "本轮说明的适用边界" not in prompt
 
 

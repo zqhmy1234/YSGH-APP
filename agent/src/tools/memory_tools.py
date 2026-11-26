@@ -16,6 +16,7 @@ from typing import Any
 from langchain.tools import tool
 
 from clients.backend_client import BackendError, BackendUnavailable, get_backend_client
+from tools.receipt import render_collection_receipt, render_memory_receipt
 from tools.tag_rules import coerce_str_list, validate_collection_tags, validate_memory_tags
 from yishu import degradation
 from yishu.context import new_context, request_context
@@ -772,6 +773,11 @@ def save_memory(
     什么时候用：对方在讲自己的经历、想法、情绪、计划、反思。
     什么时候不用：外来的文章/帖子/截图 → 用 save_knowledge_collection。
 
+    分类怎么判：有事件主体和时间线 → 事件；只说感受 → 情绪；观点判断 → 想法；
+    说得出下一步的创意 → 灵感；主语是人 → 人物；主语是地方 → 地点；拿不准 → 待分类。
+    情绪混着取最强的一个，看不出来用「平静」。
+    主题一到两个：健康不含吃喝（吃喝归美食）；认知指观点与思考，不是心情。
+
     Args:
         content: 记忆原文，必填。
         category: 记忆分类七选一：情绪、事件、想法、灵感、人物、地点、待分类。
@@ -940,11 +946,18 @@ def save_memory(
             "topics": topics or [],
             "people": people,
             "location": location,
+            "receipt": render_memory_receipt(
+                content=content,
+                category=validated["category"],
+                mood=validated["mood"],
+                topics=topics,
+                people=people,
+                location=location,
+            ),
             "related_memories": related,
             "_hint": (
-                "回复用户时展示：✅已保存、📝内容、🏷️分类、💭情绪、📌主题、"
-                "👫同行(如有)、📍地点(如有)。如果有related_memories，自然地提及"
-                "相关历史记忆。严禁展示内容形式(content_format)与 entry_id。"
+                "把 receipt 字段原样附在回复最后一行；不要自己拼字段、不要改顺序、"
+                "不要输出 entry_id 或 content_format。有 related_memories 就自然提一句，最多一条。"
             ),
         },
         ensure_ascii=False,
@@ -1479,17 +1492,24 @@ def save_knowledge_collection(
                 {
                     "success": True,
                     "collection_id": item_id,
-                    "message": f"知识收藏已成功保存，ID: {item_id}",
+                    "message": "知识收藏已成功保存",
                     "content_type": validated["content_type"],
                     "title": title,
                     "topics": validated["topics"],
                     "mood": validated["mood"],
+                    "receipt": render_collection_receipt(
+                        title=title,
+                        content=content,
+                        content_type=validated["content_type"],
+                        topics=validated["topics"],
+                        mood=validated["mood"],
+                    ),
                     "related_collections": related_cols,
                     "related_memories": related_mems,
                     "_hint": (
-                        "回复用户时展示：✅已收藏、📝标题、🏷️类型、📌主题、💭情绪(如有)。"
-                        "如果有related_memories或related_collections，自然地提及相关历史"
-                        "内容。严禁展示content_format、collection_id。"
+                        "把 receipt 字段原样附在回复最后一行；不要自己拼字段、不要改顺序、"
+                        "不要输出 collection_id 或 content_format。"
+                        "有 related_memories 或 related_collections 就自然提一句，最多一条。"
                     ),
                 },
                 ensure_ascii=False,
