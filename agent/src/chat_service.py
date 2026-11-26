@@ -40,7 +40,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agents.agent import run_agent, run_agent_stream
 from lingqu_chat_model import active_model_info
-from storage.memory.memory_saver import close_memory_pool, current_checkpointer_kind
+from storage.memory.memory_saver import (
+    MemoryManager,
+    close_memory_pool,
+    current_checkpointer_kind,
+)
 from yishu import degradation
 from yishu.context import new_context, request_context
 from yishu.errors import classify_error
@@ -195,6 +199,11 @@ class ChatRequest(BaseModel):
     thread_id: str | None = Field(None, max_length=128, description="缺省=user_id（上游语义：按用户隔离上下文）")
     persona: PersonaInjection | None = Field(None, description="本轮角色卡快照；只追加注入，不重建角色卡")
     response_brief: ResponseBriefInjection | None = Field(None, description="本轮回应说明；每请求独立")
+    # 第 6 项（五层传递链第 3 层）：由 backend 内部代发的正规聊天端点注入。
+    # 旧调用方不发 ⇒ 三个默认值保证行为逐字不变。
+    care_observation: bool = Field(False, description="这条消息是系统转述的情绪观察，不是用户亲口说的")
+    crisis_level: str | None = Field(None, description="信号写入点当场判定的危机等级 t1/t2/t3")
+    cadence_tier: str | None = Field(None, description="递减档位 normal/light/companion")
 
 
 def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
@@ -203,6 +212,8 @@ def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
     * ``ctx.extra["persona"]`` 只含 prompt 可见字段（prompt_view / note / digest）；
     * ``ctx.extra["role_id"|"version"|"brief_id"|"message_id"]`` 是侧信道，
       供审计与 evidence 使用，装配器签名里没有它们的入口；
+    * 第 6 项：``ctx.extra["care_observation"]`` / ``["crisis_level"]`` /
+      ``["cadence_tier"]`` 供 prompt_layers 的 care 分支读取（键名固定，勿改）；
     * 旧调用方仍可发顶层 role_id / role_card_text：人设段照读，但 ID 不渲染。
     """
     brief = req.response_brief
@@ -257,6 +268,9 @@ def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
             "brief_id": brief_id,
             "message_id": message_id,
         },
+        care_observation=bool(req.care_observation),
+        crisis_level=req.crisis_level,
+        cadence_tier=req.cadence_tier,
     )
 
 
@@ -511,6 +525,29 @@ def health() -> HealthResponse:
         backend_base_url=(os.getenv("AGENT_BACKEND_BASE_URL") or "http://127.0.0.1:8010").strip().rstrip("/"),
         degradation=degradation.snapshot(),
     )
+
+
+@app.delete("/internal/checkpoints/{user_id}")
+def delete_user_checkpoints(
+    user_id: str,
+    x_agent_token: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """账号注销时清除该用户全部 agent checkpoint（第 6 项 v6 / 大修 #15）。
+
+    鉴权复用 `X-Agent-Token`（与 `/v1/chat` 同一把 `AGENT_SERVICE_TOKEN`），
+    仅 backend 的内部清理流程可达。thread_id 归属由 `validate_user_id` 与
+    `MemoryManager.delete_threads_for_user` 的前缀匹配共同保证，不信任路径参数原文。
+
+    MemorySaver 降级时回 **200 + `{"degraded": true}`**（无持久化数据可删，如实标注），
+    绝不静默回 `{"deleted": 0}` 假装成功；真 PG 删除失败同样 degraded=true。
+    """
+    _require_token(x_agent_token)
+    safe_user_id = validate_user_id(user_id)
+    # 必须走 MemoryManager 单例（持有连接池 + delete_threads_for_user）；
+    # get_memory_saver() 返回的是 BaseCheckpointSaver，没有批量删除方法。
+    degraded, deleted = MemoryManager().delete_threads_for_user(safe_user_id)
+    log_audit("checkpoint_purge", user_id=safe_user_id, threads=deleted, degraded=degraded)
+    return {"deleted": deleted, "degraded": degraded}
 
 
 @app.post("/v1/chat", response_model=ChatResponse)

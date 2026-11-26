@@ -305,6 +305,53 @@
         ]
       }
     },
+    "/api/v1/contents/batch": {
+      "post": {
+        "tags": [
+          "contents"
+        ],
+        "summary": "Batch Import Contents",
+        "description": "历史批量入库（功能清单第 11 项 · 非备份恢复导入）。\n\n与 POST /import（第 16 项六段 JSON 备份恢复）是两回事：本端点收内容元数据\n列表，逐条复用 create_content 的幂等/护栏/去重/入队逻辑（不造第二套），\n全批落库后跑一次 L0–L3 full 聚合。\n\n- 单条失败（重复/敏感/非法）只记入结果，不中断整批\n- client_generated_id 幂等：已存在的条目计 skipped，不重复入库\n- run_aggregation=false 便于分批导入后手动触发一次聚合",
+        "operationId": "batch_import_contents_api_v1_contents_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_BatchImportResult_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/contents": {
       "post": {
         "tags": [
@@ -2228,6 +2275,53 @@
         }
       }
     },
+    "/api/v1/import": {
+      "post": {
+        "tags": [
+          "export"
+        ],
+        "summary": "Import User Data",
+        "description": "导入本系统导出的 JSON 数据（用户备份/迁移）。\n\n- 幂等：已存在的 id 跳过，重复导入不产生副本\n- 归属强制：所有行归当前登录用户，payload 里的 user_id_hashed 不改归属\n- 敏感项重加密：导出里的明文 topic 经 encrypt_topic 重新生成密文+盲索引\n- 整批事务：任一段失败全部回滚",
+        "operationId": "import_user_data_api_v1_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/asr/transcribe": {
       "post": {
         "tags": [
@@ -2495,6 +2589,105 @@
         ]
       }
     },
+    "/api/v1/echo/preference": {
+      "get": {
+        "tags": [
+          "echo"
+        ],
+        "summary": "Echo Preference Get",
+        "description": "读回响设置（缺行时返回建表默认，不写库）。",
+        "operationId": "echo_preference_get_api_v1_echo_preference_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_EchoPreferenceOut_"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "echo"
+        ],
+        "summary": "Echo Preference Put",
+        "description": "写回响设置：字段白名单（enabled/quiet_start/quiet_end/max_per_day），用户隔离。\n\nchannels 与 role_visibility 不接受写入：前者服务端白名单，后者 B8 家庭域预留。",
+        "operationId": "echo_preference_put_api_v1_echo_preference_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EchoPreferenceIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_EchoPreferenceOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/echo/compare": {
+      "get": {
+        "tags": [
+          "echo"
+        ],
+        "summary": "Echo Compare",
+        "description": "同场景跨年对比（第 14 项 A）：复用去年今日八闸候选 + 今年 ±3 天照片。\n\n不写 EchoHistory、不消耗当天回响名额；无配对返回 data=null，端侧不显示入口。",
+        "operationId": "echo_compare_api_v1_echo_compare_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Union_EchoCompareOut__NoneType__"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/echo/today": {
       "get": {
         "tags": [
@@ -2527,7 +2720,7 @@
           "echo"
         ],
         "summary": "Echo Dismiss",
-        "description": "划掉不再出现（R4#15 幂等：同内容已划掉 → 直接返回成功，不重复落 dismiss 记录）\n\n幂等键 = (user_id, fingerprint)；content_id 经确定性指纹（uuid5）稳定映射，\n重复 dismiss 不再叠加 EchoHistory 行（不重复计数）。",
+        "description": "划掉不再出现（幂等承诺由 EchoPort 适配器保证，见 DbEchoAdapter.dismiss）\n\ncontent_id 必须是当前用户未删除的内容（IDOR 防护：非本人/已删 → 404）。",
         "operationId": "echo_dismiss_api_v1_echo__content_id__dismiss_post",
         "security": [
           {
@@ -2552,6 +2745,307 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiResponse_EchoDismissOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/trust/consents": {
+      "get": {
+        "tags": [
+          "trust"
+        ],
+        "summary": "Consents Get",
+        "operationId": "consents_get_api_v1_trust_consents_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ConsentListOut_"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "trust"
+        ],
+        "summary": "Consents Put",
+        "operationId": "consents_put_api_v1_trust_consents_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsentSetIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/trust/vault": {
+      "get": {
+        "tags": [
+          "trust"
+        ],
+        "summary": "Vault List",
+        "operationId": "vault_list_api_v1_trust_vault_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_VaultItemOut__"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/trust/vault/lock": {
+      "post": {
+        "tags": [
+          "trust"
+        ],
+        "summary": "Vault Lock",
+        "operationId": "vault_lock_api_v1_trust_vault_lock_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VaultLockIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/trust/vault/unlock": {
+      "post": {
+        "tags": [
+          "trust"
+        ],
+        "summary": "Vault Unlock",
+        "operationId": "vault_unlock_api_v1_trust_vault_unlock_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VaultUnlockIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/trust/vault/{content_id}/token": {
+      "get": {
+        "tags": [
+          "trust"
+        ],
+        "summary": "Vault Token",
+        "operationId": "vault_token_api_v1_trust_vault__content_id__token_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "content_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Content Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_VaultTokenOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/trust/audit": {
+      "get": {
+        "tags": [
+          "trust"
+        ],
+        "summary": "Audit List",
+        "operationId": "audit_list_api_v1_trust_audit_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Action"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_AuditListOut_"
                 }
               }
             }
@@ -4558,6 +5052,68 @@
         "type": "object",
         "title": "ApiResponse[AsrTranscribeResponse]"
       },
+      "ApiResponse_AuditListOut_": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AuditListOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[AuditListOut]"
+      },
+      "ApiResponse_BatchImportResult_": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BatchImportResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[BatchImportResult]"
+      },
       "ApiResponse_CapsuleDeleteOut_": {
         "properties": {
           "code": {
@@ -4775,6 +5331,37 @@
         "type": "object",
         "title": "ApiResponse[ClassifyJobQueued]"
       },
+      "ApiResponse_ConsentListOut_": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConsentListOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[ConsentListOut]"
+      },
       "ApiResponse_ContentDeleteOut_": {
         "properties": {
           "code": {
@@ -4898,6 +5485,37 @@
         },
         "type": "object",
         "title": "ApiResponse[EchoDismissOut]"
+      },
+      "ApiResponse_EchoPreferenceOut_": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EchoPreferenceOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[EchoPreferenceOut]"
       },
       "ApiResponse_EchoTodayOut_": {
         "properties": {
@@ -5767,6 +6385,37 @@
         "type": "object",
         "title": "ApiResponse[TrashClearOut]"
       },
+      "ApiResponse_Union_EchoCompareOut__NoneType__": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EchoCompareOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[Union[EchoCompareOut, NoneType]]"
+      },
       "ApiResponse_UploadChunkOut_": {
         "properties": {
           "code": {
@@ -5921,6 +6570,37 @@
         },
         "type": "object",
         "title": "ApiResponse[UserMeOut]"
+      },
+      "ApiResponse_VaultTokenOut_": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VaultTokenOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[VaultTokenOut]"
       },
       "ApiResponse_WechatBindOut_": {
         "properties": {
@@ -6390,6 +7070,41 @@
         "type": "object",
         "title": "ApiResponse[list[TrashItemOut]]"
       },
+      "ApiResponse_list_VaultItemOut__": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/VaultItemOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[list[VaultItemOut]]"
+      },
       "ArbitrateJobOut": {
         "properties": {
           "job_id": {
@@ -6705,6 +7420,188 @@
         ],
         "title": "AsrTranscribeResponse",
         "description": "转写结果（真实、空白语音与开发 mock 同构）\n\n- outcome: succeeded / no_speech / mock\n- channel: funasr / sensevoice / local_vad / mock\n- emotion: 声学情绪（开心/难过/生气/惊讶/恐惧/厌恶/平静），B5-c 情绪关怀分层触发依据；null=未测得（D-16）\n- guardrail: 内容安全审核结论（fail-safe：真实模式下不可用默认拦截）"
+      },
+      "AuditItemOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "detail": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Detail"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "action",
+          "detail",
+          "created_at"
+        ],
+        "title": "AuditItemOut"
+      },
+      "AuditListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AuditItemOut"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "AuditListOut"
+      },
+      "BatchImportItemResult": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "client_generated_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Generated Id"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "content_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Id"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "ok"
+        ],
+        "title": "BatchImportItemResult",
+        "description": "单条入库结果：成功返回 content_id，失败返回原因（不阻断整批）"
+      },
+      "BatchImportRequest": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ContentCreate"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Items"
+          },
+          "run_aggregation": {
+            "type": "boolean",
+            "title": "Run Aggregation",
+            "description": "入库后是否触发 L0–L3 全量聚合（默认开；关掉便于分批导入后一次性聚合）",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "BatchImportRequest",
+        "description": "历史批量入库（功能清单第 11 项 · 与第 16 项备份恢复导入不同）。\n\n一次提交多条内容元数据（阶段 1 只收元数据，媒体字节另走 upload 端点）；\n逐条复用 POST /contents 的幂等/护栏/去重逻辑；全批落库后跑一次 L0–L3 full 聚合。"
+      },
+      "BatchImportResult": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "created": {
+            "type": "integer",
+            "title": "Created"
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BatchImportItemResult"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "aggregation": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Aggregation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "created",
+          "skipped",
+          "failed",
+          "items"
+        ],
+        "title": "BatchImportResult"
       },
       "Body_complete_upload_api_v1_upload_complete_post": {
         "properties": {
@@ -7275,6 +8172,42 @@
             },
             "type": "array",
             "title": "Attachments"
+          },
+          "hidden": {
+            "type": "boolean",
+            "title": "Hidden",
+            "description": "系统代发消息：用户页不可见，仅 agent 上下文保留",
+            "default": false
+          },
+          "care_observation": {
+            "type": "boolean",
+            "title": "Care Observation",
+            "description": "系统转述的情绪观察（非用户亲口）",
+            "default": false
+          },
+          "crisis_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Crisis Level",
+            "description": "内部信号已判定的危机级别（t1/t2/t3）"
+          },
+          "cadence_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cadence Tier",
+            "description": "递减档位：normal/light/companion"
           }
         },
         "type": "object",
@@ -7580,6 +8513,86 @@
         ],
         "title": "ClientEventItem",
         "description": "端侧 L1 事件（S-SY-1：client_event_id 幂等键）\n\n端侧 ST-DBSCAN（B3-6 端侧 L0/L1 真值）产出的日卡片事件；\n云侧只做归属校验 + 落库 + L2/L3 候选（caption/CI 打标已在 _process_photo）。"
+      },
+      "ConsentItemOut": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "granted": {
+            "type": "boolean",
+            "title": "Granted"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scope",
+          "label",
+          "state",
+          "granted"
+        ],
+        "title": "ConsentItemOut"
+      },
+      "ConsentListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConsentItemOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": "关闭授权不影响已生成内容，仅阻止后续使用"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "ConsentListOut"
+      },
+      "ConsentSetIn": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "title": "Scope",
+            "description": "合法值：family_share, model_training, personalization, research_analysis, support_access"
+          },
+          "granted": {
+            "type": "boolean",
+            "title": "Granted"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scope",
+          "granted"
+        ],
+        "title": "ConsentSetIn"
       },
       "ContentCreate": {
         "properties": {
@@ -8245,6 +9258,57 @@
         "title": "DeviceLoginRequest",
         "description": "设备码登录（内测期临时通道 · 2026-09-21）：客户端设备唯一标识 → 自助建档。\n\n门控：`ALLOW_DEVICE_LOGIN=false`（默认）时端点返回 501 AUTH_014，不静默降级。\ndevice_id 长度上限与 WechatLoginRequest.device_id 对齐（64），两者都是设备标识字段。"
       },
+      "EchoCompareOut": {
+        "properties": {
+          "past": {
+            "$ref": "#/components/schemas/EchoComparePhoto"
+          },
+          "current": {
+            "$ref": "#/components/schemas/EchoComparePhoto"
+          }
+        },
+        "type": "object",
+        "required": [
+          "past",
+          "current"
+        ],
+        "title": "EchoCompareOut",
+        "description": "同场景跨年对比（功能清单第 14 项 A）；无配对时 data=null"
+      },
+      "EchoComparePhoto": {
+        "properties": {
+          "content_id": {
+            "type": "string",
+            "title": "Content Id"
+          },
+          "taken_at": {
+            "type": "string",
+            "title": "Taken At"
+          },
+          "place": {
+            "type": "string",
+            "title": "Place"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "photo_url": {
+            "type": "string",
+            "title": "Photo Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content_id",
+          "taken_at",
+          "place",
+          "text",
+          "photo_url"
+        ],
+        "title": "EchoComparePhoto",
+        "description": "跨年对比中的一张照片（签名 URL 15 分钟有效）"
+      },
       "EchoDismissOut": {
         "properties": {
           "dismissed": {
@@ -8263,6 +9327,101 @@
         ],
         "title": "EchoDismissOut",
         "description": "回响划掉出参（POST /api/v1/echo/{content_id}/dismiss）"
+      },
+      "EchoPreferenceIn": {
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "quiet_start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{2}:\\d{2}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quiet Start"
+          },
+          "quiet_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{2}:\\d{2}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quiet End"
+          },
+          "max_per_day": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Per Day"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "EchoPreferenceIn",
+        "description": "回响用户设置入参（PUT /api/v1/echo/preference）"
+      },
+      "EchoPreferenceOut": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "quiet_start": {
+            "type": "string",
+            "title": "Quiet Start"
+          },
+          "quiet_end": {
+            "type": "string",
+            "title": "Quiet End"
+          },
+          "max_per_day": {
+            "type": "integer",
+            "title": "Max Per Day"
+          },
+          "channels": {
+            "type": "string",
+            "title": "Channels"
+          },
+          "role_visibility": {
+            "type": "string",
+            "title": "Role Visibility",
+            "default": "owner_only"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "quiet_start",
+          "quiet_end",
+          "max_per_day",
+          "channels"
+        ],
+        "title": "EchoPreferenceOut",
+        "description": "回响用户设置出参（GET /api/v1/echo/preference）\n\nrole_visibility 为 B8 家庭域预留占位：当前恒 'owner_only'，不参与闸判定。"
       },
       "EchoTodayOut": {
         "properties": {
@@ -9818,6 +10977,63 @@
             "type": "object",
             "title": "Trace",
             "description": "命中字段/事件/标签解释，RET-016"
+          },
+          "evidence_id": {
+            "type": "string",
+            "title": "Evidence Id",
+            "description": "可回指原文的证据 id（message_id / entry_id）",
+            "default": ""
+          },
+          "channel": {
+            "type": "string",
+            "title": "Channel",
+            "description": "命中通道 dense/sparse/keyword/ledger/time",
+            "default": ""
+          },
+          "snippet": {
+            "type": "string",
+            "title": "Snippet",
+            "description": "原文片段，供 SSE final 回指",
+            "default": ""
+          },
+          "cite_as": {
+            "type": "string",
+            "title": "Cite As",
+            "description": "原文列 S1../摘要列 W1..",
+            "default": ""
+          },
+          "source_kind": {
+            "type": "string",
+            "title": "Source Kind",
+            "description": "original=原文列 / summary=摘要列",
+            "default": "original"
+          },
+          "entry_id": {
+            "type": "string",
+            "title": "Entry Id",
+            "description": "canonical memory entry id（m_<12hex>）",
+            "default": ""
+          },
+          "column": {
+            "type": "string",
+            "title": "Column",
+            "description": "所属列：S=原文 / W=摘要",
+            "default": "S"
+          },
+          "rrf_score": {
+            "type": "number",
+            "title": "Rrf Score",
+            "default": 0.0
+          },
+          "rrf_rank": {
+            "type": "integer",
+            "title": "Rrf Rank",
+            "default": 0
+          },
+          "time_weight": {
+            "type": "number",
+            "title": "Time Weight",
+            "default": 1.0
           }
         },
         "type": "object",
@@ -9939,6 +11155,78 @@
             "title": "Offset",
             "description": "跳过排序结果的前 N 条（0=第一页）",
             "default": 0
+          },
+          "alternates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Alternates",
+            "description": "查询改写；每个 alternate 独立一票，最多 6 个"
+          },
+          "layers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Layers",
+            "description": "召回层：narrative=原文列 S / fact_claim=摘要列 W"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "evidence",
+              "overview",
+              "person",
+              "time"
+            ],
+            "title": "Mode",
+            "default": "evidence"
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "event_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event From"
+          },
+          "event_to": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event To"
+          },
+          "sensitivity_mode": {
+            "type": "string",
+            "enum": [
+              "observation",
+              "enforced"
+            ],
+            "title": "Sensitivity Mode",
+            "default": "observation"
           }
         },
         "type": "object",
@@ -9983,7 +11271,7 @@
           "has_more": {
             "type": "boolean",
             "title": "Has More",
-            "description": "true = 本次取数窗口被占满，后面**可能**还有（再取会把 offset 加上本页条数）；false = 已到候选池末尾",
+            "description": "true = 本次取数窗口被占满，后面可能还有；false = 已到候选池末尾",
             "default": false
           },
           "latency_ms": {
@@ -9993,6 +11281,89 @@
           "degraded": {
             "type": "boolean",
             "title": "Degraded",
+            "default": false
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "grounded",
+              "partial",
+              "empty",
+              "degraded",
+              "unavailable"
+            ],
+            "title": "Status",
+            "default": "grounded"
+          },
+          "gap": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Gap"
+          },
+          "gaps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Gaps",
+            "description": "gap 的兼容别名（shared 契约名）"
+          },
+          "clarify": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clarify",
+            "description": "歧义查询的澄清问句（非硬猜/非空结果）"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          },
+          "summaries": {
+            "items": {
+              "$ref": "#/components/schemas/SearchHit"
+            },
+            "type": "array",
+            "title": "Summaries",
+            "description": "摘要列 W1..（独立排序截断）"
+          },
+          "layers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Layers"
+          },
+          "trace": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Trace"
+          },
+          "relaxed": {
+            "type": "boolean",
+            "title": "Relaxed",
+            "default": false
+          },
+          "event_hit_count": {
+            "type": "integer",
+            "title": "Event Hit Count",
+            "default": 0
+          },
+          "sensitive_filtered": {
+            "type": "boolean",
+            "title": "Sensitive Filtered",
+            "description": "T32 敏感观察期是否过滤了敏感层",
             "default": false
           }
         },
@@ -10827,6 +12198,103 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VaultItemOut": {
+        "properties": {
+          "content_id": {
+            "type": "string",
+            "title": "Content Id"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "granted_roles": {
+            "items": {},
+            "type": "array",
+            "title": "Granted Roles"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content_id",
+          "created_at"
+        ],
+        "title": "VaultItemOut"
+      },
+      "VaultLockIn": {
+        "properties": {
+          "content_id": {
+            "type": "string",
+            "title": "Content Id"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "content_id"
+        ],
+        "title": "VaultLockIn"
+      },
+      "VaultTokenOut": {
+        "properties": {
+          "content_id": {
+            "type": "string",
+            "title": "Content Id"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content_id",
+          "key"
+        ],
+        "title": "VaultTokenOut"
+      },
+      "VaultUnlockIn": {
+        "properties": {
+          "content_id": {
+            "type": "string",
+            "title": "Content Id"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "content_id",
+          "key"
+        ],
+        "title": "VaultUnlockIn"
       },
       "VoiceInfo": {
         "properties": {

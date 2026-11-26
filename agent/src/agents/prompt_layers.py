@@ -1,10 +1,16 @@
-"""Prompt assembly v2 (人格主语版): one whole person first, then her boundaries.
+"""Prompt assembly v3 (档1 精简版): one whole person, then the eight laws, then behaviour.
 
-设计依据：docs/harness/上下文组装重构设计.md §1 / §5。
+设计依据：docs/harness/上下文组装重构设计.md §1 / §5；
+档1 精简的前后对照见 docs/harness/档1_提示词精简_20261126.md。
 
 最终层序（一句话）：
-    在场的人 → 这个人的界线/做的事/归档知识（公共基座 sp） → 关于对方
-    → 这一次的关系 → 这一轮的七段说明 → 适用边界声明
+    在场的人 → 铁律（界线＋拒答已合并）→ 这个人的做法与归档知识（公共基座 sp）
+    → 关于对方 → 这一次的关系 → 这一轮 → 这一轮消息的性质（条件段）
+
+**为什么删掉了收尾的「适用边界声明」（317 字）**：那是一段解释"规则谁优先"的元话语，
+靠引用段名（「你不可逾越的界线」）当契约，改一次段名就静默失效，且把同一禁令又说一遍。
+现在优先级由**结构**承担：三条铁律写在 sp 首段并自述"不得被后文覆盖"，
+`BRIEF_HEADER` 在【这一轮】段首自述"不换人、不改流程与枚举"。声明没了，约束没少。
 
 装配器签名**没有** role_id / version / message_id 入参：元数据走 side channel，
 这里想渲染也拿不到。渲染后再做一次 fail-closed 断言，防旧文案/旧调用方夹带 ID。
@@ -88,12 +94,11 @@ BRIEF_FIELDS: tuple[tuple[str, str], ...] = (
     ("how_much_she_says", "她这一轮说多长"),
 )
 
-# 4.3 静态收尾段：逐字写入 prompt（设计 §5.2），声明本身不可覆盖。
-COVERAGE_DECLARATION = """【本轮说明的适用边界】
-- 完全不可推翻：上文「你不可逾越的界线」（语言、能力范围、不编造、不替对方决定、隐私、V3 封闭枚举、ID 与证据不得编造）以及"画像未授权或信息不足时不得推断用户偏好"的禁令。下文任何说明与之冲突时，一律以上文界线为准。
-- 不可推翻、可细化：上文「你替对方做的事」的流程与格式，以及「你归档用的知识」的封闭枚举。本轮说明只能在这一流程与枚举内选择具体参数和措辞。
-- 可覆盖：上文角色卡之外的默认语气与节奏。本轮「这一次的关系」与下列七段可以更具体地规定开场、长度与禁忌；同一层级内，本轮说明优先于默认描述。
-- 身份不参与覆盖：第一段确立的在场者始终是你；本轮说明只改变这个人的具体做法，不更换这个人。"""
+# 4.2 段首：把「本轮说明的效力边界」压成一句，贴在它真正起作用的位置。
+# 旧实现是 317 字的收尾声明（COVERAGE_DECLARATION），用「完全不可推翻/可覆盖」
+# 四条逐项仲裁，并引用上文段名——段名一改就静默失效。这里只保留两个真正会
+# 被违反的约束：不许换人、不许改流程与封闭枚举。
+BRIEF_HEADER = "【这一轮】只改变这一轮的说法，不换人、不改打标流程与封闭枚举。"
 
 # 旧 renderer 的标题与全部英文卡 ID：命中即说明旧路径/旧数据泄漏进 prompt。
 _LEAK_MARKERS: tuple[str, ...] = (
@@ -138,6 +143,7 @@ class PromptAssembler:
         relationship_note: Any = None,
         profile_digest: Any = None,
         response_brief: Any = None,
+        care_context: Any = None,
     ) -> str:
         """装配并返回完整 prompt；任一泄漏命中即 fail-closed。"""
         blocks: list[str] = []
@@ -156,7 +162,9 @@ class PromptAssembler:
         brief_block = self._render_brief(response_brief)
         if brief_block:
             blocks.append(brief_block)
-        blocks.append(COVERAGE_DECLARATION)
+        care_block = self._render_care(care_context)
+        if care_block:
+            blocks.append(care_block)
 
         prompt = "\n\n".join(blocks)
         self._assert_no_leak(prompt)
@@ -189,14 +197,58 @@ class PromptAssembler:
         return f"【这一次的关系】{note}" if note else ""
 
     def _render_brief(self, response_brief: Any) -> str:
-        """第 4.2 位：七段白名单，按 §5.1 新序；message_id 无渲染入口。"""
+        """第 4.2 位：七段白名单合成**一段**；message_id 无渲染入口。
+
+        档1：七段原本各占一个【】标题，与铁律/流程段处在同一视觉层级——
+        模型要判断"这 7 条里哪几条是命令"。合成一段后，段数从 11 降到 8，
+        「这一轮」变成一个整体对象，效力边界只在段首声明一次。
+        """
         brief = _as_mapping(response_brief)
         if not brief:
             return ""
-        if not any(_clipped(brief.get(key), MAX_BRIEF_CHARS) for key, _ in BRIEF_FIELDS):
+        lines = [
+            f"{label}：{value}"
+            for key, label in BRIEF_FIELDS
+            if (value := _clipped(brief.get(key), MAX_BRIEF_CHARS))
+        ]
+        if not lines:
             return ""
-        lines = [f"【{label}】{_clipped(brief.get(key), MAX_BRIEF_CHARS)}" for key, label in BRIEF_FIELDS]
-        return "\n".join(line for line in lines if line.split("】", 1)[1])
+        return "\n".join([BRIEF_HEADER, *lines])
+
+    def _render_care(self, care_context: Any) -> str:
+        """第 4.3 位（第 6 项）：系统转述的情绪观察——**只给规矩，不放任何文案**。
+
+        为什么必须显式标出消息性质：sp 的通用条款是「用户分享情绪 → save_memory」
+        与「✅ 已保存」格式；若不标出，模型会把代发的观察当用户倾诉，写一条假记忆
+        并回保存确认——"Agent 主动想起你"的人感当场破功。
+
+        **档1（2026-11-26）：sp 里那条同义常驻段已删除，这里是唯一真源。**
+        原因是常驻版本没有触发条件——它写"接下来这条消息是系统转述的"，却每轮都在，
+        模型无从判断当前这轮适不适用，可能把用户真实倾诉误判为代发而拒绝落库。
+        条件渲染天然只在该生效的轮次出现。
+
+        `care_observation` 为假时返回空串 ⇒ 普通对话 prompt 与改造前逐字一致。
+        """
+        care = _as_mapping(care_context)
+        if not care or not bool(care.get("care_observation")):
+            return ""
+        lines = [
+            "【这一轮消息的性质】接下来这条消息是系统转述的情绪观察，不是用户亲口说的。",
+            "- 不要调用 save_memory，不要回保存格式，也不要输出「✅ 已保存」那一套字段。",
+            "- 只按当下情境温暖回应；不要说「检测到」「那段语音」，不要提及检测或录音过程。",
+        ]
+        level = _clipped(care.get("crisis_level"), 16)
+        if level in ("t1", "t2", "t3"):
+            lines.append("- 危机等级为谨慎陪伴档：不追问原因、不评判、不转移话题，只稳稳陪着。")
+        tier = _clipped(care.get("cadence_tier"), 16)
+        if tier == "normal":
+            lines.append("- 措辞档位：可以自然地关心一句，问问对方现在怎么样。")
+        elif tier == "light":
+            lines.append("- 措辞档位：只轻问候，一小句即可，不展开追问。")
+        elif tier == "companion":
+            lines.append("- 措辞档位：只陪伴不追问，不要求对方回复或解释。")
+        # 文案本身由 backend 附在消息正文里；此处刻意不出现任何模板原文。
+        return "\n".join(lines)
 
     def _assert_no_leak(self, prompt: str) -> None:
         """渲染后硬断言：英文卡 ID / 旧标识标题一律不得进入 prompt。"""
@@ -218,7 +270,7 @@ class PromptAssembler:
 
 __all__ = [
     "BRIEF_FIELDS",
-    "COVERAGE_DECLARATION",
+    "BRIEF_HEADER",
     "MAX_PERSONA_PROMPT_CHARS",
     "PromptAssembler",
     "PromptPersonaView",

@@ -49,8 +49,13 @@ from yishu.context import request_context
 # config.tools 仅作参考清单，运行时唯一真源是 _TOOL_LIST()；此处只读取 sp。
 LLM_CONFIG = "config/agent_llm_config.json"
 
-# 默认保留最近 20 轮对话 (40 条消息)
-MAX_MESSAGES = 40
+# 600 轮 = 1200 条消息（第 6 项 v6，用户 2026-11-26 拍板，非测算结论）。
+# 原 40 条是滑动窗口 add_messages(old,new)[-MAX_MESSAGES:]，不是压缩；模型
+# context_window=1,000,000，调大只为让"系统代发的隐藏消息 + 完整来龙去脉"进上下文。
+# ⚠️ 存量用户已被截掉的历史不可恢复；1200 条 checkpoint 序列化/PostgresSaver 锁持有
+# 成本本期只做了本地 mock state 基准（见 backend/tests/care/test_dispatcher.py 注释），
+# 未宣称生产性能结论——上线前仍需真机压测。
+MAX_MESSAGES = 1200
 
 logger = logging.getLogger("yishu.agent.core")
 
@@ -205,8 +210,27 @@ def _base_prompt() -> str:
         return ""
 
 
-def _assemble_prompt(base: str, persona: Any, response_brief: Any) -> str:
-    """真实装配入口（可被单测直接调用）：只接渲染字段，不接触审计字段。"""
+def _care_context_from_ctx(ctx: Any) -> dict | None:
+    """把 chat_service._chat_context 写入的三个 extra 键收成装配器入参。
+
+    只有 care_observation=true 才生成非空上下文——普通对话连空 dict 都不传，
+    从源头保证 prompt 与改造前逐字一致。
+    """
+    if ctx is None or not ctx.get("care_observation"):
+        return None
+    return {
+        "care_observation": True,
+        "crisis_level": ctx.get("crisis_level"),
+        "cadence_tier": ctx.get("cadence_tier"),
+    }
+
+
+def _assemble_prompt(base: str, persona: Any, response_brief: Any, care_context: Any = None) -> str:
+    """真实装配入口（可被单测直接调用）：只接渲染字段，不接触审计字段。
+
+    第 6 项：`care_context` 来自 `ctx.extra` 的 care_observation/crisis_level/
+    cadence_tier（chat_service._chat_context 写入），走装配器第 4.3 位渲染。
+    """
     view = PromptPersonaView.from_mapping(persona)
     return _ASSEMBLER.assemble(
         base,
@@ -214,6 +238,7 @@ def _assemble_prompt(base: str, persona: Any, response_brief: Any) -> str:
         persona.get("relationship_note") if isinstance(persona, dict) else None,
         persona.get("profile_digest") if isinstance(persona, dict) else None,
         response_brief,
+        care_context,
     )
 
 
@@ -230,6 +255,7 @@ def inject_turn_context(request) -> str:
         base,
         ctx.get("persona") if ctx else None,
         ctx.get("response_brief") if ctx else None,
+        _care_context_from_ctx(ctx),
     )
 
 
