@@ -79,15 +79,13 @@ class ProfileSensitive(Base):
 
     __tablename__ = "profile_sensitive"
     __table_args__ = (
-        UniqueConstraint("user_id", "topic", name="profile_sensitive_user_id_topic_key"),
         UniqueConstraint("user_id", "topic_hash", name="profile_sensitive_user_id_topic_hash_key"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     user_id: Mapped[str] = mapped_column(UUID(as_uuid=False), index=True)
-    # Retained for one rollout as rollback data. Never written by new code;
-    # remove with a separate migration after the encrypted path is verified.
-    legacy_topic: Mapped[str | None] = mapped_column("topic", String, nullable=True)
+    # 旧明文 topic 列已在 t32b4c5d6e7f8 迁移中删除；下面的 topic 是加密 property，
+    # 只读 topic_enc 并通过 blind index（topic_hash）去重，上层调用方无需改动。
     topic_enc: Mapped[str] = mapped_column(Text, nullable=False)
     topic_hash: Mapped[str] = mapped_column(String(64), nullable=False)
 

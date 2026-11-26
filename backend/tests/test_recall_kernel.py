@@ -6,7 +6,7 @@
   * 时间只加权不过滤（真库 ±30d 两条都在候选集、旧条目 time_weight∈(0,1)、类型仍硬过滤）
   * 三态 + gap code：通道失败 → partial；empty 只在原文列真查过且通道无失败时
   * clarify：歧义问句；有锚点不插
-  * 敏感观察期：默认 observation 过滤敏感条目，sensitive_filtered=true
+  * 敏感放行后：默认 enforced 放行敏感条目；显式 observation 仍过滤并打标
   * 每条命中带 evidence_id / channel / snippet / entry_id
 
 真库用例连接串（J2 报告 §环境判定）：
@@ -408,8 +408,8 @@ def test_time_is_weight_not_hard_filter_and_type_is_still_hard(ledger_db):
         db.commit()
 
 
-def test_sensitive_observation_filters_entries_and_marks_flag(ledger_db, stub_vector_only):
-    """默认 observation 过滤敏感条目；enforced 放行；命中带完整溯源字段。"""
+def test_sensitive_enforced_by_default_and_observation_still_filters(ledger_db, stub_vector_only):
+    """放行后默认 enforced 放行敏感条目；显式 observation 仍过滤并打标。"""
     from app.db.models.memory import MemoryEntry
 
     db, uid = ledger_db
@@ -425,21 +425,25 @@ def test_sensitive_observation_filters_entries_and_marks_flag(ledger_db, stub_ve
     ]
     db.add_all(entries)
     db.commit()
-    assert SearchQuery(q=token).sensitivity_mode == "observation"
+    assert SearchQuery(q=token).sensitivity_mode == "enforced"
 
     q = SearchQuery(q=f"去年 {token}")  # 时间锚点，不触发 clarify
-    obs = RecallKernel(db, user_id=uid).search(q)
+    enforced = RecallKernel(db, user_id=uid).search(q)
+    assert enforced.sensitive_filtered is False
+    assert len(enforced.hits) == 2, (
+        f"默认 enforced 两条都进候选；status={enforced.status} gap={enforced.gap} "
+        f"trace={enforced.trace} summaries={len(enforced.summaries)}"
+    )
+    assert {hit.entry_id for hit in enforced.hits} == {entries[0].entry_id, entries[1].entry_id}
+
+    obs = RecallKernel(db, user_id=uid).search(
+        q.model_copy(update={"sensitivity_mode": "observation"})
+    )
     assert obs.sensitive_filtered is True
     assert len(obs.hits) == 1, (
-        f"观察期只放行 normal 条目；status={obs.status} gap={obs.gap} "
+        f"显式 observation 只放行 normal 条目；status={obs.status} gap={obs.gap} "
         f"trace={obs.trace} summaries={len(obs.summaries)}"
     )
     assert obs.hits[0].entry_id == entries[0].entry_id
     assert obs.hits[0].evidence_id == "ev-normal"
     assert obs.hits[0].channel == "ledger" and token in obs.hits[0].snippet
-
-    enforced = RecallKernel(db, user_id=uid).search(
-        q.model_copy(update={"sensitivity_mode": "enforced"})
-    )
-    assert enforced.sensitive_filtered is False
-    assert len(enforced.hits) == 2, "enforced 模式两条都进候选"
