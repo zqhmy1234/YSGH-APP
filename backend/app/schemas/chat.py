@@ -29,6 +29,12 @@ class ChatMessageIn(BaseModel):
     conversation_id: str | None = Field(None, max_length=64, description="会话 ID（缺省新建）")
     content: str = Field(..., min_length=1, max_length=8000, description="用户输入")
     attachments: list[ChatAttachmentIn] = Field(default_factory=list)
+    # 第 6 项 T01（大修 #6）：四个字段必须**显式声明**——pydantic 默认 extra='ignore'，
+    # 不声明就会静默丢弃内部代发链路传来的标记（hidden 无法落库、t1 危机无法 fail-closed）。
+    hidden: bool = Field(False, description="系统代发消息：用户页不可见，仅 agent 上下文保留")
+    care_observation: bool = Field(False, description="系统转述的情绪观察（非用户亲口）")
+    crisis_level: str | None = Field(None, description="内部信号已判定的危机级别（t1/t2/t3）")
+    cadence_tier: str | None = Field(None, description="递减档位：normal/light/companion")
 
 
 class ChatReplyOut(BaseModel):

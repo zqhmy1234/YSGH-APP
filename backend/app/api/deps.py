@@ -129,6 +129,9 @@ def get_current_user_or_pending_deletion(
 # 字符串字面量」判为硬编码密码，而这里是 **HTTP 头的名字**，不是凭据值。
 _HDR_AGENT_AUTH = "X-Agent-Token"
 _HDR_AGENT_USER = "X-On-Behalf-Of"
+# 第 6 项情绪关怀：cron → backend 的内部通道。T03 端点按这两个头名接入，勿改。
+_HDR_CARE_AUTH = "X-CareScheduler-Token"
+_HDR_CARE_USER = "X-Care-Target-User-Id"
 
 
 def agent_service_user(
@@ -176,6 +179,60 @@ def agent_service_user(
     user = db.get(User, user_id)
     if user is None or user.status != 1:
         raise ApiError(ERR_AUTH_001, "代理用户不存在或已冻结", http=401)
+    return user
+
+
+# ---------------------------------------------------------------------------
+# 情绪关怀代发内部身份（第 6 项 v6 · 大修 #1）
+# ---------------------------------------------------------------------------
+
+
+def get_carescheduler_user(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> User:
+    """定时关怀 job 的内部身份：**返回真实 User**，不是合成系统用户。
+
+    ## 调用方（T03）必须传的头
+
+    - `X-CareScheduler-Token`: `settings.care_scheduler_token` 的独立共享密钥；
+    - `X-Care-Target-User-Id`: 本次代发的目标用户 UUID（真实用户，不伪造 JWT）。
+
+    ## 为什么不能返回合成系统用户
+
+    `chat.py::_resolve_conversation_id` 会按"会话归属 = 当前 user.id"校验；合成用户
+    必然 404，绕过校验则回复会写到系统用户名下，目标用户永远看不到那条"主动关心"。
+    故这里走 `db.get(User, user_id)` 取真实行，status/deleted_at 校验与
+    `get_current_user` 同构。
+
+    ## fail-closed
+
+    `care_scheduler_token` 未配置、令牌缺失/不匹配、目标用户头缺失、用户不存在或
+    已冻结/待注销——**一律 403**（与 `agent_service_user` 的 503/401 不同）：这是
+    能代任意用户发消息的入口，任何失败路径都不给出比"无权"更细的信息。
+    令牌比对用 `secrets.compare_digest`，不给时序侧信道留口子。
+
+    ## 使用范围
+
+    只挂在 `POST /api/v1/chat/messages`，且仅允许 hidden=true + care_observation
+    的请求（后者由 T03 端点校验）；不要挂到全局依赖。
+    """
+    expected = settings.care_scheduler_token
+    if not expected:
+        raise ApiError(ERR_AUTH_005, "关怀代发通道未配置（care_scheduler_token 为空）", http=403)
+
+    provided = request.headers.get(_HDR_CARE_AUTH) or ""
+    if not provided or not secrets.compare_digest(provided, expected):
+        _logger.warning("关怀代发内部令牌无效")
+        raise ApiError(ERR_AUTH_005, "关怀代发令牌无效", http=403)
+
+    user_id = (request.headers.get(_HDR_CARE_USER) or "").strip()
+    if not user_id:
+        raise ApiError(ERR_AUTH_005, f"缺少 {_HDR_CARE_USER} 头", http=403)
+
+    user = db.get(User, user_id)
+    if user is None or user.status != 1 or user.deleted_at is not None:
+        raise ApiError(ERR_AUTH_001, "关怀代发目标用户不存在或已冻结", http=403)
     return user
 
 

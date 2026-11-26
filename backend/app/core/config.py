@@ -116,6 +116,10 @@ class Settings(BaseSettings):
     agent_service_base_url: str = "http://127.0.0.1:8300"
     # 与 agent 服务的共享密钥（对应其 AGENT_SERVICE_TOKEN）；留空则不带该头
     agent_service_token: str = ""
+    # 第 6 项：cron → backend 的**独立**内部密钥（X-CareScheduler-Token，仅定时进程持有）。
+    # 刻意不复用 agent_service_token：那是 backend→agent 的出站方向，共用会让任一方向的
+    # 泄漏同时打开两扇门。留空 = 通道关闭，get_carescheduler_user 一律 403（fail-closed）。
+    care_scheduler_token: str = ""
 
     # ── 本地自然日口径（功能修复波 D04-1 · 2026-09-25）──
     # 云侧"本地日"的**单一来源**（见 app/core/timeutil.py）：L1 日聚合与"去年今日"回响都用它。

@@ -34,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import make_router
+from app.api.chat_care_helpers import _chat_actor, _guard_care_flags, _resolve_care_crisis_signal
 from app.api.chat_helpers import (
     _KEEPALIVE_INTERVAL_S,
     _SSE_INTERNAL_CODE,
@@ -81,6 +82,8 @@ logger = logging.getLogger("yishu.api.chat")
 
 router = make_router(prefix="/api/v1/chat", tags=["chat"])
 
+# 第 6 项助手（动态身份 / 标记守卫 / 危机覆盖）在 chat_care_helpers.py，
+# 本模块从顶部 import 后直接复用，避免 chat.py 越过 600 行结构棘轮阈值。
 
 def _recent_emotion_text(db: Session, user_id: str) -> str:
     """近 7 天情绪趋势（功能清单第 5 项 A）：L3 查 contents，纯函数在 domain 聚合。
@@ -129,13 +132,15 @@ def _persona_with_digest(db: Session, user_id: str, persona: dict) -> dict:
 @router.post("/messages", response_model=ApiResponse[ChatMessageOut])
 def post_message(
     req: ChatMessageIn,
-    user: User = Depends(get_current_user),
+    actor: tuple[User, bool] = Depends(_chat_actor),
     db: Session = Depends(get_db),
     crisis: CrisisPort = Depends(get_crisis_port),
     persona_port: PersonaPort = Depends(get_persona_port),
 ):
     """发一条消息，返回智能体回复（非流式；失败不伪造）。"""
     started = time.monotonic()
+    user, is_carescheduler = actor
+    _guard_care_flags(req, is_carescheduler)
     conversation_id = _resolve_conversation_id(db, str(user.id), req.conversation_id)
 
     # 1) 先落用户消息（agent 失败也要留痕："问了但没答上"可复盘）
@@ -145,6 +150,7 @@ def post_message(
         role="user",
         content=req.content,
         kind="user",
+        hidden=req.hidden,
         payload={"attachments": [a.model_dump() for a in req.attachments]} if req.attachments else None,
     )
     db.add(user_row)
@@ -156,7 +162,7 @@ def post_message(
 
     # 1.5) B7-04: T2/T3 在 L3 短路 —— 固定话术、0 次 LLM、不拼角色卡。
     # 先落用户消息再短路，保证"问了但没进模型"也可复盘；危机事件单独留痕。
-    signal = crisis_rules.scan(req.content)
+    signal = _resolve_care_crisis_signal(req, crisis_rules.scan(req.content))
     if signal.level in ("t2", "t3"):
         reply_row = _crisis_reply(
             db, user_id=str(user.id), conversation_id=conversation_id, signal=signal,
@@ -182,6 +188,9 @@ def post_message(
             conversation_id=conversation_id,
             persona=persona,
             response_brief=response_brief,
+            care_observation=req.care_observation,
+            crisis_level=req.crisis_level,
+            cadence_tier=req.cadence_tier,
         )
     except AgentServiceError as exc:
         code = ERR_CHAT_002 if exc.http_status == 504 else ERR_CHAT_001
@@ -250,7 +259,7 @@ def post_message(
 @router.post("/messages/stream")
 def post_message_stream(
     req: ChatMessageIn,
-    user: User = Depends(get_current_user),
+    actor: tuple[User, bool] = Depends(_chat_actor),
     db: Session = Depends(get_db),
     crisis: CrisisPort = Depends(get_crisis_port),
 ):
@@ -277,6 +286,8 @@ def post_message_stream(
          已推出去的前缀必然是过了规则层的 ⇒「护栏拦截不得泄漏预览」成立；
       3. **终稿仍走完整链路**（规则层 + LLM 级）：不过审 ⇒ **不落库、不返回该文本**（CHAT_004）。
     """
+    user, is_carescheduler = actor
+    _guard_care_flags(req, is_carescheduler)
     conversation_id = _resolve_conversation_id(db, str(user.id), req.conversation_id)
     user_id = str(user.id)
 
@@ -287,6 +298,7 @@ def post_message_stream(
         role="user",
         content=req.content,
         kind="user",
+        hidden=req.hidden,
         payload={"attachments": [a.model_dump() for a in req.attachments]} if req.attachments else None,
     )
     db.add(user_row)
@@ -322,7 +334,7 @@ def post_message_stream(
             started = time.monotonic()
             preview = ""
             # B7-04: T2/T3 在 L3 短路 —— 不建立 agent 连接、不跑模型。
-            signal = crisis_rules.scan(req.content)
+            signal = _resolve_care_crisis_signal(req, crisis_rules.scan(req.content))
             if signal.level in ("t2", "t3"):
                 session = SessionLocal()
                 try:
@@ -380,6 +392,9 @@ def post_message_stream(
                     conversation_id=conversation_id,
                     persona=persona,
                     response_brief=response_brief,
+                    care_observation=req.care_observation,
+                    crisis_level=req.crisis_level,
+                    cadence_tier=req.cadence_tier,
                 ):
                     if kind == "delta":
                         raw_preview += str(payload)

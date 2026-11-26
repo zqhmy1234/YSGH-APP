@@ -6,6 +6,7 @@ The response order stays chronological; only the query direction is newest-first
 
 from __future__ import annotations
 
+import sqlalchemy as sa
 from fastapi import Depends, Query
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
@@ -55,8 +56,14 @@ def get_history(
     """
     normalized = _resolve_conversation_id(db, str(user.id), conversation_id)
     paged = limit is not None or cursor is not None
+    # 第 6 项（大修 #8）：系统代发消息 hidden=true 只进 agent 上下文（checkpointer），
+    # 不进用户可见历史。用 `sa.false()` 而非 `from sqlalchemy import false`：
+    # 后者会让 test_import_boundary 的 BASELINE 精确集合多出 sqlalchemy.false 而变红，
+    # 而 `sqlalchemy` 本身已登记，复用同一依赖零新增越界。
     stmt = select(ChatMessage).where(
-        ChatMessage.user_id == str(user.id), ChatMessage.conversation_id == normalized
+        ChatMessage.user_id == str(user.id),
+        ChatMessage.conversation_id == normalized,
+        ChatMessage.hidden == sa.false(),
     )
     if cursor:
         try:

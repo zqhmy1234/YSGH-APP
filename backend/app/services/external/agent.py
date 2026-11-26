@@ -62,6 +62,9 @@ def call_agent_chat(
     *,
     persona: dict | None = None,
     response_brief: dict | None = None,
+    care_observation: bool = False,
+    crisis_level: str | None = None,
+    cadence_tier: str | None = None,
 ) -> AgentChatResult:
     """调 agent 服务跑一轮对话，返回其回复文本。
 
@@ -88,6 +91,14 @@ def call_agent_chat(
         payload["persona"] = persona
     if response_brief:
         payload["response_brief"] = response_brief
+    # 第 6 项：五层传递链第 2 层（backend → agent payload）。缺省不发送旧调用方的字段，
+    # 保证普通对话与改造前逐字一致；内部代发才带 true / t1 / normal 等。
+    if care_observation:
+        payload["care_observation"] = True
+    if crisis_level:
+        payload["crisis_level"] = crisis_level
+    if cadence_tier:
+        payload["cadence_tier"] = cadence_tier
     started = time.monotonic()
     try:
         with httpx.Client(timeout=settings.agent_service_timeout_s) as client:
@@ -167,6 +178,9 @@ def stream_agent_chat(
     *,
     persona: dict | None = None,
     response_brief: dict | None = None,
+    care_observation: bool = False,
+    crisis_level: str | None = None,
+    cadence_tier: str | None = None,
 ) -> Iterator[tuple[str, object]]:
     """调 agent 服务的**流式**接口，逐条产出 `(kind, payload)`。
 
@@ -192,6 +206,13 @@ def stream_agent_chat(
         payload["persona"] = persona
     if response_brief:
         payload["response_brief"] = response_brief
+    # 与非流式同口径：普通对话不带这三个键（旧行为零变化）。
+    if care_observation:
+        payload["care_observation"] = True
+    if crisis_level:
+        payload["crisis_level"] = crisis_level
+    if cadence_tier:
+        payload["cadence_tier"] = cadence_tier
     # 读超时用既有 agent 超时（单轮 LLM 上限）；连接/写入用更短的固定值
     # ——连不上或写不出去没必要等 180 秒。
     timeout = httpx.Timeout(
