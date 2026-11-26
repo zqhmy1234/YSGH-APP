@@ -64,10 +64,11 @@ _BRIEF_ORDER = tuple(_BRIEF_VALUES)  # 设计 §5.1 的新序
 # 这里断言的是判定策略（SOP、边界、回执形状）在场。
 _LAYER_KEYWORDS = {
     "铁律": ("【铁律】",),
+    "说话": ("【怎么说话】",),
     "做事": ("【怎么做事】",),
     "打标": ("【打标】",),
     "回执": ("【怎么回】",),
-    "记人": ("【记人（六维）】",),
+    "记人": ("【记人】",),
     "关于对方": ("【关于对方】",),
     "关系": ("【这一次的关系】",),
     "brief": ("【这一轮】",),
@@ -75,8 +76,9 @@ _LAYER_KEYWORDS = {
 
 _LAYER_CONTENT = {
     "铁律": "不编造",
+    "说话": "不堆 emoji",
     "做事": "superseded_by",
-    "打标": "混合取最强",
+    "打标": "取最强的那一个",
     "回执": "已保存｜",
     "记人": "effective_state",
 }
@@ -328,6 +330,7 @@ class TestLayerOrder:
         positions: dict[str, int] = {
             "人格": prompt.find(persona),
             "铁律": _first_index(prompt, _LAYER_KEYWORDS["铁律"]),
+            "说话": _first_index(prompt, _LAYER_KEYWORDS["说话"]),
             "做事": _first_index(prompt, _LAYER_KEYWORDS["做事"]),
             "打标": _first_index(prompt, _LAYER_KEYWORDS["打标"]),
             "回执": _first_index(prompt, _LAYER_KEYWORDS["回执"]),
@@ -344,7 +347,9 @@ class TestLayerOrder:
         for layer, needle in _LAYER_CONTENT.items():
             assert needle in prompt, f"层[{layer}]只剩标题，判定策略 {needle!r} 丢失"
         # Assert —— 严格递增（档1 重写后的层序；无收尾的覆盖声明层）
-        order = ("人格", "铁律", "做事", "打标", "回执", "记人", "关于对方", "关系", "brief")
+        order = (
+            "人格", "铁律", "说话", "做事", "打标", "回执", "记人", "关于对方", "关系", "brief"
+        )
         for earlier, later in zip(order, order[1:]):
             assert positions[earlier] < positions[later], (
                 f"层序错误：{earlier}({positions[earlier]}) 应早于 {later}({positions[later]})"

@@ -128,10 +128,11 @@ class TestLayerOrderAndBriefSequence:
         positions = [
             prompt.index(CARD_BY_ID["quiet-listener"].persona_prompt.strip()),
             prompt.index("【铁律】"),
+            prompt.index("【怎么说话】"),
             prompt.index("【怎么做事】"),
             prompt.index("【打标】"),
             prompt.index("【怎么回】"),
-            prompt.index("【记人（六维）】"),
+            prompt.index("【记人】"),
             prompt.index("【关于对方】"),
             prompt.index("【这一次的关系】"),
             prompt.index(BRIEF_HEADER),
@@ -247,9 +248,15 @@ class TestEvidenceAnchorNeverLeaks:
         assert "【关于对方】" not in prompt
         assert "【这一次的关系】" not in prompt
         assert "【这一轮】" not in prompt
-        # 档1：无 per-turn 内容时 prompt 以静态基座末段（六维）收尾，
-        # 不再有 317 字的「本轮说明的适用边界」元话语。
-        assert prompt.rstrip().endswith("不要说已经记下。")
+        # 档1：静态基座以【记人】收尾；没有 317 字的「本轮说明的适用边界」元话语。
+        # 不逐字断言末句——那是把文案当契约，改一句就红，没有守护价值。
+        heads = [
+            ln.split("】")[0] + "】"
+            for ln in prompt.splitlines()
+            if ln.startswith("【")
+        ]
+        assert heads[0] == "【铁律】"
+        assert heads[-1] == "【记人】"
         assert "本轮说明的适用边界" not in prompt
 
 

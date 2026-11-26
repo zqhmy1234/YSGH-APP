@@ -72,14 +72,17 @@ def _rejected(reason: str, status: str = "rejected") -> str:
 
 @tool
 def list_persons(limit: int = 50) -> str:
-    """列出当前用户已确认的人物关系（只读，未授权时返回空列表与提示）。
-
+    """读已记录的人物关系。
     Args:
-        limit: 返回条数上限，1~100，默认50
+        limit: 1~100，默认 50。
 
     Returns:
-        JSON 字符串：items 为人物数组（含 origin/closeness/side/effective_state 等六维），
-        suppressed 为空串表示正常；未授权或后端不可用时 items 为空并给出提示。
+        JSON：items 为人物数组（含 origin/closeness/side/effective_state 等），
+        suppressed 只在服务不可用时非空。
+
+    注意：未授权和「确实没有人物」都返回 items=[] 且 suppressed=""，两者同形。
+    所以 items 为空不能断定没授权：可以说「我这儿现在没有记下的人」，
+    不要断言「你没开权限」。要确认权限，用 record_person 试写一条，它会明确回未授权。
     """
     try:
         count = max(1, min(int(limit), 100))
@@ -114,29 +117,31 @@ def record_person(
     relation: str = "other",
     idempotency_key: str = "",
 ) -> str:
-    """记录一个用户口头确认的人物关系（六维；不推断未说出的内容）。
-
+    """记一个人（内部叫「六维」：给一个人拍六份档案）。
     Args:
-        display_name: 人物称呼（必填，用户原话）
-        kin_term: 中文称呼（如 三舅、老伴），只存用户原话
-        origin: 缘起，十选一：血缘/姻亲/地缘/业缘/学缘/趣缘/拟制/制度服务/数字算法/其他未知
-        type_label: 具体类型开放标签，最多10条（发小/室友/点赞之交等不进枚举）
-        closeness: 实际亲疏整数0~9，越小越近；留空表示未评估
-        closeness_overridden: 是否由用户调离弱默认
-        generation_delta: 辈分，+n长辈/-n晚辈/0平辈
-        rank: 同辈排行原话（伯仲叔季等）
-        side: 内外宗支：直系/内/外/配偶方/拟制内/不适用
-        exchange: 交往法则四主轴 instrumental/affective/obligation/actual 各0~4
-        phase_state: 时态当前态，如 {"state": "已婚"}；合法态由缘起决定
-        phase_events: 强度事件数组，类型取 亲近↑/疏远↓/断交/回暖/重新联系/冲突/和解
-        valid_from: 整体有效期起（YYYY-MM-DD）
-        valid_to: 整体有效期止（YYYY-MM-DD）
-        relation: 兼容显示标签，默认 other；不由缘起推导
-        idempotency_key: 无需填写，留空时工具按称呼+时间自动生成（≥8位）
+        display_name: 必填，用户原话里的称呼。
+        kin_term: 中文称呼（三舅、老伴），只存原话。
+        origin: 怎么认识的：血缘/姻亲/地缘/业缘/学缘/趣缘/拟制/制度服务/数字算法/其他未知。
+        type_label: 开放标签，最多 10 条（发小/室友/点赞之交）。
+        closeness: 0~9，越小越近；留空表示未评估。按缘起给的只是起点，不要当事实。
+        closeness_overridden: 用户亲自改过亲疏就传 true。
+        generation_delta: +1 长辈 / -1 晚辈 / 0 平辈。
+        side: 直系/内/外/配偶方/拟制内/不适用。
+        exchange: 相处靠什么成分，四个都要给、各 0~4：
+            instrumental（互相帮得上忙）、affective（真心）、
+            obligation（觉得该做）、actual（实际做了多少）。
+        phase_state: 现在算什么，如 {"state": "已婚"}；合法态由缘起决定。
+        phase_events: 关系变动数组，类型取 亲近↑/疏远↓/断交/回暖/重新联系/冲突/和解。
+        valid_from / valid_to: 有效期，YYYY-MM-DD。
+        relation: 必须英文码：family/friend/colleague/classmate/other。
+        idempotency_key: 不填，工具自己生成。
 
     Returns:
-        JSON 字符串：status=ok 含 person_id 与服务端 effective_state；
-        403 为 reason=未授权，422 为 reason=参数不合法。
+        status=ok 含 person_id 与 effective_state（关系现状的一句话，直接念给用户）。
+        status=rejected 时 reason 说明原因：未授权 / 参数不合法 / 服务不可用。
+
+    注意：同名的人已存在时不会更新任何维度，只把旧记录原样返回（status 仍是 ok）。
+    所以要改旧人，先跟用户说清「这条已经记过、不会覆盖」，再决定是否另记。
     """
     name = (display_name or "").strip()
     if not name:
