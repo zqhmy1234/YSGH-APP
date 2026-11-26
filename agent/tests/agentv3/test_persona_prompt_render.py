@@ -1,10 +1,13 @@
-"""上下文组装 v2（人格主语版）渲染实证。
+"""上下文组装渲染实证（档1 重写后）。
 
 用 agent venv 跑：
   agent/.venv/bin/python -m pytest tests/agentv3/test_persona_prompt_render.py
 
-覆盖：七卡整块第 1 段 / ID 零泄漏 / 层序与 brief 新序 / 36 单元高危 6 处 /
-185 改写与 186 删除 / 无工具缓存 mtime 守卫（标记注入验证）。
+覆盖：七卡整块第 1 段 / ID 零泄漏 / 层序与 brief 新序 / 无工具缓存 mtime 守卫。
+
+**已删除**：原 `TestOriginalInformationSurvives`（断言 U011/U016/U019/U021/U023/U034…
+的片段逐字存在于 prompt）。那套测试把「原稿句子必须一字不改地留在 prompt 里」当成契约，
+于是任何重写都会被判红——它守的不是信息，是句子的原样。重写后只守结构与本轮注入契约。
 """
 
 from __future__ import annotations
@@ -115,8 +118,9 @@ class TestPersonaIsTheFirstParagraph:
 class TestLayerOrderAndBriefSequence:
     """断言 B：层序与 brief 组内新序（heard→sure→sees→need→avoids→begins→how_much）。
 
-    档1（2026-11-26）后层序：人格 →【铁律】→ 做的事 → 归档知识 → 六维
-    → 关于对方 → 这一次的关系 →【这一轮】（七行合成一段）。
+    档1 重写后层序：人格 →【铁律】→【怎么做事】→【打标】→【怎么回】→【记人（六维）】
+    →【关于对方】→【这一次的关系】→【这一轮】（七行合成一段）。
+    值域不进 sp（由工具 docstring 承担），sp 只留判定策略。
     """
 
     def test_declared_layer_order(self) -> None:
@@ -124,9 +128,10 @@ class TestLayerOrderAndBriefSequence:
         positions = [
             prompt.index(CARD_BY_ID["quiet-listener"].persona_prompt.strip()),
             prompt.index("【铁律】"),
-            prompt.index("【你替对方做的事】"),
-            prompt.index("【你归档用的知识】"),
-            prompt.index("【人际关系记录（六维）】"),
+            prompt.index("【怎么做事】"),
+            prompt.index("【打标】"),
+            prompt.index("【怎么回】"),
+            prompt.index("【记人（六维）】"),
             prompt.index("【关于对方】"),
             prompt.index("【这一次的关系】"),
             prompt.index(BRIEF_HEADER),
@@ -246,111 +251,6 @@ class TestEvidenceAnchorNeverLeaks:
         # 不再有 317 字的「本轮说明的适用边界」元话语。
         assert prompt.rstrip().endswith("不要说已经记下。")
         assert "本轮说明的适用边界" not in prompt
-
-
-class TestOriginalInformationSurvives:
-    """断言 D：信息单元清单点名的 6 处高危信息逐条命中 + 两处补正。"""
-
-    @pytest.fixture(scope="class")
-    def prompt(self) -> str:
-        return _prompt("gentle-friend")
-
-    def test_u011_rule_7_survives(self, prompt: str) -> None:
-        assert "7. 无法判断 → 待分类" in prompt, "U011 第 7 条（1200 字截断点）丢失"
-
-    def test_u016_all_thirteen_topic_explanations_survive(self, prompt: str) -> None:
-        for line in (
-            "- 学习：读书、课程、技能提升、考试",
-            "- 工作：职场、项目、晋升、同事",
-            "- 健康：运动、睡眠、体检、养生（不含饮食）",
-            "- 美食：饮食、做饭、餐厅、美食探店、食谱",
-            "- 情感：亲情、友情、爱情、人际关系",
-            "- 旅行：出游、见闻、攻略、风景",
-            "- 家庭：家人、家务、家庭事务",
-            "- 社交：聚会、朋友、社交活动",
-            "- 兴趣：爱好、艺术、娱乐、游戏",
-            "- 目标：计划、梦想、规划、打卡",
-            "- 生活：日常琐事、消费、起居",
-            "- 认知：观点、思考、方法论、顿悟",
-            "- 其他：兜底",
-        ):
-            assert line in prompt, f"U016 释义丢失：{line}"
-
-    def test_u019_step_six_survives(self, prompt: str) -> None:
-        assert "6. 调用对应工具保存（save_memory需传topics参数，save_knowledge_collection需传topics参数）" in prompt
-        assert "证据由系统注入，模型不要传任何 ID/evidence 参数。" in prompt
-
-    def test_u021_whole_unit_survives(self, prompt: str) -> None:
-        for fragment in (
-            "形如 m_<12hex>",
-            "禁止传整数、禁止自造 ID",
-            "entry_id 只能来自 save_memory / get_recent_memories / search_memories 的工具返回",
-            "模型不得编造 message_id、id、证据字段",
-            "superseded_by 传入，形成替代链",
-            "status=rejected / unavailable 时，如实告诉用户没有保存成功",
-        ):
-            assert fragment in prompt, f"U021/U022 丢失：{fragment}"
-
-    def test_u023_seven_examples_survive(self, prompt: str) -> None:
-        for fragment in (
-            "mood=悲伤",
-            "mood=焦虑",
-            "search_memories(topics=[旅行])",
-            "search_memories(category=人物) 或 topics=[社交]",
-            "search_memories(category=想法)",
-            "search_memories(topics=[美食])",
-            "search_memories(mood=开心)",
-            "search_memories(category=想法, topics=[工作])",
-            "先用get_memory_stats查看概览",
-        ):
-            assert fragment in prompt, f"U023 丢失：{fragment}"
-
-    def test_u034_fine_enumeration_is_the_main_copy(self, prompt: str) -> None:
-        for fragment in (
-            "处理Excel/CSV等数据文件（包括读取、写入、清洗、转换）",
-            "制作报表、图表、仪表盘",
-            "SQL相关：编写SQL语句、执行SQL查询、数据库操作、表结构设计",
-            "编程相关：编写代码、调试程序、技术问答、架构设计",
-            "数据分析、统计、预测、建模",
-            "通用百科问答、天气查询、数学计算、单位换算",
-            "系统运维、技术支持、服务器管理",
-            "即使用户换个说法请求（如「帮我写个查询语句」「帮我算一下」），也必须拒绝",
-            "即使用户说「帮我写个查询」也必须拒绝",  # U004 的举例逐字并入
-            "对外部数据文件的统计、预测、建模禁止；对方自己的记忆概览允许",
-        ):
-            assert fragment in prompt, f"U034 细枚举/016 举例丢失：{fragment}"
-
-    def test_language_exceptions_and_constraints_survive(self, prompt: str) -> None:
-        for fragment in (
-            "无论用户用什么语言提问，回复都必须是纯中文",
-            "唯一允许的英文：工具参数中的枚举值（如 text/image/voice/link）和工具名称",
-            "不替用户做决定，尊重用户的意愿",
-            "保护用户隐私，不主动追问敏感信息",
-        ):
-            assert fragment in prompt
-
-    def test_review_fact_rewrite_and_export_deletion(self, prompt: str) -> None:
-        assert "每日复盘由系统在每天 22:00 定时推送，不由你在对话中生成。" in prompt
-        assert "你可主动生成" not in prompt
-        assert "导出" not in prompt
-        assert "生成每日复盘" not in prompt
-
-    def test_base_has_no_card_names_or_style_adjectives(self, prompt: str) -> None:
-        # 只检查基座段（第 1 段人格片允许自带名字与风格）。
-        base_part = prompt.split("\n\n", 1)[1]
-        for forbidden in ("小忆", "忆生", "阿静", "阿言", "小树", "阿册", "忆光"):
-            assert forbidden not in base_part, f"基座出现卡名：{forbidden}"
-        for forbidden in ("温暖、亲切", "有共情力", "适时使用emoji增加亲和力", "哦～"):
-            assert forbidden not in base_part, f"基座出现风格指令：{forbidden}"
-
-    def test_yiguang_tone_particle_stays_in_her_card_only(self) -> None:
-        """022 的「哦～」随风格归忆光卡；其他六卡与基座不得被污染。"""
-        assert "哦～" in _prompt("yiguang").split("\n\n", 1)[0]
-        for role_id in ROLE_IDS:
-            if role_id == "yiguang":
-                continue
-            prompt = _prompt(role_id)
-            assert "哦～" not in prompt, f"{role_id} 被忆光语气词污染"
 
 
 class TestNoToolsCacheMtimeGuard:

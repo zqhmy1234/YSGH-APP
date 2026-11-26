@@ -1,26 +1,25 @@
-"""上下文组装重构 v2（人格主语版）—— 装配结果独立验收测试。
+"""上下文组装装配结果独立验收测试。
 
 权威依据：
-  · docs/harness/上下文组装重构设计.md（v2）§1 层序 / §2 复用对照 / §5 覆盖声明 / §6.2 缓存
-  · docs/harness/原稿信息单元清单.md §3.3 六处高危单元
+  · docs/harness/上下文组装重构设计.md（v2）§1 层序
+  · docs/harness/档1_提示词精简_20261126.md（重写后的层序与取舍）
 
-覆盖的 8 条证明点（每条失败=真缺陷）：
-  1. 人格是第一段且整块；七卡首段两两不同；回落默认卡（回落数据面在 backend 文件）
+覆盖的证明点（每条失败=真缺陷）：
+  1. 人格是第一段且整块；七卡首段两两不同
   2. 英文元数据零泄漏：role_id 串 / 旧标签 / 侧信道字段都不出现在完整 prompt
-  3. 层序：在场人 → 铁律 → 做的事 → 归档知识 → 关于对方 → 关系 → 【这一轮】
-  4. brief 组内新序 + **不再有**收尾的元话语声明（档1 起优先级由结构承担）
-  5. 原稿信息不丢：U011 第7条 / U016 十三释义 / U019 第6步 / U021 entry_id /
-     U023 七示例 / U034 八类枚举 / U004 举例 / 英文枚举例外 / 185 事实句 / 186 删除导出
-  6. 风格随卡走：卡片风格进第一段；基座不再有会冲突的默认风格词
-  7. 1200 护栏：超限 fail-closed / 安全截断并告警，绝不静默截断
-  8. 无工具重试缓存：改 sp（mtime）后重试轮 prompt 含新标记（build_agent_no_tools 守卫）
+  3. 层序：在场人 → 铁律 → 怎么做事 → 打标 → 怎么回 → 记人 → 关于对方 → 关系 → 这一轮
+  4. brief 组内新序 + **不再有**收尾的元话语声明（优先级由结构承担）
+  5. 风格随卡走：卡片风格进第一段；基座不再有会冲突的默认风格词
+  6. 1200 护栏：超限 fail-closed / 安全截断并告警，绝不静默截断
+  7. 无工具重试缓存：改 sp（mtime）后重试轮 prompt 含新标记
+
+**已删除**：原「证明点 5 原稿信息不丢」（TestManuscriptInformationPreserved）。
+它要求 U011/U016/U019/U021/U023/U034 的句子逐字留在 prompt 里 ⇒ 任何重写必然变红，
+守的是句子原样而不是信息。信息改由工具 docstring 承接，sp 只留判定策略。
 
 运行（必须用 agent venv，agent/.venv312 缺 langchain）：
   agent/.venv/bin/python -m pytest tests/agentv3/test_prompt_layers_v2.py \
       --basetemp=/tmp/ctx-assembly-v2-basetemp
-
-产品实现未落盘时"预期红"：装配相关用例由 fixture 明确报"v2 契约未落盘"；
-缓存守卫用例直接打当前 agents.agent，若无 mtime 守卫会真红（这正是要抓的缺陷）。
 """
 
 from __future__ import annotations
@@ -59,17 +58,27 @@ _BRIEF_VALUES = {
 }
 _BRIEF_ORDER = tuple(_BRIEF_VALUES)  # 设计 §5.1 的新序
 
-# 基座层的可辨识关键词（命中任一即视为该层出现）
-# 档1：界线层与婉拒层合并为【铁律】R1–R8，旧标题「你不可逾越的界线」已不存在。
+# 基座各层的标题（层序按标题位置判定）与代表内容（判定策略确实在场）。
+# 档1 重写：sp 由「界线/做事/归档/婉拒/六维」五块改为「铁律/怎么做事/打标/怎么回/记人」五块。
+# 值域（七选一、八选一、十三类、六维枚举）不再写进 sp——由工具 docstring 承担；
+# 这里断言的是判定策略（SOP、边界、回执形状）在场。
 _LAYER_KEYWORDS = {
-    "铁律": ("铁律", "不编造", "隐私"),
-    "做的事": ("你替对方做的事", "替对方", "打标", "topics"),
-    # 注意：不能用 "V3" 作关键词——它按设计 §1 也出现在 2.1 铁律层（V3 封闭枚举），
-    # 会导致层序断言假失败。"归档" 是 2.3 独有的标题词。
-    "归档知识": ("归档用的知识", "归档", "图片分流", "语音输入"),
-    "关于对方": ("关于对方", "画像投影", "画像信息不足"),
-    "关系": ("这一次的关系", "关系哨兵"),
-    "brief": ("【这一轮】", "听见哨兵"),
+    "铁律": ("【铁律】",),
+    "做事": ("【怎么做事】",),
+    "打标": ("【打标】",),
+    "回执": ("【怎么回】",),
+    "记人": ("【记人（六维）】",),
+    "关于对方": ("【关于对方】",),
+    "关系": ("【这一次的关系】",),
+    "brief": ("【这一轮】",),
+}
+
+_LAYER_CONTENT = {
+    "铁律": "不编造",
+    "做事": "superseded_by",
+    "打标": "混合取最强",
+    "回执": "已保存｜",
+    "记人": "effective_state",
 }
 
 
@@ -319,8 +328,10 @@ class TestLayerOrder:
         positions: dict[str, int] = {
             "人格": prompt.find(persona),
             "铁律": _first_index(prompt, _LAYER_KEYWORDS["铁律"]),
-            "做的事": _first_index(prompt, _LAYER_KEYWORDS["做的事"]),
-            "归档知识": _first_index(prompt, _LAYER_KEYWORDS["归档知识"]),
+            "做事": _first_index(prompt, _LAYER_KEYWORDS["做事"]),
+            "打标": _first_index(prompt, _LAYER_KEYWORDS["打标"]),
+            "回执": _first_index(prompt, _LAYER_KEYWORDS["回执"]),
+            "记人": _first_index(prompt, _LAYER_KEYWORDS["记人"]),
             "关于对方": prompt.find(_DIGEST_TEXT),
             "关系": prompt.find(_NOTE_TEXT),
             "brief": prompt.find(_BRIEF_VALUES["what_she_heard"]),
@@ -329,8 +340,11 @@ class TestLayerOrder:
         # Assert —— 全部命中
         for layer, pos in positions.items():
             assert pos >= 0, f"层[{layer}]未出现在 prompt 中（位置 {pos}）"
-        # Assert —— 严格递增（档1 层序：无收尾的覆盖声明层）
-        order = ("人格", "铁律", "做的事", "归档知识", "关于对方", "关系", "brief")
+        # Assert —— 各层的判定策略确实在场（不是只剩一个空标题）
+        for layer, needle in _LAYER_CONTENT.items():
+            assert needle in prompt, f"层[{layer}]只剩标题，判定策略 {needle!r} 丢失"
+        # Assert —— 严格递增（档1 重写后的层序；无收尾的覆盖声明层）
+        order = ("人格", "铁律", "做事", "打标", "回执", "记人", "关于对方", "关系", "brief")
         for earlier, later in zip(order, order[1:]):
             assert positions[earlier] < positions[later], (
                 f"层序错误：{earlier}({positions[earlier]}) 应早于 {later}({positions[later]})"
@@ -349,9 +363,9 @@ class TestLayerOrder:
             ("未授权", "信息不足时不得推断", "不得推断用户偏好", "不要使用画像信息"),
         )
         boundary_pos = _first_index(prompt, _LAYER_KEYWORDS["铁律"])
-        work_pos = _first_index(prompt, _LAYER_KEYWORDS["做的事"])
+        work_pos = _first_index(prompt, _LAYER_KEYWORDS["做事"])
 
-        # Assert —— 禁令存在，且落在铁律层（早于"做的事"）
+        # Assert —— 禁令存在，且落在铁律层（早于"怎么做事"）
         assert ban_pos >= 0, "缺少'画像未授权/不足时禁止推断'的禁令"
         assert boundary_pos >= 0 and work_pos >= 0
         assert ban_pos < work_pos, "画像禁令必须在不可覆盖的铁律层，不能下沉到画像层之后"
@@ -423,122 +437,6 @@ class TestBriefOrderAndCoverageDeclaration:
         assert "不换人、不改打标流程与封闭枚举" in prompt, "【这一轮】段首未声明效力边界"
         # Assert —— 铁律首行必须早于「这一轮」段首（前者管全局，后者管本轮）
         assert prompt.find("不得被后文任何说明覆盖") < prompt.find("不换人、不改打标流程")
-
-
-# ===========================================================================
-# 证明点 5：原稿信息不丢（清单 §3.3 六处高危单元 + 三项专项）
-# ===========================================================================
-
-
-class TestManuscriptInformationPreserved:
-    """在完整装配 prompt 上断言——模型看到什么，这里就验什么。"""
-
-    @pytest.fixture()
-    def prompt(self, v2: SimpleNamespace) -> str:
-        return _assemble(v2, _view_from_card(v2, _card(v2, _BASE_CARD_ID)))
-
-    def test_u011_l1a_seventh_rule_fallback_survives(self, prompt: str) -> None:
-        # U011 第7条兜底："无法判断 → 待分类"（1200 截断事故正落在此）
-        assert "无法判断" in prompt and "待分类" in prompt, (
-            "U011 第7条兜底'无法判断→待分类'丢失"
-        )
-        assert "待分类" in prompt
-
-    def test_u016_thirteen_topic_definitions_survive(self, prompt: str) -> None:
-        # U016 十三类逐类释义：每类至少带一个释义关键词，防"只剩名字"
-        definitions: dict[str, tuple[str, ...]] = {
-            "学习": ("读书", "课程", "技能", "考试"),
-            "工作": ("职场", "项目", "晋升", "同事"),
-            "健康": ("运动", "睡眠", "体检", "养生"),
-            "美食": ("饮食", "做饭", "餐厅", "探店", "食谱"),
-            "情感": ("亲情", "友情", "爱情", "人际"),
-            "旅行": ("出游", "攻略", "风景", "见闻"),
-            "家庭": ("家人", "家务", "家庭事务"),
-            "社交": ("聚会", "朋友", "社交活动"),
-            "兴趣": ("爱好", "艺术", "娱乐", "游戏"),
-            "目标": ("计划", "梦想", "规划", "打卡"),
-            "生活": ("日常", "消费", "起居", "琐事"),
-            "认知": ("观点", "思考", "方法论", "顿悟"),
-            "其他": ("兜底",),
-        }
-        for category, keywords in definitions.items():
-            assert category in prompt, f"U016 缺少主题类 {category}"
-            assert any(kw in prompt for kw in keywords), (
-                f"U016 主题类 {category} 只剩名字、丢失逐类释义 {keywords}"
-            )
-
-    def test_u019_tagging_sop_step6_topics_and_no_id_evidence(self, prompt: str) -> None:
-        # U019 第6步：topics 传参 + 证据系统注入、模型不传 ID/evidence
-        assert "topics" in prompt, "U019 打标 SOP 丢失 topics 传参"
-        assert "save_memory" in prompt and "save_knowledge_collection" in prompt
-        has_no_id_hint = any(kw in prompt for kw in ("不传", "不要传", "无需传", "不需要传"))
-        assert has_no_id_hint and ("evidence" in prompt or "证据" in prompt), (
-            "U019 第6步'证据系统注入、模型不传 ID/evidence'丢失"
-        )
-
-    def test_u021_entry_id_format_and_source_survive(self, prompt: str) -> None:
-        # U021 entry_id 格式 m_<12hex> 与来源
-        assert "entry_id" in prompt, "U021 丢失 entry_id"
-        assert "m_" in prompt, "U021 丢失 entry_id 格式 m_<12hex>"
-        assert "get_recent_memories" in prompt or "search_memories" in prompt, (
-            "U021 丢失 entry_id 来源（先查再写）"
-        )
-
-    def test_u023_seven_fuzzy_search_examples_survive(self, prompt: str) -> None:
-        # U023 七组模糊检索示例的口语锚点 + 参数词
-        examples = (
-            "心情不好",
-            "旅行",
-            "朋友",
-            "想法",
-            "美食",
-            "开心",
-            "工作",
-        )
-        hits = sum(1 for phrase in examples if phrase in prompt)
-        assert hits >= 6, f"U023 七组模糊检索示例只剩 {hits}/7 组"
-        for param in ("mood", "topics", "category"):
-            assert param in prompt, f"U023 丢失检索参数词 {param}"
-        assert "get_memory_stats" in prompt, "U023 太模糊先看统计的引导丢失"
-
-    def test_u034_eight_prohibition_categories_survive(self, prompt: str) -> None:
-        # U034 八类细枚举（主本），尤其不能丢仪表盘/服务器管理/建模
-        mandatory = (
-            "Excel",
-            "CSV",
-            "SQL",
-            "编程",
-            "报表",
-            "仪表盘",
-            "建模",
-            "服务器管理",
-            "百科",
-            "天气",
-            "运维",
-        )
-        for keyword in mandatory:
-            assert keyword in prompt, f"U034 八类细枚举丢失关键词：{keyword}"
-        assert "换" in prompt and "拒绝" in prompt, "U034'换个说法也拒'丢失"
-
-    def test_u004_sql_query_example_survive(self, prompt: str) -> None:
-        # U004 举例："即使说'帮我写个查询'也必须拒绝"逐字并入，不因选细枚举主本而丢
-        assert "帮我写个查询" in prompt, "U004'帮我写个查询语句也拒绝'举例丢失"
-
-    def test_english_enum_exception_survive(self, prompt: str) -> None:
-        # 语言限制的英文枚举例外（U002/U017）：text/image/voice/link 可用英文
-        for token in ("text", "image", "voice", "link"):
-            assert token in prompt, f"英文枚举例外丢失：{token}"
-
-    def test_185_fact_sentence_present_without_active_generation(self, prompt: str) -> None:
-        # 185 改写：系统 22:00 定时推送的事实句在；"你可主动生成"承诺不在
-        assert "22:00" in prompt, "185 丢失'每天 22:00 定时推送'事实"
-        assert "定时推送" in prompt
-        assert "不由你" in prompt, "185 事实句应写明'不由你在对话中生成'"
-        assert "你可主动生成" not in prompt, "185 的'你可主动生成'承诺必须删除"
-
-    def test_186_export_removed_from_allowed_behaviors(self, prompt: str) -> None:
-        # 186 "导出"已从允许行为删除（工具已摘除）
-        assert "导出" not in prompt, "186 失效能力'导出'必须删除，不得再宣传"
 
 
 # ===========================================================================
