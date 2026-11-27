@@ -427,6 +427,12 @@ class DbExportAdapter:
             next_cursor=str(raw.get("next_cursor") or ""),
         )
 
+    def import_payload(self, user_id: str, payload: dict) -> dict:
+        """L2 契约实现：导入交给 services/import_data（L0 编排）；整批事务在其中完成。"""
+        from app.services.import_data import import_export_payload
+
+        return import_export_payload(self._db, user_id, payload)
+
 
 def get_export_port(db: Session = Depends(get_db)) -> ExportPort:
     """FastAPI dependency provider — binds the request session to the port."""

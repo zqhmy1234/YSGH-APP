@@ -10,8 +10,8 @@
 """
 from __future__ import annotations
 
-from app.schemas.search import SearchHit
 from app.domain.search import _apply_answerability_gate
+from app.schemas.search import SearchHit
 
 
 def _hit(cid: str, answerable: bool | None = ..., trace_has_key: bool = True) -> SearchHit:

@@ -11,5 +11,4 @@
   - 代价：L3 与 Agent 各有一份安全话术；由门禁保证不漂移。
 - 门禁：
   - `backend/tests/crisis/test_crisis.py`
-  - `agent/tests/harness/test_crisis.py`（源码无 12356）
   - judge mutant `crisis-short-circuit`

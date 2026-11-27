@@ -119,8 +119,8 @@ def test_to_filter_empty_returns_none():
 
 
 def test_pg_fallback_raises_on_unknown_key():
-    from app.schemas.search import SearchQuery
     from app.domain.search.pg_fallback import _pg_fallback_search
+    from app.schemas.search import SearchQuery
 
     with pytest.raises(UnknownFilterKey):
         _pg_fallback_search(
@@ -131,8 +131,8 @@ def test_pg_fallback_raises_on_unknown_key():
 def test_pg_fallback_applies_filter_user_id(db_user, make_user, cleanup_user):
     """PG 兜底的隔离值以**过滤器**为准（此前只看入参 ⇒ 过滤器里的 user_id 被忽略）。"""
     from app.db.models import Content
-    from app.schemas.search import SearchQuery
     from app.domain.search.pg_fallback import _pg_fallback_search
+    from app.schemas.search import SearchQuery
 
     db, user = db_user
     other = make_user(db, "sf-other")
@@ -162,10 +162,14 @@ def test_pg_fallback_applies_filter_user_id(db_user, make_user, cleanup_user):
 
 
 def test_pg_fallback_time_and_type_filters(db_user):
-    """时间/类型过滤在 PG 兜底真实生效（两实现同键同语义的最小对拍）。"""
+    """T19/拍板：时间**只加权不过滤**；类型仍是硬过滤。
+
+    旧断言要求窗外旧条目被 SQL 滤掉，与「问三月仍要能召回一月的事实」冲突。
+    现在窗口外条目必须仍在候选集里，只是 ``time_weight`` 更小、排序靠后。
+    """
     from app.db.models import Content
-    from app.schemas.search import SearchQuery
     from app.domain.search.pg_fallback import _pg_fallback_search
+    from app.schemas.search import SearchQuery
 
     db, user = db_user
     word = f"对拍探针{uuid.uuid4().hex[:6]}"
@@ -186,7 +190,11 @@ def test_pg_fallback_time_and_type_filters(db_user):
             {"user_id": str(user.id), "time_from": now - timedelta(days=1)},
             db=db, user_id=str(user.id), limit=10,
         )
-        assert [h["content_id"] for h in hits] == [str(new.id)]
+        # 两条都在候选集：时间窗外不再被 WHERE taken_at 滤掉，只影响权重与顺序。
+        assert {h["content_id"] for h in hits} == {str(old.id), str(new.id)}
+        by_id = {h["content_id"]: h for h in hits}
+        assert by_id[str(new.id)]["time_weight"] > by_id[str(old.id)]["time_weight"]
+        assert 0 < by_id[str(old.id)]["time_weight"] < 1.0
 
         hits2 = _pg_fallback_search(
             SearchQuery(q=word), word,

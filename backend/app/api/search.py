@@ -12,10 +12,15 @@ from app.api.deps import agent_service_user, get_current_user
 from app.core.errors import ERR_CONTENT_006, ERR_SEARCH_001, ERR_SEARCH_002, ApiError
 from app.db.models import User
 from app.db.session import get_db
-from app.domain.search import DomainSearchService, search_by_audio, search_by_image
+from app.domain.search import (
+    DomainSearchService,
+    RecallKernel,
+    search_by_audio,
+    search_by_image,
+)
+from app.infra.asr import AsrError, temporary_suffix, validate_audio_bytes
 from app.schemas.common import ApiResponse
 from app.schemas.search import SearchQuery, SearchResult
-from app.infra.asr import AsrError, temporary_suffix, validate_audio_bytes
 from app.services.file_magic import is_photo_bytes
 
 router = make_router(prefix="/api/v1/search", tags=["search"])
@@ -148,14 +153,21 @@ def search_for_agent(
     只此一个路径、`include_in_schema=False`（不入 OpenAPI 文档，不给扫描器指路）、
     鉴权逻辑独立可审计（`deps.agent_service_user`）。
 
-    ## 与用户端点的差异（诚实标注）
+    ## 与用户端点的差异（诚实标注，2026-11-25 T20/T24）
 
-    · 复用**同一个** `rag_search` 服务函数 ⇒ 召回/改写/精排/溯源完全一致，
-      不存在"agent 拿到的是缩水版检索"。
-    · agent 侧需自担延迟：本链路默认开 LLM 改写与精排（P95<3s 门禁口径）。
-      agent 侧对单轮对话只调一次、limit 夹紧，见其 `search_memories`。
-    · `SearchHit` 不含情绪/标签字段（`schemas/search.py:19-31`）——agent 需要
-      时拿 content_id 自行补查，本端点不为它扩契约。
+    · 本端点走 **Recall Kernel**（dense/sparse=Qdrant+BGE-M3，keyword=PG 精确
+      补充，ledger=canonical 带证据条目），不再复用用户端 ``DomainSearchService``。
+      用户端保持既有 RAG 管线不变，避免一次性改动影响 B9 门禁基线。
+    · 时间参数 ``time_from/time_to`` 只作**列内精排权重**，不做 payload 硬过滤；
+      时间窗外的事实仍在候选集。
+    · ``alternates``（≤6）每个改写独立一票，RRF k=60；原文列 ``hits``（S1..）
+      与摘要列 ``summaries``（W1..）独立排序独立截断；rerank 在 RRF 之后做
+      列内精排、不参与投票（拍板 §32.3）。
+    · 三态 ``status ∈ {grounded,partial,empty}`` + ``gap``：任一 dense/sparse/
+      keyword 通道失败返回 ``partial`` + gap code，绝不静默伪装"没记录"；
+      只有原文列真查过才允许 ``empty``。歧义查询返回 ``clarify``。
+    · T32 敏感观察期未届满前默认走非敏感路径（``sensitive_filtered=true``），
+      旧明文列不删。
 
     ## 审计
 
@@ -165,10 +177,11 @@ def search_for_agent(
     import logging
 
     logging.getLogger(__name__).info(
-        "agent_search user_id=%s q_len=%s limit=%s",
+        "agent_search user_id=%s q_len=%s alternates=%s limit=%s",
         user.id,
         len(req.q or ""),
+        len(req.alternates),
         req.limit,
     )
-    port = DomainSearchService(db, user_id=str(user.id))
-    return ApiResponse(data=port.search(req))
+    kernel = RecallKernel(db, user_id=str(user.id))
+    return ApiResponse(data=kernel.search(req))

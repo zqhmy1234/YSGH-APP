@@ -31,9 +31,23 @@ BriefId = Literal[
 
 
 class ResponseBrief(BaseModel):
+    """One turn's response brief, plus the **backend-owned** evidence anchor.
+
+    ``message_id`` is the UUID of the real ``chat_messages`` row written by the
+    backend *before* the agent is called (T29 / 台账 §32.1).  It is therefore a
+    verifiable pointer into the database, never a value the model invented.
+    ``extra="forbid"`` is deliberate: an LLM-produced payload cannot smuggle a
+    second, self-reported id into the brief.  The field is intentionally absent
+    from :meth:`as_prompt`, so the anchor never becomes model-visible text that
+    could be echoed back as fake evidence.
+    """
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     brief_id: BriefId
+    # Real chat_messages.id, assigned by backend. Optional only for backward
+    # compatibility with callers that predate T29 (pure classification tests).
+    message_id: str | None = Field(default=None, min_length=1, max_length=64)
     what_she_sees: str = Field(min_length=1)
     what_they_need: str = Field(min_length=1)
     how_she_begins: str = Field(min_length=1)
@@ -192,13 +206,39 @@ def _classify(text: str) -> BriefId:
     return "ambiguous"
 
 
-def build_response_brief(text: str) -> ResponseBrief:
-    """Return a complete prose brief; deterministic and side-effect free."""
+def build_response_brief(text: str, *, message_id: str | None = None) -> ResponseBrief:
+    """Return a complete prose brief; deterministic and side-effect free.
+
+    ``message_id`` must come from the backend's already-persisted user message.
+    This function never generates one: a missing anchor stays ``None`` rather
+    than being fabricated, so downstream evidence checks can reject it.
+    """
     brief_id = _classify(text)
     quote = text.strip().replace("\n", " ")[:80]
     template = dict(_TEMPLATES[brief_id])
     template["what_she_heard"] = f"对方这一轮的原话是：“{quote}”。" + template["what_she_heard"]
-    return ResponseBrief(brief_id=brief_id, **template)
+    return ResponseBrief(brief_id=brief_id, message_id=message_id, **template)
 
 
-__all__ = ["BriefId", "ResponseBrief", "build_response_brief"]
+def evidence_from_anchor(brief: ResponseBrief, *, snippet: str) -> dict | None:
+    """Project the brief's anchor onto a canonical evidence object.
+
+    Returns ``None`` when the anchor is missing — callers must treat that as
+    ``status=rejected`` instead of inventing an id (台账 §32.1).
+    """
+    if not brief.message_id:
+        return None
+    return {
+        "type": "user_explicit_statement",
+        "label": "用户明确陈述",
+        "message_id": brief.message_id,
+        "snippet": snippet[:200],
+    }
+
+
+__all__ = [
+    "BriefId",
+    "ResponseBrief",
+    "build_response_brief",
+    "evidence_from_anchor",
+]

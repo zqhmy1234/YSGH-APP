@@ -11,7 +11,7 @@ from typing import Protocol, runtime_checkable
 
 from .contracts import ModelReply, ModelRequest, ModelToolCall, ProviderId, Usage
 from .credentials import Credential
-from .errors import ProviderDown, classify
+from .errors import ProviderDown, ProviderTimeout, classify
 
 
 class EngineError(RuntimeError):
@@ -34,12 +34,17 @@ class LiteLLMEngine:
             raise ProviderDown("litellm is not installed") from exc
 
         model = f"openai/{profile.model}" if credential.gateway else profile.litellm_model
+        # Full conversation wins: a tool-bearing turn contains assistant
+        # tool_calls plus tool results, which cannot be reconstructed from the
+        # legacy (system, user) pair. Fall back for Muse/digest callers that
+        # never filled ``messages``.
+        messages = list(request.messages) if request.messages else [
+            {"role": "system", "content": request.system},
+            {"role": "user", "content": request.user},
+        ]
         kwargs: dict = {
             "model": model,
-            "messages": [
-                {"role": "system", "content": request.system},
-                {"role": "user", "content": request.user},
-            ],
+            "messages": messages,
             "temperature": request.temperature,
             "timeout": self._timeout,
             "api_key": credential.api_key,

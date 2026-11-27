@@ -47,7 +47,9 @@ def test_four_layers_are_attempted_and_failure_is_reported(monkeypatch):
     assert receipt.layers["qdrant"] == "failed"
     assert receipt.layers["cos"] == "done"
     assert receipt.layers["memory"] == "done"
-    assert receipt.retained_profile_sensitive == 3
+    # 2026-11-25：注销清除敏感话题（用户拍板），不再保留
+    assert receipt.retained_profile_sensitive == 0
+    assert receipt.purged_profile_sensitive == 3
     assert calls["vectors"] and calls["objects"]
     assert receipt.counts["memory_entries"] == 2
     assert "向量未清理" in receipt.warnings

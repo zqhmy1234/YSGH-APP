@@ -69,18 +69,80 @@ class Usage(LingquModel):
 
 
 class ModelRequest(LingquModel):
-    purpose: Literal["muse", "librarian_rewrite", "provenance", "sculptor", "digest"] = "muse"
+    # ``chat`` is the main-chain routing key (design v2 §3.3). The other
+    # purposes are reserved for the background digest worker.
+    purpose: Literal["muse", "librarian_rewrite", "provenance", "sculptor", "digest", "chat"] = "muse"
     system: str = Field(min_length=1, max_length=8000)
     user: str = Field(min_length=1, max_length=8000)
+    # OpenAI-style complete conversation. ``engine`` prefers this when present
+    # and only falls back to the [system, user] pair for legacy callers.
+    messages: tuple[dict[str, Any], ...] = ()
+    # OpenAI function schemas produced by ``LingquChatModel.bind_tools``.
     tools: tuple[dict[str, Any], ...] = ()
     max_tokens: int = Field(ge=50, le=8192, default=1200)
     temperature: float = Field(ge=0.0, le=2.0, default=0.3)
     extra_body: dict[str, Any] = Field(default_factory=dict)
 
+    @property
+    def tool_schemas(self) -> tuple[dict[str, Any], ...]:
+        """Design-v2 name for ``tools``; kept as an alias so old callers still work."""
+        return self.tools
+
 
 class ModelReply(LingquModel):
     text: str
     tool_calls: tuple[ModelToolCall, ...] = ()
+    finish: Literal["stop", "tool_calls", "length"] = "stop"
+    usage: Usage = Field(default_factory=Usage)
+    model: str = ""
+    profile_id: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Self-held gateway contracts.
+#
+# These three shapes used to live in ``harness.contracts`` (now deleted) and
+# ``LingquGateway`` used to import ``PortError`` from ``ports`` (also deleted).
+# Lingqu's only upstream is its own catalog/resolver/engine, so the contracts
+# belong here: no other package needs to be restored just to call a model.
+# ---------------------------------------------------------------------------
+
+
+class ToolCall(LingquModel):
+    """One tool call returned to the agent.
+
+    Unlike the old harness contract, arguments keep their JSON types. LangChain
+    validates tool args against the tool's signature, so stringifying an int or
+    a bool (e.g. ``{"limit": "5"}``) would turn a valid call into a 400-style
+    tool error on the next turn.
+    """
+
+    name: str = Field(min_length=1, max_length=64)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class LLMRequest(LingquModel):
+    """One model call as seen by ``LingquGateway.complete``."""
+
+    purpose: Literal["muse", "librarian_rewrite", "provenance", "sculptor", "digest", "chat"] = "muse"
+    system: str = Field(min_length=1, max_length=8000)
+    user: str = Field(min_length=1, max_length=8000)
+    messages: tuple[dict[str, Any], ...] = ()
+    tools: tuple[str, ...] = ()
+    tool_schemas: tuple[dict[str, Any], ...] = ()
+    max_chars: int = Field(ge=50, le=8192, default=1200)
+    # Explicit token budget from the LangChain adapter. When omitted the gateway
+    # derives one from ``max_chars`` with the tool-aware floor (design v2 §3.3).
+    max_tokens: int | None = Field(default=None, ge=50, le=8192)
+    temperature: float = Field(ge=0.0, le=2.0, default=0.3)
+    extra_body: dict[str, Any] = Field(default_factory=dict)
+
+
+class LLMResponse(LingquModel):
+    """What the gateway hands back to the LangChain adapter."""
+
+    text: str
+    tool_calls: tuple[ToolCall, ...] = ()
     finish: Literal["stop", "tool_calls", "length"] = "stop"
     usage: Usage = Field(default_factory=Usage)
     model: str = ""

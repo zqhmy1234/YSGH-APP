@@ -17,9 +17,9 @@ import threading
 from sqlalchemy import select
 
 from app.db.models import Content, Event, EventItem
-from app.schemas.search import SearchHit
 from app.infra.query_helpers import alive_clause  # 结构棘轮：软删过滤走公共 helper
 from app.infra.vector_store import CONTENT_TYPE_PHOTO
+from app.schemas.search import SearchHit
 
 logger = logging.getLogger("yishu.rag")
 

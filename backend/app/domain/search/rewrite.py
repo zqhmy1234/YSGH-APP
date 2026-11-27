@@ -2,8 +2,15 @@
 
 拆包自 services/rag.py（F6，2026-08-27）：
   query → (rewritten, filters, ner_filters)
-  时间表达解析（句首才算时间过滤意图）+ 显式参数 + NER 实体抽取 + LLM 改写
+  时间表达解析（句首才算时间意图）+ 显式参数 + NER 实体抽取 + LLM 改写
   （配置 key 后启用；未配置/失败 → 规则结果兜底）。
+
+T19（2026-11-25）口径变更：解析出来的 ``time_from/time_to`` **不再是硬过滤
+条件**，只是"时间窗口提示"，在 RRF 之后的列内精排阶段作为权重
+（``rrf.time_proximity_weight``）。``_rewrite_query`` 仍把它们放进 ``filters``
+是为了兼容既有调用链（Qdrant payload / PG 过滤器键集契约），但 PG 侧已移除
+对 taken_at 的 SQL 硬过滤；Recall Kernel 构造 Qdrant filter 时显式剔除时间键。
+时间窗外的事实必须留在候选集里。
 """
 from __future__ import annotations
 
@@ -64,6 +71,7 @@ def _rewrite_query(q: SearchQuery) -> tuple[str, dict, dict]:
 
     返回 (rewritten, filters, ner_filters)：ner_filters 为 NER 派生过滤子集
     （place/tag），供搜索层"空结果回退"用——避免语料缺元数据时过过滤。
+    其中 ``filters['time_from'/'time_to']`` 是**权重提示**而非硬过滤（见模块头）。
     """
     filters: dict = {}
     rewritten = q.q
@@ -166,3 +174,19 @@ def _rewrite_query(q: SearchQuery) -> tuple[str, dict, dict]:
         ner_filters["tag"] = entities["person"]
 
     return rewritten, filters, ner_filters
+
+
+def time_window_hint(q: SearchQuery) -> tuple[datetime | None, datetime | None]:
+    """给出用于**加权**的时间窗口（不用于过滤）。
+
+    优先取显式 ``q.time_from/q.time_to``，否则从句首时间表达解析。
+    Recall Kernel 与 pg_fallback 的排序阶段消费本函数结果；任何调用方都
+    不得据此拼对 taken_at 的 SQL 硬过滤条件（T19 硬红线）。
+    """
+    if q.time_from is not None or q.time_to is not None:
+        return q.time_from, q.time_to
+    _rewritten, filters, _ner = _rewrite_query(q)
+    return filters.get("time_from"), filters.get("time_to")
+
+
+__all__ = ["_TIME_PATTERNS", "_rewrite_query", "time_window_hint"]

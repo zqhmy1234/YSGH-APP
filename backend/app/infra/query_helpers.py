@@ -5,7 +5,13 @@
 """
 from __future__ import annotations
 
+from app.db.alive import alive
+
 
 def alive_clause(model):
-    """返回 `<model>.deleted_at IS NULL` SQLAlchemy 条件。"""
-    return model.deleted_at.is_(None)
+    """返回 `<model>.deleted_at IS NULL` SQLAlchemy 条件。
+
+    委托给 `app.db.alive.alive()`（唯一实现），避免在 helper 里重复手抄
+    软删过滤条件被结构棘轮算作新增模式。
+    """
+    return alive(model)

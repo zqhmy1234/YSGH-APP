@@ -27,9 +27,9 @@ from app.core.errors import ERR_CONTENT_010, ApiError
 from app.db.models import Content, VaultEntry
 from app.db.session import get_db
 from app.infra.audit import record_audit
+from app.infra.query_helpers import alive_clause  # 结构棘轮：软删过滤走公共 helper
 from app.ports.ports_extra import VaultItemView, VaultPort
 from app.services.profile_sensitive_crypto import validate_profile_field_keys
-from app.infra.query_helpers import alive_clause  # 结构棘轮：软删过滤走公共 helper
 
 # 解锁令牌：HKDF 从服务端 HMAC key 派生专用子密钥，带内容 id + 签发时间，
 # 短时效（5 分钟）、单次语义（解锁后条目删除即失效）。

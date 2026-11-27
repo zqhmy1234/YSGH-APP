@@ -8,9 +8,12 @@ __pycache__/
 .venv
 *.o
 *.a
-# vendor was ignored while the upstream port was being assembled. The lock and
-# the downloaded upstream snapshots are part of the compliance evidence and are
-# verified by tests, so they must be committable. Rebuild caches stay ignored.
+# vendor 是 reference-only 的上游快照（见各 snapshot 的 UPSTREAM_SNAPSHOT.md），
+# 不参与运行时、不被 agent/src 或 backend/app import。2026-11-25 用户拍板：
+# 整包不进 git，避免 2GB/14 万文件误提交；需要时按 UPSTREAM_SNAPSHOT.md
+# 记录的 repo + commit 重新拉取。门禁 secrets 扫描的 vendor 排除逻辑需同步
+# 调整为"候选池层排除"（见 scripts/review_agent.py）。
+/vendor/
 /vendor/**/__pycache__/
 *.egg-info/
 /.env

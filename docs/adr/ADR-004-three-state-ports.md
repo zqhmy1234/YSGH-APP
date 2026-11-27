@@ -11,5 +11,4 @@
   - 代价：调用方必须处理更多分支。
 - 门禁：
   - `backend/tests/agent_contract/test_l2_ports.py`
-  - `agent/tests/agentv3/test_librarian.py` / `test_negative_probes.py`
   - judge mutant `degrade-not-empty`

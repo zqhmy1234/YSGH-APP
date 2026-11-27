@@ -19,6 +19,7 @@ so the user gets a receipt instead of a database exception.
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -81,6 +82,36 @@ class MemoryEntry(Base):
     card_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str] = mapped_column(String(24), default="sculptor", server_default=sa_text("'sculptor'"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    def as_agent_snapshot(self) -> dict[str, Any]:
+        """Agent-facing narrative snapshot row（T16）。
+
+        只在 domain read model 里调用：ORM 对象绝不越过 L2 契约。返回 JSON-safe
+        字段，含双时间（``valid_from`` 事实生效 / ``recorded_at`` 记录时间）与
+        可回指的 ``evidence_id``，供 B 链 `get_recent_memories` 直接消费。
+        """
+        evidence = list(self.evidence or ())
+        evidence_ids = [
+            str(item.get("id") or item.get("content_id") or "")
+            for item in evidence
+            if isinstance(item, dict) and (item.get("id") or item.get("content_id"))
+        ]
+        return {
+            "entry_id": str(self.entry_id),
+            "text": str(self.text or ""),
+            "summary": str(self.summary or ""),
+            "evidence": evidence,
+            "evidence_id": evidence_ids[0] if evidence_ids else "",
+            "valid_from": self.valid_from.isoformat() if isinstance(self.valid_from, date) else "",
+            "valid_to": self.valid_to.isoformat() if isinstance(self.valid_to, date) else "",
+            "recorded_at": self.recorded_at.isoformat() if isinstance(self.recorded_at, datetime) else "",
+            "kind": str(self.kind or ""),
+            "layer": str(self.layer or ""),
+            "story_arc": str(self.story_arc or ""),
+            "sensitivity": str(self.sensitivity or "normal"),
+            "confidence": float(self.confidence or 0.0),
+            "superseded_by": str(self.superseded_by or ""),
+        }
 
 
 class MemoryFactClaim(Base):
@@ -153,7 +184,10 @@ class MemoryChangeLog(Base):
 
     __tablename__ = "memory_change_log"
     __table_args__ = (
-        CheckConstraint("op IN ('insert', 'supersede', 'promote', 'delete')", name="ck_memory_change_log_op"),
+        CheckConstraint(
+            "op IN ('insert', 'supersede', 'promote', 'delete', 'update')",
+            name="ck_memory_change_log_op",
+        ),
         Index("ix_memory_change_log_user_at", "user_id", "at"),
         Index("ix_memory_change_log_batch", "batch_hash"),
     )

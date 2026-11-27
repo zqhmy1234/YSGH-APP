@@ -283,8 +283,8 @@ class TestL7EchoChain:
 
     def test_process_message_payload_snapshot(self, db_user):
         """处理：get_today_echo 命中时建发 echo 消息且 payload 含 content_id（R9-B3）"""
-        from app.db.models import Message
         from app.api.rules.echo import get_today_echo
+        from app.db.models import Message
 
         db, user = db_user
         c = _last_year_content(db, str(user.id), "L7消息payload断言")

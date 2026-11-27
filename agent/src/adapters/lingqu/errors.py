@@ -10,6 +10,27 @@ from __future__ import annotations
 from .credentials import redact
 
 
+class PortError(RuntimeError):
+    """A model port could not answer. Callers must degrade, never invent.
+
+    Self-held replacement for the deleted ``ports.PortError``. Keeping it here
+    means ``gateway.py`` has no dependency on the retired harness package.
+    """
+
+    def __init__(self, port: str, detail: str = "") -> None:
+        super().__init__(f"{port}: {detail}" if detail else port)
+        self.port = port
+        self.detail = detail
+
+
+class PortTimeout(PortError):
+    pass
+
+
+class PortUnavailable(PortError):
+    pass
+
+
 class LingquError(RuntimeError):
     kind = "provider_error"
     retryable = False

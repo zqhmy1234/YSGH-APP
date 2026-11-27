@@ -140,3 +140,48 @@ def export_user_data(
         media_type="application/json",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+# ── 数据导入（功能清单第 16 项 · 2026-11-25 用户拍板：导入也做）────────
+# 设计口径：`services/import_data.py` 模块 docstring。要点：
+#   只认本系统 schema_version=1.0 导出文件；user_id 一律取当前登录用户；
+#   按 id 幂等；整批事务；敏感项重加密，不信任外部密文。
+
+
+@router.post("/import")
+def import_user_data(
+    payload: dict,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """导入本系统导出的 JSON 数据（用户备份/迁移）。
+
+    - 幂等：已存在的 id 跳过，重复导入不产生副本
+    - 归属强制：所有行归当前登录用户，payload 里的 user_id_hashed 不改归属
+    - 敏感项重加密：导出里的明文 topic 经 encrypt_topic 重新生成密文+盲索引
+    - 整批事务：任一段失败全部回滚
+    """
+    import logging
+
+    from app.core.errors import ApiError
+    from app.ports.ports_extra import validate_import_payload
+
+    logger = logging.getLogger(__name__)
+
+    ok, reason = validate_import_payload(payload)
+    if not ok:
+        raise ApiError("IMPORT_001", f"导入文件不合规格：{reason}", http=400)
+
+    try:
+        counts = get_export_port(db).import_payload(str(user.id), payload)
+    except ValueError as exc:
+        raise ApiError("IMPORT_001", str(exc), http=400) from exc
+    except Exception as exc:  # noqa: BLE001 —— 数据库异常归一，不泄漏内部细节
+        logger.warning("导入失败 user=%s kind=%s", user.id, type(exc).__name__, exc_info=True)
+        raise ApiError("IMPORT_002", "导入失败，数据已回滚，未产生部分导入", http=500) from exc
+
+    return {
+        "imported": counts,
+        "user_id": str(user.id),
+        "note": "已存在的记录按 id 跳过；敏感话题已重新加密。",
+    }

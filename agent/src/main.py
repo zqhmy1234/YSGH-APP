@@ -1,8 +1,10 @@
-"""New Agent service entry point (no legacy LangGraph/Coze imports).
+"""忆光 Agent 服务入口。
 
-Local: ``uvicorn main:app --port 8400``; staging: port 8300.
-The app is built by ``api.routes.app_from_env`` from environment variables, and
-the old ``archive/legacy-agent-v1`` code is never imported.
+本地：``uvicorn main:app --port 8400``；staging：端口 8300。
+
+运行时是团队自己的 LangGraph Agent（``chat_service``）：
+HTTP 面、SSE、限流、身份注入由它承载；工具循环、checkpointer、流式与输出校验在 ``agents/agent.py``。
+模型出口经 Lingqu，记忆读写经 backend 契约；两者都不在本模块内直连存储。
 """
 
 from __future__ import annotations
@@ -30,9 +32,9 @@ def _load_dotenv() -> None:
 
 def app_from_env() -> FastAPI:
     _load_dotenv()
-    from api.routes import app_from_env as build
+    from chat_service import app as chat_app
 
-    return build()
+    return chat_app
 
 
 # ``uvicorn main:app`` requires a module-level object, not only a factory.

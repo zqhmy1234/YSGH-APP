@@ -13,13 +13,14 @@ from datetime import UTC, datetime
 from sqlalchemy import String, cast, or_, select
 
 from app.db.models import Content, ContentPerson, Event, EventItem
-from app.schemas.search import SearchQuery
+from app.domain.search.rrf import time_proximity_weight
 from app.infra.query_helpers import alive_clause
 from app.infra.search_filters import (
     HANDLED_BY_PG,
     assert_full_coverage,
     normalize_filters,
 )
+from app.schemas.search import SearchQuery
 
 logger = logging.getLogger("yishu.rag")
 
@@ -49,8 +50,13 @@ def _pg_exact_search(
     """独立精确关键词召回：内容原文 / 标签 / 事件标题。
 
     这条路与 Qdrant 是否返回噪声候选无关，调用方必须始终合并。只应用
-    SearchQuery 的显式硬过滤，不套用 LLM/NER/分类器推断条件，避免正确
+    SearchQuery 的显式过滤，不套用 LLM/NER/分类器推断条件，避免正确
     关键词被模型推断的类别或实体误过滤。
+
+    T19（2026-11-25）：时间参数**不是** SQL 硬过滤。原实现在此处按
+    ``taken_at`` 上下界裁剪候选，会把时间窗外的旧事实
+    直接从候选集抹掉，与"时间只加权"相悖。现改为在排序阶段用
+    ``time_proximity_weight`` 加权：窗外仍留在候选集，只是权重更低。
     """
     if db is None or user_id is None:
         return []
@@ -83,10 +89,7 @@ def _pg_exact_search(
                 [CONTENT_TYPE_ALIASES.get(c, c) for c in q.content_types]
             )
         )
-    if q.time_from is not None:
-        stmt = stmt.where(Content.taken_at >= q.time_from)
-    if q.time_to is not None:
-        stmt = stmt.where(Content.taken_at <= q.time_to)
+    # 时间不进 WHERE —— 只参与下方排序权重（T19）。窗外事实必须仍在候选集。
     if q.place:
         stmt = stmt.where(Content.place == q.place)
     if q.tag:
@@ -120,10 +123,7 @@ def _pg_exact_search(
                         [CONTENT_TYPE_ALIASES.get(c, c) for c in q.content_types]
                     )
                 )
-            if q.time_from is not None:
-                event_content_stmt = event_content_stmt.where(Content.taken_at >= q.time_from)
-            if q.time_to is not None:
-                event_content_stmt = event_content_stmt.where(Content.taken_at <= q.time_to)
+            # 同上：事件标题命中路也不做 taken_at 硬过滤（T19）。
             if q.place:
                 event_content_stmt = event_content_stmt.where(Content.place == q.place)
             if q.tag:
@@ -165,7 +165,9 @@ def _pg_exact_search(
             matched_fields.append("event_title")
 
         if matched_fields:
-            ranked.append((round(score, 4), cid, content, matched_fields))
+            # T19：时间只加权不硬过滤——窗外条目权重最低 0.05，仍在候选集。
+            tw = time_proximity_weight(content.taken_at, q.time_from, q.time_to)
+            ranked.append((round(score * tw, 4), cid, content, matched_fields))
 
     ranked.sort(
         key=lambda item: (
@@ -234,10 +236,7 @@ def _pg_fallback_search(
         stmt = stmt.where(Content.content_type.in_([CONTENT_TYPE_ALIASES.get(c, c) for c in cts]))
     if filters.get("content_class"):
         stmt = stmt.where(Content.content_class == filters["content_class"])
-    if filters.get("time_from"):
-        stmt = stmt.where(Content.taken_at >= filters["time_from"])
-    if filters.get("time_to"):
-        stmt = stmt.where(Content.taken_at <= filters["time_to"])
+    # T19：时间从 SQL 硬过滤改为排序权重（见 _rank）；窗外旧事实仍进候选集。
     if filters.get("place"):
         stmt = stmt.where(Content.place == filters["place"])
     if filters.get("tag"):
@@ -260,19 +259,30 @@ def _pg_fallback_search(
         logger.warning("PG 兜底检索失败", exc_info=True)
         return []
 
-    def _rank(c: Content) -> tuple[int, datetime]:
+    def _rank(c: Content) -> tuple[int, float, datetime]:
         text = c.text or ""
-        return (sum(1 for t in tokens if t in text), c.taken_at or datetime.min.replace(tzinfo=UTC))
+        tw = time_proximity_weight(
+            c.taken_at, filters.get("time_from"), filters.get("time_to")
+        )
+        return (
+            sum(1 for t in tokens if t in text),
+            tw,
+            c.taken_at or datetime.min.replace(tzinfo=UTC),
+        )
 
     rows.sort(key=_rank, reverse=True)
     out = []
     for i, c in enumerate(rows[:limit]):
+        tw = time_proximity_weight(
+            c.taken_at, filters.get("time_from"), filters.get("time_to")
+        )
         out.append({
             "content_id": str(c.id),
-            "score": round(max(0.0, 1.0 - i * 0.01), 4),
+            "score": round(max(0.0, 1.0 - i * 0.01) * tw, 4),
             "dense_score": 0.0,
             "sparse_score": 0.0,
             "text": c.text,
             "pg": True,
+            "time_weight": tw,
         })
     return out

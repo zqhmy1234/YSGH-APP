@@ -58,6 +58,12 @@ class DbEchoAdapter:
     def get_preference(self, user_id: str) -> dict:
         return _load_preference(self._db, user_id)
 
+    def compare_cross_year(self, user_id: str) -> dict | None:
+        """L2 契约实现：跨年对比的 DB/签名编排下沉 services（L0 设施）。"""
+        from app.services.echo_compare import find_cross_year_pair
+
+        return find_cross_year_pair(self._db, user_id)
+
     def set_preference(self, user_id: str, patch: dict) -> dict:
         """字段白名单 + 时间合法性是域校验（不是 HTTP 校验）——独立入口也必须挡。
 

@@ -502,8 +502,8 @@ def find_memories(db: Session, user_id: str, query: str, limit: int = 3) -> dict
     """
     import time
 
-    from app.schemas.search import SearchQuery
     from app.domain.search import search as rag_search
+    from app.schemas.search import SearchQuery
 
     if not query or not query.strip():
         return {"query": query, "reply": "想问什么？发一句描述试试～", "hits": 0, "latency_ms": 0, "degraded": False}

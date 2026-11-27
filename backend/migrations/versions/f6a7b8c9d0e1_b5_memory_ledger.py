@@ -168,7 +168,9 @@ def upgrade() -> None:
         ),
         sa.Column("at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.CheckConstraint(
-            "op IN ('insert', 'supersede', 'promote', 'delete')", name="ck_memory_change_log_op"
+            # T17b：摘要更新需要独立的 op='update'，与 insert/supersede 区分审计。
+            "op IN ('insert', 'supersede', 'promote', 'delete', 'update')",
+            name="ck_memory_change_log_op",
         ),
     )
     op.create_index("ix_memory_change_log_user_at", "memory_change_log", ["user_id", "at"])

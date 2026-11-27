@@ -13,5 +13,4 @@
   - 代价：写入比单条 INSERT 复杂；夜间批处理延迟。
 - 门禁：
   - `backend/tests/memory/test_conflict_rules.py`
-  - `agent/tests/agentv3/test_ledger.py` / `test_sculptor.py`
   - judge mutants `correction-precedence` / `batch-idempotency` / `sculptor-refuses-bad-batch`

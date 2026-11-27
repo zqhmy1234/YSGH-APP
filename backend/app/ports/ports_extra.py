@@ -171,11 +171,37 @@ class ExportPayload:
         }
 
 
+# 导入负载的纯结构校验（无 DB/IO，L2 契约层；api 与 services 共用）。
+# 2026-11-25 功能清单第 16 项：导入端点需先校验再调 port。
+IMPORT_SCHEMA_VERSION = "1.0"
+IMPORT_SECTIONS = ("contents", "events", "profile", "corrections", "memory", "persons")
+
+
+def validate_import_payload(payload: Any) -> tuple[bool, str]:
+    """只认本系统 schema_version=1.0 的六段导出负载。"""
+    if not isinstance(payload, dict):
+        return False, "payload 必须是 JSON 对象"
+    if payload.get("schema_version") != IMPORT_SCHEMA_VERSION:
+        return False, f"不支持的 schema_version（仅接受 {IMPORT_SCHEMA_VERSION}）"
+    missing = [sec for sec in IMPORT_SECTIONS if sec not in payload]
+    if missing:
+        return False, f"导出段缺失：{missing}"
+    for sec in IMPORT_SECTIONS:
+        expected = dict if sec == "profile" else list
+        if not isinstance(payload[sec], expected):
+            return False, f"{sec} 段类型错误（应为 {expected.__name__}）"
+    return True, ""
+
+
 @runtime_checkable
 class ExportPort(Protocol):
     def payload(
         self, user_id: str, *, cursor: str = "", include_media_links: bool = False
     ) -> ExportPayload: ...
+
+    def import_payload(self, user_id: str, payload: dict) -> dict:
+        """导入本系统导出的 payload（2026-11-25 功能清单第 16 项）；幂等、整批事务。"""
+        ...
 
 
 # PersonaPort 已独立到 ports/persona.py（2026-11-25 切片 11），请从 ports/__init__.py 或新模块导入。

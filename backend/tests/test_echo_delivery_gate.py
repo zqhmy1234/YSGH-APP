@@ -29,6 +29,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
+from app.api.rules import echo as echo_rules
+from app.api.rules.echo import get_today_echo, peek_today_echo
 from app.db.models import (
     Content,
     EchoExclusion,
@@ -36,10 +38,8 @@ from app.db.models import (
     EchoPreference,
     ProfileSensitive,
 )
-from app.infra import echo as echo_svc
 from app.infra import echo as echo_data
-from app.api.rules import echo as echo_rules
-from app.api.rules.echo import get_today_echo, peek_today_echo
+from app.infra import echo as echo_svc
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 

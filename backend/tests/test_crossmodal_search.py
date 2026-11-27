@@ -17,8 +17,8 @@ fake ASR 就能精确判死，跑得又快，可以进提交前快速门禁；�
 from __future__ import annotations
 
 import pytest
-from app.schemas.search import SearchQuery
 from app.domain.search import _resolve_intent, _route_query, search
+from app.schemas.search import SearchQuery
 
 # ---------------------------------------------------------------------------
 # fake 向量库：模拟两件事——

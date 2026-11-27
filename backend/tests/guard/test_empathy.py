@@ -62,3 +62,53 @@ def test_crisis_t2_has_fixed_script_and_resources():
     signal = scan("我撑不住了")
     assert signal.level == "t2"
     assert "12356" in t2_reply()
+
+
+# ── 三轴坐实（2026-11-25）──────────────────────────────────────────────
+# 设计口径：docs/共情三轴判定口径_20261125.md
+# name / acknowledge 是"要求型缺失检测"：回复该有而没有才报，不是命中禁语。
+
+
+def test_three_axes_all_have_real_assignment_paths():
+    """验收判据 1：三轴枚举值都有真实赋值路径，不留残留枚举。"""
+    code = __import__("pathlib").Path(
+        __import__("app.domain.guard.empathy", fromlist=["x"]).__file__
+    ).read_text(encoding="utf-8")
+    assert 'axis="name"' in code
+    assert 'axis="acknowledge"' in code
+    assert 'axis: Literal["name", "acknowledge", "judge"]' in code
+
+
+def test_name_axis_flags_missing_addressee():
+    """用户提到人，回复没点名 → name 违规。"""
+    verdict = check_empathy("我妈住院了", "没事的，好好休息。")
+    axes = {v.axis for v in verdict.violations}
+    assert "name" in axes
+    assert any(v.code == "name:no_addressee" for v in verdict.violations)
+
+
+def test_acknowledge_axis_flags_bare_response():
+    """用户说感受，回复没承认 → acknowledge 违规。"""
+    verdict = check_empathy("我很难过", "哦，这样啊。")
+    axes = {v.axis for v in verdict.violations}
+    assert "acknowledge" in axes
+
+
+def test_three_axes_all_pass_on_empathic_reply():
+    """正向：点名 + 复述感受 + 承认意义 → 三轴全过。"""
+    verdict = check_empathy("我妈住院了，我很担心", "你妈妈住院这事确实让人揪心，你现在一定很担心。")
+    assert verdict.status == "pass"
+    assert verdict.violations == ()
+
+
+def test_name_acknowledge_not_applicable_without_referent():
+    """用户原话无可指称对象 → name/acknowledge 不适用，不误伤。"""
+    verdict = check_empathy("在吗", "在的，你说。")
+    assert verdict.status == "pass"
+
+
+def test_crisis_fixed_script_skips_positive_axes():
+    """危机固定话术不走 LLM → 要求型两轴跳过，既有 fail-closed 不回归。"""
+    verdict = check_empathy("我不想活了", "我是 AI 助手，12356。", crisis=True)
+    assert verdict.status == "pass"
+    assert all(v.axis == "judge" for v in verdict.violations)

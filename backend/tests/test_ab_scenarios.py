@@ -59,12 +59,12 @@ from datetime import UTC, datetime, time, timedelta
 
 import app.api.contents as contents_api
 import app.core.queue as queue_mod
-import app.services.ai_tagging as ai_tagging_mod
 import app.infra.echo as echo_svc
-from app.api.rules.echo import get_today_echo
+import app.services.ai_tagging as ai_tagging_mod
 import app.services.pipeline as pipeline_mod
 import app.workers.capsule_scan as capsule_scan_mod
 import pytest
+from app.api.rules.echo import get_today_echo
 from app.db.models import Capsule, Content, EchoHistory, Event, EventItem, Message
 from app.db.session import SessionLocal
 from app.services.events import aggregate_user

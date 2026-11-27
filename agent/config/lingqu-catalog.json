@@ -1,5 +1,5 @@
 {
-  "catalog_version": "2026-11-23.2",
+  "catalog_version": "2026-11-25.1",
   "verified_at": "2026-11-23",
   "default_profile": "deepseek/deepseek-v4.1-flash",
   "profiles": [
@@ -50,6 +50,23 @@
       "extra_body": {},
       "credential": "company_llm",
       "source": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions"
+    },
+    {
+      "id": "qwen/qwen3.8-flash",
+      "provider": "qwen",
+      "model": "qwen3.8-flash",
+      "litellm_model": "dashscope/qwen3.8-flash",
+      "base_url": "https://{workspace_id}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "base_url_fallback": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "api_mode": "openai_chat",
+      "context_window": 1000000,
+      "max_output": 131072,
+      "capabilities": ["chat", "tools", "json"],
+      "params": {"temperature": 0.7, "max_tokens": 2048},
+      "extra_body": {"enable_thinking": true},
+      "credential": "company_llm",
+      "source": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
+      "verified_at": "2026-11-25"
     },
     {
       "id": "qwen/qwen3.8-plus",

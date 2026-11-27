@@ -336,6 +336,34 @@ jobs:
         # env 继承 job 级（DATABASE_URL/REDIS_URL/QDRANT_URL/MOCK_EXTERNAL_AI/HF_HUB_OFFLINE/PYTHONPATH）
         run: python scripts/test_agent.py --cov-threshold 60
 
+      # B9 / T33（2026-11-25）：评测门禁接线。此前 .github/ 无任何 run_eval /
+      # test_eval_suite 引用，"CI 闸门"是纸面的。分两步：
+      #   ① test_eval_suite 必绿（纯逻辑 + 上下文，误召回断链已修 → 13 passed）
+      #   ② run_eval --truth-50 产出报告并自证口径（command/generated_at/env）；
+      #      §32.5 已书面豁免误召回 0.5714 不阻断 P6，故本步**不因该单项 FAIL 阻断**，
+      #      但报告必须新鲜、三字段齐全；其他异常（跑不起来/缺报告）仍阻断。
+      # VERIFY 反假绿（2026-11-25，功能清单第 27 项）：台账四态不许被偷改绿。
+      - name: Check VERIFY 239-item ledger integrity (blocking)
+        run: python scripts/check_verify_ledger.py
+
+      - name: Run B9 eval suite (blocking)
+        run: python -m pytest backend/tests/test_eval_suite.py -q --no-header
+
+      - name: Generate B9 truth-50 report (freshness + provenance, non-blocking on gated metric)
+        run: |
+          python -m research.rag_benchmark.run_eval --truth-50 --out .cowork-temp/b9-truth50.json || echo "::warning::B9 truth-50 门禁未达标（§32.5 已书面豁免误召回；其他项请人工判读）"
+          python - <<'PYEOF'
+          import json, pathlib, sys
+          p = pathlib.Path('.cowork-temp/b9-truth50.json')
+          if not p.exists():
+              print('::error::B9 报告未产出'); sys.exit(1)
+          d = json.loads(p.read_text(encoding='utf-8'))
+          missing = [k for k in ('command','generated_at','env') if k not in d]
+          if missing:
+              print(f'::error::B9 报告缺口径自证字段: {missing}'); sys.exit(1)
+          print(f"::notice::B9 报告口径齐全 command={d['command']} generated_at={d['generated_at']}")
+          PYEOF
+
       - name: Run RAG integration tests (pytest -m rag)
         # TD-P1C（2026-08-26）：RAG 门禁盲区——本地 pytest 默认 -m "not rag"，
         # 此步骤显式跑 rag 分组，19 个检索/精排/以图搜图用例进 CI。

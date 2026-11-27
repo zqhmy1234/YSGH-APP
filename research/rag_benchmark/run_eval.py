@@ -120,8 +120,8 @@ def _index(db, items: list[dict], content_type: str, collection: str | None = No
 
     编码按 `_INDEX_CHUNK` 分段（向量与整体编码一致），并打印进度。
     """
-    from app.services.embedding import encode_dense, encode_sparse
-    from app.services.vector_store import get_store
+    from app.infra.embedding import encode_dense, encode_sparse
+    from app.infra.vector_store import get_store
 
     col = collection or TEXT_BENCH_COLLECTION
     store = get_store()
@@ -146,7 +146,7 @@ def _index(db, items: list[dict], content_type: str, collection: str | None = No
 
 def _reset_collection(collection: str) -> None:
     """删库重建（规模曲线的每个 N 都必须从空库起步，否则点数会跨规模累积）"""
-    from app.services.vector_store import get_store
+    from app.infra.vector_store import get_store
 
     store = get_store()
     try:
@@ -163,8 +163,8 @@ def _run_scale_point(size: int, n_queries: int = 50) -> dict:
     P95 没测在实际语料上）。另加 warm-up 排除 BGE 冷加载，避免首次查询把 P95 抬高。
     """
     from app.schemas.search import SearchQuery
-    from app.services.embedding import encode_query
-    from app.services.rag import search
+    from app.infra.embedding import encode_query
+    from app.domain.search import search
 
     corpus = _load_json(BENCH_DIR / "corpora" / "corpus_e_scale.json")["items"][:size]
     _reset_collection(SCALE_COLLECTION)
@@ -198,7 +198,7 @@ def _run_scale_point(size: int, n_queries: int = 50) -> dict:
 def _make_ranker(content_type: str | None = None, collection: str | None = None):
     """构造 ranker：query → [(id, score)]（可按类型过滤测路由/过滤）"""
     from app.schemas.search import SearchQuery
-    from app.services.rag import search
+    from app.domain.search import search
 
     col = collection or TEXT_BENCH_COLLECTION
 
@@ -414,7 +414,7 @@ def _eval_truth_queries(
 def _check_rewrite_case(case: dict, now=None) -> bool:
     """改写层单例正确性校验（§6.4：相对时间→filter 解析 + NER + 显式参数优先）"""
     from app.schemas.search import SearchQuery
-    from app.services.rag import _rewrite_query
+    from app.domain.search.rewrite import _rewrite_query
 
     params = case.get("params") or {}
     q = SearchQuery(q=case["query"], **{k: v for k, v in params.items() if k in ("place", "tag")})

@@ -198,8 +198,8 @@ def test_vault_ledger_api(db_user):
 
 def test_vaulted_content_excluded_from_echo(db_user, monkeypatch):
     """保险箱不是摆设：锁住的内容不进 B4 回响候选。"""
-    from app.infra import echo as echo_svc
     from app.api.rules.echo import get_today_echo
+    from app.infra import echo as echo_svc
 
     now = datetime(2026, 6, 15, 12, 0, tzinfo=LOCAL_TZ)
     monkeypatch.setattr(echo_svc, "_local_now", lambda: now)

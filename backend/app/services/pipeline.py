@@ -341,8 +341,8 @@ def _index_after_commit(db: Session, content: Content) -> None:
     if content.content_type != "photo":
         return
     try:
-        from app.services.image_tower import encode_image_vector
         from app.infra.vector_store import get_store
+        from app.services.image_tower import encode_image_vector
 
         # R-4：图片向量统一走图片塔适配层（默认 bge_caption，与改动前等价）；
         # vision 后端需要图片本体，这里按 cos_key 回源（拿不到则降级用 caption 嵌入）。

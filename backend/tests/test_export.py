@@ -128,3 +128,45 @@ def test_export_full_db(client, auth_headers, cleanup_user):
     finally:
         cleanup_user(db, user_id)
         db.close()
+
+
+def test_profile_export_includes_sensitive_topics():
+    """2026-11-25 用户拍板：导出必须含敏感话题（否则用户备份/迁移不完整）。
+
+    这条钉住"导出含敏感项"口径——与注销清除（purge.py）配套但方向相反：
+    注销时清除，导出时完整保留，避免用户备份后无法还原敏感设置。
+    """
+    from types import SimpleNamespace
+    from app.infra.export import _profile_out
+
+    class _FakeResult:
+        def __init__(self, rows):
+            self._rows = rows
+        def scalar_one_or_none(self):
+            return self._rows[0] if self._rows else None
+        def scalars(self):
+            outer = self
+            class _S:
+                def all(self):
+                    return outer._rows
+            return _S()
+
+    sensitive = SimpleNamespace(
+        id=1, topic="老伴离世", disposition="forbid", evidence=["e1"],
+        locked=True, added_at=None, updated_at=None,
+    )
+
+    class _FakeDB:
+        def __init__(self):
+            self.calls = 0
+        def execute(self, stmt):
+            # _profile_out 先查 UserProfile 再查 ProfileSensitive
+            self.calls += 1
+            if self.calls == 2:
+                return _FakeResult([sensitive])
+            return _FakeResult([])
+
+    out = _profile_out(_FakeDB(), "u1")
+    assert len(out["sensitive"]) == 1
+    assert out["sensitive"][0]["topic"] == "老伴离世"
+    assert out["sensitive"][0]["disposition"] == "forbid"

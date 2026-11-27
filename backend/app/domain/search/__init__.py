@@ -53,17 +53,34 @@ from app.domain.search.recall import (
     _mixed_recalls,
     _search_semaphore,
 )
+from app.domain.search.recall_kernel import RecallKernel, detect_ambiguity
 from app.domain.search.rewrite import _TIME_PATTERNS, _rewrite_query
-from app.ports.search import SearchHit, SearchQuery, SearchResult
+from app.domain.search.rrf import (
+    RRF_K,
+    FusedItem,
+    normalize_alternates,
+    rerank_within_column,
+    rrf_fuse,
+    time_proximity_weight,
+)
 from app.infra.embedding import encode_query
 from app.infra.rerank import rerank, rerank_auto_enabled
 from app.infra.search_filters import normalize_filters
 from app.infra.vector_store import CONTENT_TYPE_PHOTO, get_store
+from app.ports.search import SearchHit, SearchQuery, SearchResult
 
 logger = logging.getLogger("yishu.rag")
 
 __all__ = [
     "DomainSearchService",
+    "RecallKernel",
+    "RRF_K",
+    "FusedItem",
+    "detect_ambiguity",
+    "normalize_alternates",
+    "rerank_within_column",
+    "rrf_fuse",
+    "time_proximity_weight",
     "SEARCH_CONCURRENCY",
     "search",
     "search_by_image",

@@ -481,8 +481,8 @@ def test_trash_clear_purges_vectors_and_objects(db_user, as_user, vector_collect
     原实现只删 DB 行 ⇒ 用户以为"彻底清空"，实测数据仍可被检索命中、仍占着对象存储
     （**隐私承诺相关**）。本用例把三处都钉住：DB 行 / 向量点位 / 两个对象。
     """
-    from app.services.external.storage import get_storage_backend
     from app.infra.vector_store import default_collection, get_store, point_id_for
+    from app.services.external.storage import get_storage_backend
 
     db, user = db_user
     c = _make_content(db, user, content_type="photo")

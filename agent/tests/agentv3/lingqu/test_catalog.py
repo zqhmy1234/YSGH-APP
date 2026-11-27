@@ -13,7 +13,7 @@ CATALOG = Path(__file__).resolve().parents[3] / "config" / "lingqu-catalog.json"
 def test_catalog_has_five_providers_and_deepseek_default():
     catalog = load_catalog(CATALOG)
     assert {p.provider for p in catalog.profiles()} == set(ProviderId)
-    assert len(catalog.profiles()) == 13
+    assert len(catalog.profiles()) == 14
     assert catalog.default_profile == "deepseek/deepseek-v4.1-flash"
     assert catalog.default().provider is ProviderId.DEEPSEEK
 
@@ -24,6 +24,19 @@ def test_every_profile_has_source_and_verified_at():
         assert profile.source, profile.id
         assert profile.verified_at, profile.id
         assert profile.context_window >= profile.max_output
+
+
+def test_switch_profile_qwen_flash_is_registered():
+    """切换期 profile 存在但目录 default 仍是 DeepSeek（设计 v2 §3.6）。"""
+    catalog = load_catalog(CATALOG)
+    profile = catalog.get("qwen/qwen3.8-flash")
+    assert profile.provider is ProviderId.QWEN
+    assert profile.model == "qwen3.8-flash"
+    assert profile.litellm_model == "dashscope/qwen3.8-flash"
+    assert profile.extra_body == {"enable_thinking": True}
+    assert "tools" in profile.capabilities
+    assert profile.source and profile.verified_at
+    assert catalog.default_profile == "deepseek/deepseek-v4.1-flash"
 
 
 def test_duplicate_id_rejected():

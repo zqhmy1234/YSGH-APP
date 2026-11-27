@@ -65,7 +65,6 @@ def test_negative_peek_has_no_side_effect(db_user):
     db, user = db_user
     uid = str(user.id)
     _last_year_content(db, uid)
-    port = DbEchoAdapter(db)
     n_before = db.scalar(select(func.count()).select_from(EchoHistory).where(EchoHistory.user_id == uid))
     result = peek_today_echo(db, uid)
     n_after = db.scalar(select(func.count()).select_from(EchoHistory).where(EchoHistory.user_id == uid))

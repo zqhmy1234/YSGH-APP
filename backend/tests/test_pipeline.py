@@ -448,8 +448,8 @@ class TestPhotoPipeline:
 
     def test_photo_writes_image_vec(self, db_user, monkeypatch):
         """P2-07 以图搜图接线：photo 处理后将 caption 向量写入 image_vec（生产检索可用）"""
-        from app.services.external import dashscope as ds_mod
         from app.infra.vector_store import get_store, point_id_for
+        from app.services.external import dashscope as ds_mod
 
         db, user = db_user
         self._seed_photo()

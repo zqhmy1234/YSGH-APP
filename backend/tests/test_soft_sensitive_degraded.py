@@ -126,8 +126,8 @@ def test_pending_recheck_blocks_active_mention(db_user, monkeypatch):
     2026-10-04 修正：同上一条——「检测器不可用」必须显式 mock，
     不能再交给环境（详见 test_detector_unavailable_marks_pending_recheck）。
     """
-    from app.core.config import settings
     from app.api.rules.echo import _is_sensitive
+    from app.core.config import settings
     from app.services.llm_ops import guard
 
     monkeypatch.setattr(settings, "mock_external_ai", False)

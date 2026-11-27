@@ -1,0 +1,248 @@
+"""Agent → backend 统一 HTTP 客户端（T10）。
+
+设计约束（开发计划 §1 / WBS T10）：
+
+* agent 进程内**不得**出现 Qdrant client / COS client / canonical 表 ORM import；
+  所有记忆读写与召回只经本客户端的 HTTP 契约。
+* 6 个记忆工具共用一份 ``base_url`` / 鉴权头 / 超时 / 错误归一化，避免六份
+  httpx 样板各自漂移。
+* ``X-On-Behalf-Of`` **每轮从 request_context 取**（fail-closed），不接受模型
+  自报的用户身份；令牌口径复用 ``yishu.security.backend_channel_token`` 唯一真源。
+
+错误分层（供工具层做诚实的降级/拒绝，而不是把失败伪装成空结果）：
+
+* ``BackendUnavailable`` —— 未配置 / 鉴权失败 / 超时 / 网络 / 5xx：主路径失败，
+  只有 ``search_memories`` 允许显式降级到本地 ilike 且必须标 ``degraded=true``。
+* ``BackendContractError`` —— 422 等请求形状错误：说明 agent 发错字段，必须暴漏。
+* ``BackendResponse`` —— 200 的统一结果；``data.status`` 的语义由各工具自行解释
+  （例如 ``rejected`` / ``idempotent`` / ``unavailable`` 都是 200）。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from yishu.context import request_context
+from yishu.security import backend_channel_token
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_BASE_URL = "http://127.0.0.1:8010"
+DEFAULT_TIMEOUT_S = 6.0
+DEFAULT_TIMEOUT_ENV_KEYS = ("AGENT_BACKEND_TIMEOUT_S", "AGENT_BACKEND_SEARCH_TIMEOUT_S")
+
+
+class BackendError(RuntimeError):
+    """backend 调用失败的归一化基类。"""
+
+    def __init__(self, message: str, *, kind: str, status_code: int = 0) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.status_code = status_code
+
+
+class BackendUnavailable(BackendError):
+    """backend 不可用（配置/鉴权/网络/超时/5xx）。"""
+
+    def __init__(self, message: str, *, kind: str = "unavailable", status_code: int = 0) -> None:
+        super().__init__(message, kind=kind, status_code=status_code)
+
+
+class BackendContractError(BackendError):
+    """请求形状不被 backend 接受（422）；属于 agent 侧契约 bug。"""
+
+    def __init__(self, message: str, *, status_code: int = 422) -> None:
+        super().__init__(message, kind="contract", status_code=status_code)
+
+
+@dataclass(frozen=True)
+class BackendResponse:
+    """归一化后的 200 响应；``data`` 是 wire envelope 的 ``data`` 段。"""
+
+    status_code: int
+    # 第25项：GET /persons/agent 返回 ApiResponse[list[...]]，其余端点仍为 dict。
+    data: dict[str, Any] | list[Any]
+
+
+def _env_timeout() -> float:
+    """超时口径：新变量优先，旧搜索超时变量兜底，最后默认 6 秒。"""
+    for key in DEFAULT_TIMEOUT_ENV_KEYS:
+        raw = (os.getenv(key) or "").strip()
+        if not raw:
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            return value
+    return DEFAULT_TIMEOUT_S
+
+
+def _env_base_url() -> str:
+    return (os.getenv("AGENT_BACKEND_BASE_URL") or DEFAULT_BASE_URL).strip().rstrip("/")
+
+
+def _current_user_id(user_id: str | None) -> str:
+    """每轮用户身份：显式实参优先，否则从 ContextVar 取；缺失即拒绝（fail-closed）。
+
+    这里绝不做 ``COZE_USER_ID`` 之类的全局兜底——那会把所有用户压进同一个
+    ``X-On-Behalf-Of``，是跨用户串档的根源。
+    """
+    if user_id:
+        return str(user_id)
+    ctx = request_context.get()
+    current = str(getattr(ctx, "user_id", "") or "") if ctx is not None else ""
+    if not current:
+        raise PermissionError("缺少 user_id，拒绝代执行 backend 请求（防止跨用户串档）")
+    return current
+
+
+class BackendClient:
+    """六个记忆工具与增强镜像共用的唯一 backend HTTP 出口。"""
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        token: str | None = None,
+        timeout_s: float | None = None,
+    ) -> None:
+        self.base_url = (base_url if base_url is not None else _env_base_url()).rstrip("/")
+        self.token = (token if token is not None else backend_channel_token()).strip()
+        self.timeout_s = float(timeout_s) if timeout_s is not None else _env_timeout()
+
+    @property
+    def configured(self) -> bool:
+        """base_url 与共享令牌都在才算可用（本地无 backend 时走显式降级）。"""
+        return bool(self.base_url and self.token)
+
+    def _headers(self, user_id: str) -> dict[str, str]:
+        return {
+            "Content-Type": "application/json",
+            "X-Agent-Token": self.token,
+            "X-On-Behalf-Of": user_id,
+        }
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        user_id: str | None = None,
+        expect_list: bool = False,
+    ) -> BackendResponse:
+        """发一个请求并归一化错误；``path`` 必须以 ``/`` 开头。
+
+        ``expect_list=True`` 时接受信封 ``data`` 为数组（人物列表 GET）；默认仍
+        要求 dict，老工具的 ``bad_response`` 判定口径不变。两态共用同一套鉴权、
+        超时、403/422 归一化，不为列表另造一条 HTTP 路径。
+        """
+        if not self.configured:
+            raise BackendUnavailable("backend_not_configured")
+        if not path.startswith("/"):
+            raise ValueError("backend path must start with '/'")
+        acting_user = _current_user_id(user_id)
+
+        url = f"{self.base_url}{path}"
+        try:
+            with httpx.Client(timeout=self.timeout_s) as http:
+                response = http.request(
+                    method.upper(),
+                    url,
+                    json=json_body,
+                    params=params,
+                    headers=self._headers(acting_user),
+                )
+        except httpx.TimeoutException as exc:
+            raise BackendUnavailable(f"timeout:{path}", kind="timeout") from exc
+        except httpx.HTTPError as exc:
+            raise BackendUnavailable(f"network:{type(exc).__name__}", kind="network") from exc
+        except Exception as exc:  # noqa: BLE001 —— 任何 httpx 配置异常都归一为不可用
+            raise BackendUnavailable(f"client_error:{type(exc).__name__}", kind="client") from exc
+
+        status = int(response.status_code)
+        if status == 422:
+            raise BackendContractError(f"contract_422:{path}")
+        if status in (401, 403, 404, 503) or status >= 500:
+            raise BackendUnavailable(f"http_{status}:{path}", kind="http", status_code=status)
+        if status != 200:
+            raise BackendUnavailable(f"http_{status}:{path}", kind="http", status_code=status)
+        try:
+            envelope = response.json()
+        except (ValueError, TypeError) as exc:
+            raise BackendUnavailable(f"bad_response:{path}", kind="bad_response") from exc
+        if not isinstance(envelope, dict):
+            raise BackendUnavailable(f"bad_response:{path}", kind="bad_response")
+        data = envelope.get("data")
+        if expect_list:
+            if not isinstance(data, list):
+                raise BackendUnavailable(f"bad_response:{path}", kind="bad_response")
+        elif not isinstance(data, dict):
+            raise BackendUnavailable(f"bad_response:{path}", kind="bad_response")
+        return BackendResponse(status_code=status, data=data)
+
+    # ------------------------------------------------------------------ memory
+    def write_memory(self, entry: dict[str, Any]) -> BackendResponse:
+        """单条写入（后端接受单条旧形状并自动包成一项）；``extra=forbid`` 不可加字段。"""
+        return self.request("POST", "/api/v1/memory/agent", json_body=entry)
+
+    def delete_memory(self, entry_id: str, superseded_by: str = "") -> BackendResponse:
+        """软删除 + 替代链；``superseded_by`` 为空则只关闭 ``valid_to``。"""
+        params = {"superseded_by": superseded_by} if superseded_by else None
+        return self.request("DELETE", f"/api/v1/memory/agent/{entry_id}", params=params)
+
+    def read_memory(self) -> BackendResponse:
+        """canonical 读模型（entries + stats + narrative 快照）。"""
+        return self.request("GET", "/api/v1/memory/agent")
+
+    def search(self, payload: dict[str, Any]) -> BackendResponse:
+        """Recall Kernel；三态/gap/clarify 原样由工具层透传给模型。"""
+        return self.request("POST", "/api/v1/search/agent", json_body=payload)
+
+    # ------------------------------------------------------------------ 人际关系
+    def list_persons(self, limit: int = 50) -> BackendResponse:
+        """人物列表（GET）；``data`` 为数组，403 由 status_code 交给工具层降级。"""
+        return self.request("GET", "/api/v1/persons/agent", params={"limit": limit}, expect_list=True)
+
+    def record_person(self, payload: dict[str, Any]) -> BackendResponse:
+        """显式 user_confirmed 写入（POST）；epistemic 不入参，后端恒定。"""
+        return self.request("POST", "/api/v1/persons/agent", json_body=payload)
+
+    # ----------------------------------------------------------------- 增强镜像
+    def mirror_content(self, payload: dict[str, Any]) -> BackendResponse:
+        """把记忆镜像成 App contents（既有增强能力，复用同一鉴权/超时口径）。"""
+        return self.request("POST", "/api/v1/contents/agent", json_body=payload)
+
+    def unmirror_content(self, client_generated_id: str) -> BackendResponse:
+        """删除 App 侧镜像（按确定性键，幂等）。"""
+        return self.request("DELETE", f"/api/v1/contents/agent/by-cgid/{client_generated_id}")
+
+
+_CLIENT_CACHE: dict[tuple[str, str, float], BackendClient] = {}
+
+
+def get_backend_client() -> BackendClient:
+    """按当前配置拿共享客户端；配置变化（如测试改 env）自动重建。"""
+    key = (_env_base_url(), backend_channel_token(), _env_timeout())
+    client = _CLIENT_CACHE.get(key)
+    if client is None:
+        client = BackendClient(base_url=key[0], token=key[1], timeout_s=key[2])
+        _CLIENT_CACHE[key] = client
+    return client
+
+
+__all__ = [
+    "BackendClient",
+    "BackendContractError",
+    "BackendError",
+    "BackendResponse",
+    "BackendUnavailable",
+    "get_backend_client",
+]
