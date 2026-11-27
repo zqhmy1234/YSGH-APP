@@ -14,7 +14,7 @@
 | 签发 | HMAC-SHA256(secret, key\\nexp\\nuid)，只有服务端能造 |
 | 时效 | 缩略图 24h / 原图 15m（config.media_*_ttl） |
 | 归属 | key 用户段必须匹配票据 uid（media_url.key_belongs_to_user） |
-| 前缀 | 只允许 `services/storage_keys.py::MEDIA_NAMESPACES` 内的键（photos/ voice/ thumbnails/ wechat/） |
+| 前缀 | 只允许 `services/storage_keys.py::MEDIA_NAMESPACES` 内的键（photos/ voice/ thumbnails/ wechat/ files/） |
 | 路径 | 拒绝 `..` / 绝对路径 / 反斜杠（storage._safe_path，防目录遍历） |
 
 ⚠️ **本端点刻意不挂 `get_current_user`** —— 票据即凭证，这是 Valet Key 的定义。

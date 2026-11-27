@@ -723,6 +723,14 @@ from app.api.contents.agent import (  # noqa: E402, F401 —— W1 记忆镜像�
     create_content_for_agent,  # noqa: E402, F401
     delete_content_for_agent_by_cgid,  # noqa: E402, F401
 )
+from app.api.contents.agent_file import (  # noqa: E402, F401 —— T2 服务间端点
+    agent_create_collection,
+    agent_delete_collection,
+    agent_export_markdown,
+    agent_find_file,
+    agent_link_collection_memory,
+)
+from app.api.contents.file_upload import upload_file  # noqa: E402, F401 —— D1 多类型收件
 from app.api.contents.favorites import favorites_router  # noqa: E402, F401
 from app.api.contents.profile_sensitive import profile_sensitive_router  # noqa: E402, F401
 from app.api.contents.trash import trash_router  # noqa: E402, F401

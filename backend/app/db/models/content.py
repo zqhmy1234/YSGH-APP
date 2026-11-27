@@ -39,6 +39,13 @@ class Content(Base):
     )
     user_id: Mapped[str] = mapped_column(UUID(as_uuid=False), index=True)
     content_type: Mapped[str] = mapped_column(String)
+    # D1（2026-11-27）多类型文件元数据：file_kind 是**独立分发表**的 key，
+    # 与 content_type 语义分离（text/photo 等旧类型不因新类型扩张而漂移）。
+    mime: Mapped[str | None] = mapped_column(String(255), nullable=True, comment="按魔数派生的 MIME")
+    file_name: Mapped[str | None] = mapped_column(String(255), nullable=True, comment="原始文件名")
+    file_kind: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, index=True, comment="pdf/office/image/audio/video/zip/text"
+    )
     content_class: Mapped[str | None] = mapped_column(String, nullable=True)
     class_source: Mapped[str | None] = mapped_column(String, nullable=True)
     model_version: Mapped[str | None] = mapped_column(String, nullable=True)

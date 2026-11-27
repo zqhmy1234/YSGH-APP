@@ -39,6 +39,10 @@ def _to_out(c: Content) -> ContentOut:
         size_bytes=c.size_bytes,
         tags_json=c.tags_json,
         ai_description=c.ai_description,
+        # D1：文件卡片需要的三个元数据（老记录为 None）
+        mime=getattr(c, "mime", None),
+        file_name=getattr(c, "file_name", None),
+        file_kind=getattr(c, "file_kind", None),
     )
 
 

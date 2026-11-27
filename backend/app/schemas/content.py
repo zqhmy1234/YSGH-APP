@@ -101,6 +101,10 @@ class ContentOut(BaseModel):
     size_bytes: int | None = None      # 原件体积
     tags_json: list | None = None      # 预留 AI 打标
     ai_description: str | None = None  # 预留照片 AI 描述
+    # D1（2026-11-27）多类型文件元数据：老记录为 None，前端卡片按需渲染
+    mime: str | None = None
+    file_name: str | None = None
+    file_kind: str | None = None
 
 
 class ProfileSensitiveCreate(BaseModel):

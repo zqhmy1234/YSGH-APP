@@ -19,7 +19,7 @@ so the user gets a receipt instead of a database exception.
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     BigInteger,
@@ -37,9 +37,12 @@ from sqlalchemy import (
     text as sa_text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
+
+if TYPE_CHECKING:  # 仅类型提示用，避免与 memory_agent 循环导入
+    from app.db.models.memory_agent import KnowledgeCollection
 
 
 class MemoryEntry(Base):
@@ -82,6 +85,12 @@ class MemoryEntry(Base):
     card_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str] = mapped_column(String(24), default="sculptor", server_default=sa_text("'sculptor'"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # C1（2026-11-27）：双向多对多（collection_memory_links）；删记忆只清关联行
+    linked_collections: Mapped[list[KnowledgeCollection]] = relationship(  # type: ignore[name-defined]
+        "KnowledgeCollection",
+        secondary="collection_memory_links",
+        back_populates="linked_memories",
+    )
 
     def as_agent_snapshot(self) -> dict[str, Any]:
         """Agent-facing narrative snapshot row（T16）。

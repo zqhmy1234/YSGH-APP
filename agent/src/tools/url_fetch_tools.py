@@ -6,12 +6,17 @@
 import json
 import logging
 import os
-from datetime import UTC, datetime
 from typing import Any
 
 from langchain.tools import tool
 
+from clients.backend_client import (
+    BackendContractError,
+    BackendUnavailable,
+    get_backend_client,
+)
 from storage.database.supabase_client import get_supabase_client
+from tools.file_tools import build_collection_markdown
 from yishu.context import new_context, request_context
 from yishu.db_errors import APIError
 
@@ -21,6 +26,21 @@ logger = logging.getLogger(__name__)
 def _get_client():
     """获取Supabase客户端"""
     return get_supabase_client()
+
+
+def _local_collections() -> list[dict[str, Any]]:
+    """B3/B4 收藏读本地化：knowledge_collections 已在本仓 ORM 映射、
+    无 consent 闸 —— 直接读本地 Postgres（不绕 backend HTTP）。"""
+    response = (
+        _get_client()
+        .table("knowledge_collections")
+        .select("*")
+        .eq("user_id", _get_user_id())
+        .order("created_at", desc=True)
+        .limit(500)
+        .execute()
+    )
+    return list(response.data) if response.data else []
 
 
 def _export_unavailable_reason() -> str:
@@ -176,22 +196,23 @@ def delete_knowledge_collection(collection_id: int) -> str:
     Returns:
         JSON，含 success 与 message。
     """
-    client = _get_client()
-
+    # B5 是写：永久删必须经 backend 授权闸（agent 直连 DELETE 会绕过归属校验）。
     try:
-        response = (
-            client.table("knowledge_collections")
-            .delete()
-            .eq("id", collection_id)
-            .eq("user_id", _get_user_id())
-            .execute()
+        response = get_backend_client().delete_collection(collection_id=int(collection_id))
+        data = response.data if isinstance(response.data, dict) else {}
+        if data.get("deleted"):
+            return json.dumps(
+                {"success": True, "message": f"收藏 {collection_id} 已删除"}, ensure_ascii=False
+            )
+        return json.dumps(
+            {"success": False, "message": f"未找到ID为 {collection_id} 的收藏"}, ensure_ascii=False
         )
-
-        if response.data:
-            return json.dumps({"success": True, "message": f"收藏 {collection_id} 已删除"}, ensure_ascii=False)
-        else:
-            return json.dumps({"success": False, "message": f"未找到ID为 {collection_id} 的收藏"}, ensure_ascii=False)
-
+    except (BackendUnavailable, BackendContractError):
+        logger.warning("收藏删除端点不可用", exc_info=True)
+        return json.dumps(
+            {"success": False, "message": "收藏服务暂不可用，请如实告知用户稍后再试"},
+            ensure_ascii=False,
+        )
     except APIError as e:
         logger.error(f"删除知识收藏失败: {e.message}")
         raise Exception(f"删除知识收藏失败: {e.message}") from e
@@ -208,194 +229,95 @@ def export_knowledge_collections() -> str:
     Returns:
         导出结果的JSON字符串，包含下载链接
     """
-    # 入口预检（2026-10-05）：依赖缺失时**立刻**返回可读结论，不走后续 DB 查询与
-    # 一轮 agent 循环。返回 JSON（而不是抛异常）是刻意的——抛异常会被包装成
-    # ToolMessage 喂回 LLM，模型倾向于"再试一次"从而放大延迟；返回一个明确的
-    # success=False 能让它直接如实转述给用户。详见 `_export_unavailable_reason`。
-    unavailable = _export_unavailable_reason()
-    if unavailable:
-        from yishu.observability import log_event
-
-        # 给运维的细节（具体缺哪个包/哪个变量）走日志；给模型/用户的 reason 是脱敏后的。
-        logger.warning("导出工具不可用: %s", unavailable)
-        log_event(
-            "tool_unavailable",
-            level=logging.WARNING,
-            tool="export_knowledge_collections",
-            reason=unavailable,
-        )
-        return json.dumps(
-            {
-                "success": False,
-                "unavailable": True,
-                "message": (
-                    f"导出功能当前不可用（{unavailable}）。"
-                    "请如实告知用户：收藏内容仍完整保存在知识库中、可随时在应用内查看，"
-                    "暂时不支持导出为文件；不要说成'导出失败'，也不要重试本工具。"
-                ),
-            },
-            ensure_ascii=False,
-        )
-
-    client = _get_client()
-
+    # C2（2026-11-27）：不再复活 Coze —— 本地收藏库读行 → Markdown →
+    # backend 服务间端点签 15min URL（对象存储与票据都留在 backend）。
     try:
-        response = (
-            client.table("knowledge_collections")
-            .select("*")
-            .eq("user_id", _get_user_id())
-            .order("created_at", desc=True)
-            .execute()
-        )
-        collection_data: list[dict[str, Any]] = response.data if response.data else []
-
-        if not collection_data:
-            return json.dumps({"success": False, "message": "当前没有可导出的收藏内容"}, ensure_ascii=False)
-
-        # 生成 Markdown 内容
-        lines: list[str] = ["# 我的知识收藏", ""]
-        exported_at = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-        lines.append(f"共 {len(collection_data)} 条收藏，导出时间：{exported_at}")
-        lines.append("")
-
-        for idx, item in enumerate(collection_data, 1):
-            title = item.get("title") or "无标题"
-            author = item.get("author")
-            source = item.get("source")
-            content_type = item.get("content_type")
-            topics = item.get("topics") or []
-            content = item.get("content") or ""
-            summary = item.get("summary") or ""
-            created_at = item.get("created_at")
-
-            lines.append(f"## {idx}. {title}")
-            lines.append("")
-            lines.append(f"- **类型**: {content_type}")
-            if author:
-                lines.append(f"- **作者**: {author}")
-            if source:
-                lines.append(f"- **来源**: {source}")
-            if topics:
-                lines.append(f"- **主题**: {', '.join(topics)}")
-            if created_at:
-                lines.append(f"- **收藏时间**: {created_at}")
-            lines.append("")
-
-            if summary:
-                lines.append(f"**摘要**: {summary}")
-                lines.append("")
-            if content:
-                lines.append(f"**内容**: {content}")
-                lines.append("")
-            lines.append("---")
-            lines.append("")
-
-        markdown_content = "\n".join(lines)
-
-        # 上传到对象存储
-        import os
-
-        from coze_coding_dev_sdk.s3 import S3SyncStorage
-
-        storage = S3SyncStorage(
-            endpoint_url=os.getenv("COZE_BUCKET_ENDPOINT_URL"),
-            access_key="",
-            secret_key="",
-            bucket_name=os.getenv("COZE_BUCKET_NAME"),
-            region="cn-beijing",
-        )
-
-        timestamp = __import__("datetime").datetime.now().strftime("%Y%m%d_%H%M%S")
-        file_key = storage.upload_file(
-            file_content=markdown_content.encode("utf-8"),
-            file_name=f"knowledge_export_{timestamp}.md",
-            content_type="text/markdown",
-        )
-
-        # 生成下载链接
-        download_url = storage.generate_presigned_url(
-            key=file_key,
-            expire_time=86400,
-        )
-
+        rows = _local_collections()
+        if not rows:
+            return json.dumps(
+                {"success": False, "url": None, "message": "当前没有可导出的收藏内容"},
+                ensure_ascii=False,
+            )
+        markdown = build_collection_markdown(rows)
+        response = get_backend_client().export_markdown(markdown=markdown, title="我的收藏")
+        data = response.data if isinstance(response.data, dict) else {}
+        url = str(data.get("url") or "")
+        if not url:
+            return json.dumps(
+                {"success": False, "url": None, "message": "导出签名失败，请稍后重试"},
+                ensure_ascii=False,
+            )
         return json.dumps(
             {
                 "success": True,
-                "total_collections": len(collection_data),
-                "download_url": download_url,
-                "message": f"已导出 {len(collection_data)} 条收藏，下载链接有效期为24小时",
+                "url": url,
+                "expires_in": int(data.get("expires_in") or 900),
+                "total_collections": len(rows),
+                "message": f"已导出 {len(rows)} 条收藏，下载链接有效期 15 分钟",
             },
             ensure_ascii=False,
         )
-
-    except APIError as e:
-        logger.error(f"导出知识收藏失败: {e.message}")
-        raise Exception(f"导出知识收藏失败: {e.message}") from e
-    except Exception as e:
-        # ⚠️ 2026-10-05 安全：原先 `raise Exception(f"...{str(e)}")` —— 这个 message
-        # 会被 LangChain 包成 ToolMessage **进 LLM 上下文**，模型可能复述给用户，
-        # 而 str(e) 里可能有 DSN、绝对路径、内部模块名。只保留异常类型名：
-        # 足够让模型区分"配置问题/权限问题/网络问题"，又不带内部信息。
-        # 细节已由上面一行 logger.error 完整落盘，日志侧不丢信息。
-        logger.error("导出知识收藏失败: %s", e)
-        raise Exception(f"导出知识收藏失败（{type(e).__name__}），请稍后重试") from e
+    except (BackendUnavailable, BackendContractError):
+        logger.warning("导出签名不可用", exc_info=True)
+        return json.dumps(
+            {"success": False, "url": None, "message": "收藏导出服务暂不可用，请如实告知用户稍后再试，不要重试本工具"},
+            ensure_ascii=False,
+        )
+    except Exception as exc:  # noqa: BLE001 —— 内部细节只进日志，不进 LLM 上下文
+        logger.error("导出知识收藏失败: %s", exc)
+        return json.dumps(
+            {"success": False, "url": None, "message": "收藏导出暂不可用，请如实告知用户稍后再试，不要重试本工具"},
+            ensure_ascii=False,
+        )
 
 
 @tool
-def link_memory_to_collection(collection_id: int, memory_id: int) -> str:
-    """把一条收藏和一条记忆关联起来。
-    当前不可用于新数据：两个参数都只收旧版整数编号，而现在的记忆编号是
-    m_ 后接 12 位十六进制的字符串，传进去会直接参数校验失败；现行记忆
-    也没有整数编号可用。
+def link_memory_to_collection(collection_id: int, memory_id: str) -> str:
+    """把一条收藏和一条记忆关联起来，日后搜到一条能带出另一条。
 
-    因此：不要用它做「把这篇和之前那个想法关联起来」。被要求时直说
-    这个功能暂时对不上，不要反复重试，也不要改用别的工具假装做到了。
+    Args:
+        collection_id: 收藏编号（整数，只能来自 search_knowledge_collections）。
+        memory_id: 记忆编号，**现行格式是 m_ 加 12 位小写十六进制字符串**，
+            不是旧版整数编号。格式错会明确报错，不要换一个编号重试。
+
+    Returns:
+        JSON，success=true 表示关联成功（重复关联幂等，不会产生重复行）。
     """
-    client = _get_client()
+    import re
 
+    if not re.match(r"^m_[0-9a-f]{12}$", str(memory_id)):
+        return json.dumps(
+            {
+                "success": False,
+                "message": "memory_id 必须是 m_ 加 12 位小写十六进制字符串（如 m_abcdef123456）；旧的整数编号已不可用",
+            },
+            ensure_ascii=False,
+        )
     try:
-        user_id = _get_user_id()
-        # 先读取当前收藏的关联记忆列表（按用户隔离）
-        response = (
-            client.table("knowledge_collections")
-            .select("related_memory_ids")
-            .eq("id", collection_id)
-            .eq("user_id", user_id)
-            .execute()
+        response = get_backend_client().link_collection_memory(
+            collection_id=int(collection_id), memory_id=str(memory_id)
         )
-
-        if not response.data:
-            return json.dumps({"success": False, "message": f"未找到ID为 {collection_id} 的收藏"}, ensure_ascii=False)
-
-        current_ids: list[int] = []
-        item = response.data[0] if isinstance(response.data, list) else response.data
-        existing = item.get("related_memory_ids") if isinstance(item, dict) else None
-        if isinstance(existing, list):
-            current_ids = [int(x) for x in existing]
-
-        if memory_id not in current_ids:
-            current_ids.append(memory_id)
-
-        update_response = (
-            client.table("knowledge_collections")
-            .update({"related_memory_ids": current_ids})
-            .eq("id", collection_id)
-            .eq("user_id", user_id)
-            .execute()
-        )
-
-        if update_response.data:
+        data = response.data if isinstance(response.data, dict) else {}
+        if not data.get("linked"):
             return json.dumps(
-                {
-                    "success": True,
-                    "message": f"收藏 {collection_id} 已关联记忆 {memory_id}",
-                    "related_memory_ids": current_ids,
-                },
-                ensure_ascii=False,
+                {"success": False, "message": "关联失败，请稍后重试"}, ensure_ascii=False
             )
-        else:
-            return json.dumps({"success": False, "message": "关联失败"}, ensure_ascii=False)
-
-    except APIError as e:
-        logger.error(f"关联记忆失败: {e.message}")
-        raise Exception(f"关联记忆失败: {e.message}") from e
+        return json.dumps(
+            {
+                "success": True,
+                "collection_id": data.get("collection_id", collection_id),
+                "memory_id": data.get("memory_id", memory_id),
+                "message": f"收藏 {collection_id} 已关联记忆 {memory_id}",
+            },
+            ensure_ascii=False,
+        )
+    except (BackendUnavailable, BackendContractError):
+        logger.warning("关联写端点不可用", exc_info=True)
+        return json.dumps(
+            {"success": False, "message": "关联服务暂不可用，请稍后重试"}, ensure_ascii=False
+        )
+    except Exception as exc:  # noqa: BLE001 —— 内部细节只进日志
+        logger.error("关联记忆失败: %s", exc)
+        return json.dumps(
+            {"success": False, "message": "关联失败，请稍后重试"}, ensure_ascii=False
+        )

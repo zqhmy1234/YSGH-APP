@@ -57,12 +57,12 @@ MEDIA_PATH_PREFIX = "/api/v1/media/"
 #     ① `.heif` ∈ ALLOWED_PHOTO_EXTS 而本表原无映射 ⇒ `content_type_for` 回落 `image/jpeg`
 #        （MIME 与字节不符）⇒ **已修**：补 `.heif → image/heif`，并加机器断言
 #        「受理白名单 ⊆ MIME 表」（见 `tests/test_storage_keys.py`，加扩展名忘补 MIME 即红）。
-#     ② `.gif` 仅本表有（受理白名单与 `file_magic` 均不含 GIF）＝**不可达条目** ⇒
-#        **2026-09-25 用户拍板「按建议来」后删除**，依据是**库内实测分布**：
-#          `.jpg 1686 / .wav 644 / .png 437 / .heic 194 / .webp 188`，**`.gif` 0、`.heif` 0**
-#        ⇒ ①**不放开 GIF 受理**（动图要连带改缩略图取首帧/分享/导出，收益远小于成本）；
-#          ②**不收紧 HEIF 受理**（实测 194 个 `.heic` 在用＝有 iPhone 用户）。
-#   受理白名单的**唯一来源**仍是 `upload_meta.ALLOWED_PHOTO_EXTS`。
+#     ② `.gif` 在 2026-09-25 曾因照片链路不受理而删除（库内实测 0 条）；
+#        **D1（2026-11-27）多类型收件已按设计稿放开 GIF**（file_kinds 识别 GIF8
+#        魔数、upload-file 会落 `files/{uid}/*.gif` 原件）⇒ 本表恢复 `.gif → image/gif`，
+#        否则这些文件会以 `image/jpeg` 下发。旧照片链路的受理白名单仍不含 GIF，
+#        缩略图首帧也仍未做——两条受理路径独立，勿据此放开旧照片白名单。
+#   旧照片链路受理白名单的**唯一来源**仍是 `upload_meta.ALLOWED_PHOTO_EXTS`。
 _CONTENT_TYPES = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -78,6 +78,23 @@ _CONTENT_TYPES = {
     # （wechat/service._media_extension）——此前本表无映射 ⇒ 回落 image/jpeg，
     # 微信语音以 `image/jpeg` 下发（客户端按图片处理，播放必失败）。
     ".amr": "audio/amr",
+    # D1（2026-11-27）多类型文件下发：只影响 Content-Type，不改变受理白名单
+    # （受理仍由 file_kinds 魔数 + sniff_and_check 决定）。
+    ".pdf": "application/pdf",
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xls": "application/vnd.ms-excel",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".csv": "text/csv",
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+    ".zip": "application/zip",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".flac": "audio/flac",
+    ".gif": "image/gif",
 }
 
 

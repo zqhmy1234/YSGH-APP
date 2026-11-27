@@ -105,7 +105,7 @@ def test_sp_has_no_duplicate_care_rules_and_tools_unchanged():
     """档1 反向断言：care 规矩不得回到 sp 常驻段（否则又变成无触发条件的双写）。"""
     path = _REPO_ROOT / "agent" / "config" / "agent_llm_config.json"
     cfg = json.loads(path.read_text(encoding="utf-8"))
-    assert len(cfg["tools"]) == 14
+    assert len(cfg["tools"]) == 15  # D1 find_file 纳入后 14→15
     assert "care_observation=true 时" not in cfg["sp"], (
         "sp 又出现无触发条件的关怀常驻段——唯一真源应是 prompt_layers._render_care"
     )

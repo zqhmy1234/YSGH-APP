@@ -1416,11 +1416,12 @@ def save_knowledge_collection(
     )
 
     try:
+        # B2 是写：走 backend 服务间端点（授权闸在 backend），user_id 由后端
+        # 从 X-On-Behalf-Of 身份取，agent 不再自报、更不直连 INSERT。
         data: dict[str, Any] = {
             "content": content,
             "content_type": validated["content_type"],
             "content_format": validated["content_format"],
-            "user_id": _get_user_id(),
         }
 
         if title:
@@ -1436,11 +1437,11 @@ def save_knowledge_collection(
         if image_url:
             data["image_url"] = image_url
 
-        response = client.table("knowledge_collections").insert(data).execute()
+        response = get_backend_client().create_collection(data)
+        saved = response.data if isinstance(response.data, dict) else {}
+        item_id = saved.get("collection_id")
 
-        if response.data:
-            item = response.data[0] if isinstance(response.data, list) else response.data
-            item_id = item.get("id") if isinstance(item, dict) else None
+        if saved.get("saved") and item_id:
             user_id = _get_user_id()
 
             # 自动联想相关历史收藏
@@ -1517,6 +1518,12 @@ def save_knowledge_collection(
         else:
             return json.dumps({"success": False, "message": "保存失败，未返回数据"}, ensure_ascii=False)
 
+    except BackendError:
+        logger.warning("收藏写端点不可用", exc_info=True)
+        return json.dumps(
+            {"success": False, "message": "收藏服务暂不可用，请如实告知用户稍后再试"},
+            ensure_ascii=False,
+        )
     except APIError as e:
         logger.error(f"保存知识收藏失败: {e.message}")
         raise Exception(f"保存知识收藏失败: {e.message}") from e

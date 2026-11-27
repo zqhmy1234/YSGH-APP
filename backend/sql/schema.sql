@@ -93,6 +93,9 @@ CREATE TABLE contents (                        -- 核心表
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id         uuid NOT NULL REFERENCES users(id),
     content_type    text NOT NULL,             -- photo / text / voice / article
+    mime            varchar(255),              -- D1：魔数派生的 MIME（与 content_type 分开）
+    file_name       varchar(255),              -- D1：原始文件名
+    file_kind       varchar(32),               -- D1：pdf/office/image/audio/video/zip/text（独立分发表 key）
     content_class   text,                      -- 待办/灵感/情绪/引用/混合/问询/事实（7 类，自由字符串无约束）
     class_source    text,                      -- setfit / llm / rule / user
     model_version   text,                      -- 分类模型版本
@@ -122,6 +125,7 @@ CREATE TABLE contents (                        -- 核心表
 CREATE UNIQUE INDEX uq_contents_user_client_generated_id ON contents(user_id, client_generated_id) WHERE client_generated_id IS NOT NULL;
 CREATE INDEX idx_contents_user_created ON contents(user_id, created_at);
 CREATE INDEX idx_contents_user_type ON contents(user_id, content_type);
+CREATE INDEX ix_contents_file_kind ON contents(file_kind);
 CREATE INDEX idx_contents_taken_at ON contents(user_id, taken_at);
 
 

@@ -25,6 +25,7 @@
         "delete_knowledge_collection",
         "link_memory_to_collection",
         "fetch_url_content",
+        "find_file",
         "list_persons",
         "record_person"
     ]

@@ -34,6 +34,8 @@ CPython 的函数全局查找走**函数定义模块的 `__dict__`**，因此「
   2. `_index_content`（patch 目标）+ `_index_after_commit`（调用方）→ 同留本文件；
   3. `_resolve_handler` 用 `globals().get(name)` 解析处理器名，其 globals 必须就是本模块，
      故 `CONTENT_HANDLERS` / `register_content_handler` / 三个注册调用随其留驻；
+     D1 新增 `_resolve_file_kind_handler` 同理——七个文件 handler 的 re-export
+     与注册也必须留在本模块（漏 re-export = globals().get 查不到 = 静默不抽正文）；
   4. `process_content` 调 `_resolve_handler` + `_index_after_commit`，且自身是 RQ pickle 路径
      （`app/workers/worker.py: app.services.pipeline.process_content`）→ 留驻。
 剩余物理下限 ≈ 440 行，其中 `process_content` 单函数 222 行（六阶段编排，拆它即改逻辑）。
@@ -54,6 +56,34 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.db.models import Content
 from app.db.session import SessionLocal
+
+# D1（2026-11-27）多类型文件 handler：**必须 re-export 到本模块顶层**。
+# `_resolve_file_kind_handler` 用本模块 globals().get(name) 解析（与 CONTENT_HANDLERS
+# 同款 monkeypatch 语义），只写在别处 import 而不在此处列名 = 静默不执行、
+# 抽不出正文也不入检索。测试用 AST 断言这七个名字与下方注册一一对应。
+from app.services.file_handlers import (  # noqa: F401
+    handle_audio,
+    handle_image,
+    handle_office,
+    handle_pdf,
+    handle_text_file,
+    handle_video,
+    handle_zip,
+)
+from app.services.file_kind_registry import (
+    FILE_KIND_HANDLERS,
+    file_kind_key,
+    register_file_kind_handler,
+)
+from app.services.file_kinds import (  # noqa: F401
+    KIND_AUDIO,
+    KIND_IMAGE,
+    KIND_OFFICE,
+    KIND_PDF,
+    KIND_TEXT,
+    KIND_VIDEO,
+    KIND_ZIP,
+)
 
 # 波D ①（2026-09-10）re-export：搬迁到卫星模块的符号在此回引，保持
 # `app.services.pipeline.<name>` 既有导入路径可用（monkeypatch 目标 / RQ pickle 路径 /
@@ -274,6 +304,17 @@ register_content_handler("text", _process_text)
 register_content_handler("voice", _process_voice)
 register_content_handler("photo", _process_photo)
 
+# D1 文件类型注册表与 content_type 注册表**物理隔离**：
+# file_kind 的 "text"/"image" 不能复用上面的 key（前者会撞 _process_text、
+# 后者与 photo 语义分裂）。带前缀的独立 dict 让两类分发互不干扰。
+register_file_kind_handler(KIND_PDF, handle_pdf)
+register_file_kind_handler(KIND_OFFICE, handle_office)
+register_file_kind_handler(KIND_IMAGE, handle_image)
+register_file_kind_handler(KIND_AUDIO, handle_audio)
+register_file_kind_handler(KIND_VIDEO, handle_video)
+register_file_kind_handler(KIND_ZIP, handle_zip)
+register_file_kind_handler(KIND_TEXT, handle_text_file)
+
 
 def _resolve_handler(content_type: str) -> Callable[..., Any] | None:
     """按内容类型取当前处理器（模块属性解析：monkeypatch/替换后取到最新实现）"""
@@ -281,6 +322,17 @@ def _resolve_handler(content_type: str) -> Callable[..., Any] | None:
     if not name:
         return None
     return globals().get(name)
+
+
+def _resolve_file_kind_handler(kind: str | None) -> Callable[..., Any] | None:
+    """按 file_kind 取处理器（独立分发表 + pipeline globals()，先于 content_type）。"""
+    if not kind:
+        return None
+    name = FILE_KIND_HANDLERS.get(file_kind_key(kind))
+    if not name:
+        return None
+    target = globals().get(name)
+    return target if callable(target) else None
 
 
 def _resolve_photo_local(content: Content) -> tuple[str | None, Path | None]:
@@ -460,14 +512,24 @@ def _process_content_impl(content_id: str) -> dict:
         db.commit()
 
         processed = []
-        handler = _resolve_handler(content.content_type)
+        # D1（2026-11-27）：file_kind 分发表**优先于** content_type 表。
+        # 新上传把 file_kind 写在独立列；旧记录该列为 NULL → 完全保持旧分发语义。
+        # 不复用 content_type 做 key：file_kind="text" 不能命中 _process_text。
+        file_kind = getattr(content, "file_kind", None)
+        handler = _resolve_file_kind_handler(file_kind)
+        if handler is None:
+            handler = _resolve_handler(content.content_type)
         processing_outcome = None
         if handler:
             # 阶段 1：处理器（SAVEPOINT 失败隔离——处理器部分 DB 变更失败仅回滚
             # 到本保存点，由外层统一回写 failed / re-raise，不外泄部分写入）
             with db.begin_nested():
                 processing_outcome = handler(db, content)
-            processed.append(content.content_type)
+                # 文件正文由 handler 写入 text；分类沿用既有 SetFit 路径，
+                # 让文件与文字/语音走同一套内容标记与检索管线。
+                if file_kind and (content.text or "").strip():
+                    _classify_content(db, content, content.text)
+            processed.append(file_kind or content.content_type)
 
         # 空白语音不形成记忆事件；端侧 L0/L1 真值后，云侧只跑 L2/L3 候选。
         # F3/R5-3：聚合从 process_content 拆出为独立 per-user RQ 任务——
@@ -528,7 +590,10 @@ def _process_content_impl(content_id: str) -> dict:
         # enqueue_unique 同 content 键去重，双投安全）。空白语音（no_speech）无文本不打标。
         # 失败语义：入队失败仅 log + processed 标记，不否定主内容 done（打标是增强项）。
         tags_job_status = None
-        if content.content_type in ("text", "voice") and processing_outcome != "no_speech":
+        if (
+            content.content_type in ("text", "voice")
+            or (file_kind and (content.text or "").strip())
+        ) and processing_outcome != "no_speech":
             try:
                 from app.core.queue import DEFAULT_JOB_TIMEOUT, QUEUE_LOW, enqueue_unique
 

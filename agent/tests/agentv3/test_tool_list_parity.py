@@ -12,7 +12,8 @@ from pathlib import Path
 from agents.agent import _TOOL_LIST
 
 CONFIG = Path(__file__).resolve().parents[2] / "config" / "agent_llm_config.json"
-EXPECTED_COUNT = 14
+# D1 `find_file` 纳入后 14 → 15（插在 person 两工具之前，末尾两项断言不变）
+EXPECTED_COUNT = 15
 NEW_TOOLS = ("list_persons", "record_person")
 
 

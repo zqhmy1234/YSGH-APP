@@ -17,11 +17,15 @@ from langgraph.graph import MessagesState
 from langgraph.graph.message import add_messages
 
 from agents.prompt_layers import PromptAssembler, PromptPersonaView
+from agents.skills import inject_skills, read_skill
 
 # 唯一模型出口（设计 v2 §3.5）：`build_model()` 按 AGENT_LLM_BACKEND 决定走
 # Lingqu 网关还是 direct 备用通道。此处不再直接构造任何直连客户端。
 from lingqu_chat_model import active_model_info, build_model, reset_gateway_cache
 from storage.memory.memory_saver import get_memory_saver
+
+# 工具导入
+from tools.file_tools import find_file
 from tools.memory_tools import (
     delete_memory,
     get_knowledge_summary,
@@ -33,8 +37,6 @@ from tools.memory_tools import (
     search_memories,
     update_memory_summary,
 )
-
-# 工具导入
 from tools.person_tools import list_persons, record_person
 from tools.url_fetch_tools import (
     delete_knowledge_collection,
@@ -168,9 +170,10 @@ def _TOOL_LIST() -> list:
     它依赖的 Coze 私有包与 COZE_BUCKET_* 在本项目都不存在 ⇒ 被宣传就必被调用、
     被调用就必失败（预检只能让它"体面地失败"，用户依旧拿不到任何东西）。
     现状：prompt 不再宣传 ⇒ LLM 不会调它 ⇒ 不再有失败轮次。
-    **恢复路径**：接上 COS（backend/app/services/external/storage.py 有现成
-    presigned 实现）后，把该函数加回这里，并同步改回 agent_llm_config.json 的
-    工具清单。**函数本体保留在 tools/url_fetch_tools.py，勿删。**
+    **2026-11-27 更新**：`export_knowledge_collections` 已改走 backend
+    `/api/v1/contents/agent/export` 签名（Coze 依赖已移除），但按拍板工具数
+    只做 14→15（新增 find_file），导出仍不进 _TOOL_LIST、不改 sp —— 函数本体
+    保留在 tools/url_fetch_tools.py 供后续单独放行，勿删。
     """
     return [
         # ── 记忆域（设计内：F1/F2 的对话侧承载）──
@@ -188,6 +191,8 @@ def _TOOL_LIST() -> list:
         link_memory_to_collection,
         # ── 链接抓取（自建 yishu/fetch，含 SSRF 防护）──
         fetch_url_content,
+        # ── 找回原件（D1，2026-11-27）：只回卡片元数据，不读文件字节进上下文 ──
+        find_file,
         # ── 人际关系（第25项新增；英文工具名 + 中文参数值，写前由 sp 复述确认）──
         list_persons,
         record_person,
@@ -297,8 +302,8 @@ def build_agent(ctx=None):
     agent = create_agent(
         model=llm,
         system_prompt=cfg.get("sp"),
-        tools=tools,
-        middleware=[handle_tool_errors, inject_turn_context],
+        tools=[*tools, read_skill],  # skill 读取工具不入 _TOOL_LIST / parity
+        middleware=[handle_tool_errors, inject_turn_context, inject_skills],
         checkpointer=get_memory_saver(),
         state_schema=AgentState,
     )
@@ -356,8 +361,8 @@ def build_agent_no_tools(ctx=None):
     agent = create_agent(
         model=build_model(),  # 与 build_agent() 同一个 build_model 出口
         system_prompt=cfg.get("sp"),
-        tools=[],  # 关键：无工具
-        middleware=[handle_tool_errors, inject_turn_context],
+        tools=[],  # 关键：无工具（重试轮连 read_skill 也不给）
+        middleware=[handle_tool_errors, inject_turn_context, inject_skills],
         checkpointer=get_memory_saver(),
         state_schema=AgentState,
     )

@@ -14,12 +14,16 @@
 命名差异（刻意）：表名沿用上游（`memory_categories` 等，Agent 侧 SQL 依赖），类名按本仓风格取单数。
 """
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy import text as sa_text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
+
+if TYPE_CHECKING:  # 仅类型提示用，避免与 memory 循环导入
+    from app.db.models.memory import MemoryEntry
 
 
 class MemoryCategory(Base):
@@ -142,4 +146,11 @@ class KnowledgeCollection(Base):
     # ⚠️ 与 `agent/src/storage/database/shared/model.py` 必须同时改（见 a4b5c6d7e8f9 文件头）。
     mood: Mapped[str | None] = mapped_column(
         String(20), nullable=True, comment="L2 情绪状态（八选一，收藏库可选）"
+    )
+    # C1（2026-11-27）：多对多关联表，取代 related_memory_ids（旧整数 JSON 必挂）。
+    # 不设 delete cascade —— 删收藏只清关联行，绝不连带删记忆。
+    linked_memories: Mapped[list["MemoryEntry"]] = relationship(  # type: ignore[name-defined]
+        "MemoryEntry",
+        secondary="collection_memory_links",
+        back_populates="linked_collections",
     )

@@ -216,6 +216,6 @@ def test_two_tools_registered_in_single_source():
     from agents.agent import _TOOL_LIST
 
     names = [getattr(item, "name", "") for item in _TOOL_LIST()]
-    assert len(names) == 14
+    assert len(names) == 15  # D1 find_file 纳入后 14→15
     assert "list_persons" in names
     assert "record_person" in names

@@ -33,8 +33,10 @@ from __future__ import annotations
 # 客户端可直传（STS policy 签发范围）；内容表 cos_key 合法前缀
 UPLOAD_NAMESPACES: tuple[str, ...] = ("photos", "voice", "thumbnails")
 
-# 仅服务端写入（客户端不可直传）：企微媒体原件
-SERVER_NAMESPACES: tuple[str, ...] = ("wechat",)
+# 仅服务端写入（客户端不可直传）：企微媒体原件 + D1 多类型文件原件
+# （files/ 只由 /contents/upload-file 经 sniff_and_check 后写入，客户端无法直传，
+#  但仍进 MEDIA_NAMESPACES —— 后续签票下载/预览要能下发）
+SERVER_NAMESPACES: tuple[str, ...] = ("wechat", "files")
 
 # 票据下发白名单（= 可下发命名空间的并集）
 MEDIA_NAMESPACES: tuple[str, ...] = UPLOAD_NAMESPACES + SERVER_NAMESPACES

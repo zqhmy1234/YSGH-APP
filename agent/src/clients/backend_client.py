@@ -224,6 +224,48 @@ class BackendClient:
         """删除 App 侧镜像（按确定性键，幂等）。"""
         return self.request("DELETE", f"/api/v1/contents/agent/by-cgid/{client_generated_id}")
 
+    # --------------------------------------------------------------- D1 / T2
+    def find_file(
+        self,
+        q: str = "",
+        content_type: str | None = None,
+        limit: int = 10,
+        content_id: str | None = None,
+    ) -> BackendResponse:
+        """找回原件：只回卡片元数据，签票/原件取回留在 backend。"""
+        params: dict[str, Any] = {"q": q, "limit": limit}
+        if content_type:
+            params["content_type"] = content_type
+        if content_id:
+            params["content_id"] = content_id
+        return self.request("GET", "/api/v1/contents/agent/file", params=params)
+
+    def export_markdown(self, markdown: str, title: str = "我的收藏") -> BackendResponse:
+        """C2：收藏 Markdown → backend 落对象存储 → 15min 签名 URL。"""
+        return self.request(
+            "POST", "/api/v1/contents/agent/export", json_body={"markdown": markdown, "title": title}
+        )
+
+    def link_collection_memory(self, collection_id: int, memory_id: str) -> BackendResponse:
+        """C1：收藏↔记忆关联（写走 HTTP，授权闸在 backend）。"""
+        return self.request(
+            "POST",
+            "/api/v1/contents/agent/collection-link",
+            json_body={"collection_id": collection_id, "memory_id": memory_id},
+        )
+
+    def create_collection(self, payload: dict[str, Any]) -> BackendResponse:
+        """B2 收藏写：user_id 由 backend 从服务间身份取，不进 payload。"""
+        return self.request(
+            "POST", "/api/v1/contents/agent/collection", json_body=payload
+        )
+
+    def delete_collection(self, collection_id: int) -> BackendResponse:
+        """B5 永久删：只删本人收藏，关联行由 DB 级联清理。"""
+        return self.request(
+            "DELETE", f"/api/v1/contents/agent/collection/{collection_id}"
+        )
+
 
 _CLIENT_CACHE: dict[tuple[str, str, float], BackendClient] = {}
 
