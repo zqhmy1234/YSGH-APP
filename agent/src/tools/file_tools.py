@@ -53,8 +53,31 @@ def build_collection_markdown(rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
+# 与 backend file_cards.build_card 的输出字段一一对应；其余字段（尤其
+# text/content/raw/bytes/data 等正文/字节）一律不透传给模型——纵深防御，
+# 不因 backend 是"自己人"就信任它回包的形状。
+_CARD_ITEM_FIELDS: frozenset[str] = frozenset(
+    {
+        "content_id", "file_name", "content_type", "file_kind", "mime",
+        "created_at", "size_bytes", "preview_url", "download_url", "download_only",
+    }
+)
+
+
+def _project_card_items(raw_items: Any) -> list[dict[str, Any]]:
+    """只保留卡片元数据字段，丢弃正文字段与非字典项（不编造条目）。"""
+    if not isinstance(raw_items, list):
+        return []
+    items: list[dict[str, Any]] = []
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
+        items.append({key: value for key, value in raw.items() if key in _CARD_ITEM_FIELDS})
+    return items
+
+
 def _card_result(data: Any) -> dict[str, Any]:
-    """backend 200 响应 → 工具返回体（原样透传三态，不猜、不编 URL）。"""
+    """backend 200 响应 → 工具返回体（三态按态说话，卡片字段白名单投影）。"""
     if not isinstance(data, dict):
         return {
             "success": False,
@@ -63,7 +86,7 @@ def _card_result(data: Any) -> dict[str, Any]:
             "message": "文件服务返回了无法识别的结果，请稍后重试",
         }
     status = str(data.get("status") or "unavailable")
-    items = data.get("items") if isinstance(data.get("items"), list) else []
+    items = _project_card_items(data.get("items"))
     success = status == "ok" and bool(items)
     reason = str(data.get("reason") or "")
     message = {

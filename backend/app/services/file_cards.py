@@ -23,7 +23,8 @@ RESULT_UNAVAILABLE = "unavailable"
 EMPTY_MARKDOWN_MESSAGE = "收藏为空，没有可导出的内容"
 _INVALID_MEMORY_ID = "memory_id 必须为 m_ 加 12 位小写十六进制字符串（如 m_abcdef123456）"
 
-_MEMORY_ID_RE = re.compile(r"^m_[0-9a-f]{12}$")
+# 不带 ^$：统一用 fullmatch 校验，避免 `$` 接受尾随换行（m_abcdef123456\n）。
+_MEMORY_ID_RE = re.compile(r"m_[0-9a-f]{12}")
 Signer = Callable[[str, int], str | None]
 
 
@@ -59,7 +60,10 @@ def _sign(signer: Signer, key: str | None, ttl: int) -> str | None:
         url = signer(key, ttl)
     except Exception:  # noqa: BLE001 —— 签票故障转 unavailable，绝不编造
         return None
-    return url or None
+    # 空串/纯空白都不是可用 URL（"   " 会变成假的可点链接）。
+    if not isinstance(url, str) or not url.strip():
+        return None
+    return url.strip()
 
 
 def build_card(
@@ -120,7 +124,7 @@ def validate_link_input(collection_id: Any, memory_id: Any) -> tuple[int, str]:
     """C1：collection_id 是整数，memory_id 必须是现行字符串 ID。"""
     if isinstance(collection_id, bool) or not isinstance(collection_id, int) or collection_id <= 0:
         raise ValueError("collection_id 必须为正整数")
-    if not isinstance(memory_id, str) or not _MEMORY_ID_RE.match(memory_id):
+    if not isinstance(memory_id, str) or not _MEMORY_ID_RE.fullmatch(memory_id):
         raise ValueError(_INVALID_MEMORY_ID)
     return collection_id, memory_id
 

@@ -95,7 +95,8 @@ def upload_file(
 
     verdict = sniff_and_check(data, filename, len(data))
     if not verdict.ok:
-        # 超限文案本身就含"上限"；魔数文案含"魔数"——客户端可据此给出明确提示
+        # 失败原因逐字回显给客户端：含"上限"→413，魔数/截断（"不完整"）→422。
+        # 截断 PDF 只有文件头，此处即明确失败；不写空壳记录、不编造正文。
         http = 413 if "上限" in verdict.reason else 422
         raise ApiError(
             ERR_CONTENT_007 if http == 413 else ERR_CONTENT_006,

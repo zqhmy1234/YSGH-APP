@@ -15,6 +15,7 @@ CI 无新依赖。
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 # ── 类型常量（收件清单；敏感文件不单列，按这些类型原样收）─────────────────
@@ -155,16 +156,24 @@ class SniffResult:
     reason: str = ""          # 失败时可回显给客户端的明确文案
 
 
+def _is_header_only_pdf(data: bytes) -> bool:
+    """仅含 %PDF-x.y 版本行的截断文件：没有任何对象/trailer，正文必为空。"""
+    return bool(re.fullmatch(rb"%PDF-\d+(?:\.\d+)?[ \t\r\n]*", data))
+
+
 def sniff_and_check(data: bytes, filename: str, size_bytes: int | None = None) -> SniffResult:
-    """聚合入口：魔数识别 + 上限检查一次做完（收件端点调用它）。
+    """聚合入口：魔数识别 + 完整性 + 上限检查一次做完（收件端点调用它）。
 
     - 识别失败 → ok=False，reason 含"魔数"（客户端显示"文件类型不支持/与内容不符"）
+    - 截断（只有 PDF 文件头）→ ok=False，reason 含"不完整"，端点回显明确提示
     - 超限 → ok=False，reason 含"上限"（客户端显示明确的体积提示）
     - 成功 → ok=True + kind
     """
     kind = detect_file_kind(data, filename)
     if kind is None:
         return SniffResult(False, None, "文件魔数与类型不符或类型不支持")
+    if kind == KIND_PDF and _is_header_only_pdf(data):
+        return SniffResult(False, KIND_PDF, "PDF 文件不完整（仅含文件头），可能被截断或损坏")
     actual_size = size_bytes if size_bytes is not None else len(data)
     if file_too_large(actual_size, kind):
         return SniffResult(False, kind, f"{kind} 文件超过单类上限 {_LIMITS_MB[kind]}MB")

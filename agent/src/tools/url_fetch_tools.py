@@ -285,7 +285,8 @@ def link_memory_to_collection(collection_id: int, memory_id: str) -> str:
     """
     import re
 
-    if not re.match(r"^m_[0-9a-f]{12}$", str(memory_id)):
+    # fullmatch 而非 `^...$`：后者会接受尾随换行（m_abcdef123456\n）。
+    if not re.fullmatch(r"m_[0-9a-f]{12}", str(memory_id)):
         return json.dumps(
             {
                 "success": False,

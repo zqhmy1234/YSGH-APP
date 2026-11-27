@@ -53,6 +53,11 @@ _ESCAPE_BYTES: dict[int, bytes] = {
     ord("f"): b"\f",
 }
 
+# PDF 正文的唯一合法来源：内容流里 BT...ET 文本对象块内的 Tj/TJ 字符串。
+# 不能按行黑名单过滤字典关键字——把诱导文案换成独立一行就绕过；也不能把
+# 原始字节的可打印段当正文——对象体/字典/注释都会变成提示注入内容。
+_BT_ET_RE = re.compile(rb"\bBT\b(.*?)\bET\b", re.DOTALL)
+
 # 由魔数识别后的 kind + 扩展名派生 MIME（不信客户端 content-type 头）
 _MIME_BY_EXT: dict[str, str] = {
     ".pdf": "application/pdf",
@@ -152,10 +157,10 @@ def _pdf_hex_string(raw: bytes) -> str:
         return ""
 
 
-def _text_from_content_stream(stream: bytes) -> str:
-    """从 PDF 内容流提取 Tj/TJ/换行；无文本返回空串。"""
+def _text_from_ops(ops: bytes) -> str:
+    """从一段 PDF 文本操作符里取 Tj/TJ 字符串与换行；非字符串操作符不进正文。"""
     pieces: list[str] = []
-    for match in _TEXT_OP_RE.finditer(stream):
+    for match in _TEXT_OP_RE.finditer(ops):
         if match.group(1) is not None:  # [...] TJ
             for part in _TJ_PART_RE.finditer(match.group(1)):
                 if part.group(1) is not None:
@@ -166,9 +171,23 @@ def _text_from_content_stream(stream: bytes) -> str:
             pieces.append(_bytes_to_text(_unescape_pdf_string(match.group(2))))
         elif match.group(3) is not None:  # <...> Tj
             pieces.append(_pdf_hex_string(match.group(3)))
-        else:  # Td / T* / ET → 换行，避免词黏在一起
+        else:  # Td / T* → 换行，避免词黏在一起
             pieces.append("\n")
     return "".join(pieces)
+
+
+def _bt_et_text(data: bytes) -> str:
+    """只取 BT...ET 块内的正文；块外任何字节（字典/对象/独立行）都不算正文。
+
+    没有可解析的 BT/ET 块时返回空串——靠 contents 元数据（文件名/大小/备注）
+    兜底可检索，绝不让原始字节里的可打印段冒充正文。
+    """
+    lines: list[str] = []
+    for block in _BT_ET_RE.finditer(data):
+        text = _text_from_ops(block.group(1)).strip()
+        if text:
+            lines.append(text)
+    return "\n".join(lines)
 
 
 def _pdf_stream_bytes(data: bytes, match: re.Match[bytes]) -> bytes:
@@ -183,19 +202,17 @@ def _pdf_stream_bytes(data: bytes, match: re.Match[bytes]) -> bytes:
 
 
 def extract_pdf_text(data: bytes) -> str:
-    """PDF 正文抽取：内容流 → Tj/TJ；失败时降级到整篇可打印串扫描。"""
+    """PDF 正文抽取：只取内容流 BT...ET 块内的 Tj/TJ；没有则空正文。"""
     chunks: list[str] = []
     for match in _STREAM_RE.finditer(data):
-        text = _text_from_content_stream(_pdf_stream_bytes(data, match)).strip()
+        text = _bt_et_text(_pdf_stream_bytes(data, match))
         if text:
             chunks.append(text)
     result = "\n".join(chunks).strip()
     if result:
         return result[:MAX_EXTRACT_CHARS]
-    # 降级：某些扫描件把文字放在非标准流里，扫 UTF-8 可打印段
-    decoded = data.decode("utf-8", errors="ignore")
-    runs = re.findall(r"[\u4e00-\u9fffA-Za-z0-9，。：；、（）\-\s]{8,}", decoded)
-    return "\n".join(run.strip() for run in runs if run.strip())[:MAX_EXTRACT_CHARS]
+    # 兜底：非标准 stream 标记时仍只扫原始 BT...ET 块；无块即空，不猜正文。
+    return _bt_et_text(data)[:MAX_EXTRACT_CHARS]
 
 
 def _xml_root(data: bytes) -> ET.Element | None:
