@@ -187,6 +187,42 @@ class ResponseBriefInjection(BaseModel):
     how_sure_she_is: str | None = None
 
 
+class EnvironmentInjection(BaseModel):
+    """本轮环境（可选）：日期/时区/平台/能力，缺省不渲染。
+
+    只放**事实**，不放规则；模型据此判断"今天几号/现在几点"，
+    权威低于静态基座与角色卡。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    local_date: str | None = Field(None, max_length=32, description="YYYY-MM-DD")
+    timezone: str | None = Field(None, max_length=64, description="IANA 名，如 Asia/Shanghai")
+    platform: str | None = Field(None, max_length=32)
+    capabilities: dict[str, bool] | None = Field(
+        None, description="browser/desktop/scheduled/remote → 有/无"
+    )
+
+
+class MemoryRecentInjection(BaseModel):
+    """一条最近记忆：只给模型可读原句与日期，不带 entry_id/user_id。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    text: str = Field("", max_length=200)
+    valid_from: str | None = Field(None, max_length=32)
+
+
+class MemorySnapshotInjection(BaseModel):
+    """本轮已加载的记忆快照（可选）；状态三态与 backend read model 对齐。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    status: str = Field("insufficient_data", max_length=32)
+    note: str | None = Field(None, max_length=64)
+    recent: list[MemoryRecentInjection] = Field(default_factory=list, max_length=10)
+
+
 class ChatRequest(BaseModel):
     """对话请求。
 
@@ -199,6 +235,9 @@ class ChatRequest(BaseModel):
     thread_id: str | None = Field(None, max_length=128, description="缺省=user_id（上游语义：按用户隔离上下文）")
     persona: PersonaInjection | None = Field(None, description="本轮角色卡快照；只追加注入，不重建角色卡")
     response_brief: ResponseBriefInjection | None = Field(None, description="本轮回应说明；每请求独立")
+    # 动态层（2026-11-28）：全部 optional；旧调用方不发 ⇒ 不渲染，行为逐字不变。
+    environment: EnvironmentInjection | None = Field(None, description="本轮日期/时区/平台/能力")
+    memory_snapshot: MemorySnapshotInjection | None = Field(None, description="本轮已加载的记忆快照")
     # 第 6 项（五层传递链第 3 层）：由 backend 内部代发的正规聊天端点注入。
     # 旧调用方不发 ⇒ 三个默认值保证行为逐字不变。
     care_observation: bool = Field(False, description="这条消息是系统转述的情绪观察，不是用户亲口说的")
@@ -214,6 +253,8 @@ def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
       供审计与 evidence 使用，装配器签名里没有它们的入口；
     * 第 6 项：``ctx.extra["care_observation"]`` / ``["crisis_level"]`` /
       ``["cadence_tier"]`` 供 prompt_layers 的 care 分支读取（键名固定，勿改）；
+    * 动态层（2026-11-28）：``ctx.extra["environment"]`` / ``["memory_snapshot"]``
+      供 prompt_layers 的动态块读取；旧调用方不发时为 None，不渲染；
     * 旧调用方仍可发顶层 role_id / role_card_text：人设段照读，但 ID 不渲染。
     """
     brief = req.response_brief
@@ -271,6 +312,8 @@ def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
         care_observation=bool(req.care_observation),
         crisis_level=req.crisis_level,
         cadence_tier=req.cadence_tier,
+        environment=req.environment.model_dump() if req.environment else None,
+        memory_snapshot=req.memory_snapshot.model_dump() if req.memory_snapshot else None,
     )
 
 

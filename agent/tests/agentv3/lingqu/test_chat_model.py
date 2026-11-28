@@ -226,7 +226,8 @@ def test_prompt_renders_digest_but_never_the_evidence_anchor():
     assert anchor not in rendered
     # v2 基座按清单 U021 保留"不得编造 message_id"的**禁令字面量**；
     # 禁止的是 evidence 锚点的真实值，不是这条禁令本身。
-    assert "【这一轮她看见什么】他来办一件事" in rendered
+    # 档1 起七段合成一段：段首是 BRIEF_HEADER，字段以「标签：值」平铺。
+    assert "这一轮她看见什么：他来办一件事" in rendered
     denied = assembler.assemble(
         _base_prompt(),
         None,

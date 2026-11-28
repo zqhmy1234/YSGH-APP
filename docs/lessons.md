@@ -9,6 +9,15 @@
 
 ---
 
+### 2026-11-29 04:51 · commit 55baf26 · ts=1795899075
+- **错误**：pre-commit structure 轴阻断：backend/app/api/chat.py 620 行 > 600 阈值（新增超阈）
+- **根因**：该文件已在棘轮阈值附近（615 行），本次动态提示层又在里面加了 21 行接线；chat_dynamic.py 的 docstring 虽已写明「chat.py 已到阈值所以把投影拆出去」，但接线仍留在宿主模块，一步之差越线
+- **修复**：把 _recent_emotion_text + _persona_with_digest 两个纯函数搬到 chat_helpers.py（620→574 行），chat.py 只留 import 与一行调用；未走 baseline 豁免
+- **相关文件**：backend/app/api/chat.py,backend/app/api/chat_helpers.py
+- **教训**：文件逼近 filesize 阈值时，拆模块必须连带把等量行数移出宿主文件，而不是只把新增内容拆走、接线留在原地
+
+---
+
 ### 2026-11-28 22:04 · commit bdcab23 · ts=1795874649
 - **错误**：A1 收编（T3/T4）后门禁三红：structure 报 ports/text_extract.py 新增超阈、openapi_snapshot 报 /api/v1/contents/upload-file 快照缺失、audit_axes 同源 CRIT
 - **根因**：把 732 行纯函数模块逐字搬迁到 L2 时，只考虑了代码与 import 边界，漏了三处「台账」必须同步：①scripts/audit_harness_baseline.json 的 filesize allowlist 条目仍挂在旧路径 services/file_extract.py（旧条目变幽灵、新路径算新增超阈）；②docs/openapi.json 是路由契约快照，新增路由要重导；③tests/agent_contract/test_l2_ports.py 的 PORTS 数量断言（15）与 tests/test_import_boundary.py 的 BASELINE 在规则纠偏后会留下空壳幽灵条目。

@@ -62,6 +62,8 @@ def call_agent_chat(
     *,
     persona: dict | None = None,
     response_brief: dict | None = None,
+    environment: dict | None = None,
+    memory_snapshot: dict | None = None,
     care_observation: bool = False,
     crisis_level: str | None = None,
     cadence_tier: str | None = None,
@@ -91,6 +93,11 @@ def call_agent_chat(
         payload["persona"] = persona
     if response_brief:
         payload["response_brief"] = response_brief
+    # 动态层（2026-11-28）：缺省不发送，旧调用方 payload 逐字不变。
+    if environment:
+        payload["environment"] = environment
+    if memory_snapshot:
+        payload["memory_snapshot"] = memory_snapshot
     # 第 6 项：五层传递链第 2 层（backend → agent payload）。缺省不发送旧调用方的字段，
     # 保证普通对话与改造前逐字一致；内部代发才带 true / t1 / normal 等。
     if care_observation:
@@ -178,6 +185,8 @@ def stream_agent_chat(
     *,
     persona: dict | None = None,
     response_brief: dict | None = None,
+    environment: dict | None = None,
+    memory_snapshot: dict | None = None,
     care_observation: bool = False,
     crisis_level: str | None = None,
     cadence_tier: str | None = None,
@@ -206,6 +215,11 @@ def stream_agent_chat(
         payload["persona"] = persona
     if response_brief:
         payload["response_brief"] = response_brief
+    # 与非流式同口径：动态层缺省不发送，旧调用方 payload 逐字不变。
+    if environment:
+        payload["environment"] = environment
+    if memory_snapshot:
+        payload["memory_snapshot"] = memory_snapshot
     # 与非流式同口径：普通对话不带这三个键（旧行为零变化）。
     if care_observation:
         payload["care_observation"] = True

@@ -25,7 +25,6 @@ import queue
 import threading
 import time
 import uuid
-from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import Depends
@@ -35,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from app.api import make_router
 from app.api.chat_care_helpers import _chat_actor, _guard_care_flags, _resolve_care_crisis_signal
+from app.api.chat_dynamic import environment_payload, memory_snapshot_payload
 from app.api.chat_helpers import (
     _KEEPALIVE_INTERVAL_S,
     _SSE_INTERNAL_CODE,
@@ -42,6 +42,7 @@ from app.api.chat_helpers import (
     _crisis_reply,
     _kind_for,
     _persona_payload,
+    _persona_with_digest,
     _reply_payload,
     _resolve_conversation_id,
     _sse,
@@ -61,14 +62,14 @@ from app.db.session import SessionLocal, get_db
 from app.domain.guard.empathy import check_empathy
 from app.domain.human import build_response_brief
 
-# PORT_MUST_BE_USED: 走 persona 域包的公共命名空间，不直连
-# app.domain.persona.service 实现模块；DB 细节已下沉到域函数。
-from app.domain.persona import service as persona_service
-from app.domain.profile.emotion_trend import EmotionSample, compute_emotion_trend
+# persona 域名空间的使用已随 `_persona_with_digest` 一起下沉到 chat_helpers
+# （2026-11-29：chat.py 触到 600 行棘轮，两个纯函数搬走）。
 from app.infra.crisis import DbCrisisAdapter, get_crisis_port
 from app.infra.guard import GUARD_PORT
+from app.infra.memory import DbMemoryAdapter, get_memory_port
 from app.infra.persona import DbPersonaAdapter, get_persona_port
 from app.ports.crisis import CrisisPort
+from app.ports.memory import MemoryPort
 from app.ports.persona import PersonaPort
 from app.schemas.chat import ChatMessageIn, ChatMessageOut, ChatReplyOut
 from app.schemas.common import ApiResponse
@@ -85,50 +86,6 @@ router = make_router(prefix="/api/v1/chat", tags=["chat"])
 # 第 6 项助手（动态身份 / 标记守卫 / 危机覆盖）在 chat_care_helpers.py，
 # 本模块从顶部 import 后直接复用，避免 chat.py 越过 600 行结构棘轮阈值。
 
-def _recent_emotion_text(db: Session, user_id: str) -> str:
-    """近 7 天情绪趋势（功能清单第 5 项 A）：L3 查 contents，纯函数在 domain 聚合。
-
-    查询失败/无数据一律返回空串——趋势是增益信息，不能因它中断聊天。
-    只在 unverified/图片/非语音之外的 voice 内容上取声学情绪标签。
-    """
-    try:
-        from app.db.models import Content
-
-        rows = (
-            db.query(Content)
-            .filter(Content.user_id == user_id, Content.emotion.isnot(None))
-            .order_by(Content.taken_at.desc())
-            .limit(200)
-            .all()
-        )
-        samples = []
-        for c in rows:
-            emo = c.emotion or {}
-            label = emo.get("emotion") or ""
-            conf = emo.get("confidence") or 0
-            if not label or not c.taken_at:
-                continue
-            samples.append(EmotionSample(c.taken_at, label, float(conf), str(c.id)))
-        trend = compute_emotion_trend(samples, today=datetime.now(UTC).date())
-        return trend.text if trend.state == "ok" else ""
-    except Exception:  # noqa: BLE001 —— 增益信息不得中断聊天
-        logger.warning("emotion trend projection failed user=%s", user_id, exc_info=True)
-        return ""
-
-
-def _persona_with_digest(db: Session, user_id: str, persona: dict) -> dict:
-    """Append the ≤600-char profile projection (domain-owned, T27 layering fix).
-
-    Consent gate, projection and persona assembly all live in
-    ``persona_service.attach_profile_digest_for_user``; L3 supplies the session
-    and the optional emotion trend text (2026-11-25, 功能清单第 5 项 A).
-    Ungranted users get an explicit ``unavailable`` state, never the profile text.
-    """
-    return persona_service.attach_profile_digest_for_user(
-        db, persona, user_id, _recent_emotion_text(db, user_id)
-    )
-
-
 @router.post("/messages", response_model=ApiResponse[ChatMessageOut])
 def post_message(
     req: ChatMessageIn,
@@ -136,6 +93,7 @@ def post_message(
     db: Session = Depends(get_db),
     crisis: CrisisPort = Depends(get_crisis_port),
     persona_port: PersonaPort = Depends(get_persona_port),
+    memory_port: MemoryPort = Depends(get_memory_port),
 ):
     """发一条消息，返回智能体回复（非流式；失败不伪造）。"""
     started = time.monotonic()
@@ -181,6 +139,13 @@ def post_message(
     # response_brief.message_id = 本轮真实 user 消息 id（evidence 锚点，非 LLM 自报）。
     persona = _persona_with_digest(db, str(user.id), _persona_payload(persona_port, str(user.id)))
     response_brief = build_response_brief(req.content, message_id=message_id).model_dump()
+    # 动态层（2026-11-28）：环境是事实；记忆读不到时显式 unavailable，绝不让 agent 假装记得。
+    environment = environment_payload()
+    try:
+        memory_snapshot = memory_snapshot_payload(memory_port.read(str(user.id)))
+    except Exception:  # noqa: BLE001 —— 记忆读失败不能打断对话
+        logger.exception("记忆快照读取失败 user=%s conv=%s", user.id, conversation_id)
+        memory_snapshot = {"status": "unavailable", "note": "store_unavailable", "recent": []}
     try:
         result = call_agent_chat(
             user_id=str(user.id),
@@ -188,6 +153,8 @@ def post_message(
             conversation_id=conversation_id,
             persona=persona,
             response_brief=response_brief,
+            environment=environment,
+            memory_snapshot=memory_snapshot,
             care_observation=req.care_observation,
             crisis_level=req.crisis_level,
             cadence_tier=req.cadence_tier,
@@ -386,12 +353,20 @@ def post_message_stream(
                 response_brief = build_response_brief(
                     req.content, message_id=message_id
                 ).model_dump()
+                environment = environment_payload()
+                try:
+                    memory_snapshot = memory_snapshot_payload(DbMemoryAdapter(session).read(user_id))
+                except Exception:  # noqa: BLE001 —— 记忆读失败不能打断流式对话
+                    logger.exception("流式记忆快照读取失败 user=%s conv=%s", user_id, conversation_id)
+                    memory_snapshot = {"status": "unavailable", "note": "store_unavailable", "recent": []}
                 for kind, payload in stream_agent_chat(
                     user_id=user_id,
                     message=req.content,
                     conversation_id=conversation_id,
                     persona=persona,
                     response_brief=response_brief,
+                    environment=environment,
+                    memory_snapshot=memory_snapshot,
                     care_observation=req.care_observation,
                     crisis_level=req.crisis_level,
                     cadence_tier=req.cadence_tier,

@@ -6,7 +6,9 @@ these functions do not depend on the router or FastAPI request state.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -15,10 +17,61 @@ from app.api.rules.crisis import t2_reply, t3_reply
 from app.api.rules.persona import relationship_note
 from app.core.errors import ERR_CHAT_003, ApiError
 from app.db.models import ChatMessage
+from app.domain.persona import service as persona_service
 from app.domain.persona.cards import resolve_persona_card
+from app.domain.profile.emotion_trend import EmotionSample, compute_emotion_trend
 from app.ports.crisis import CrisisPort, CrisisSignal
 from app.ports.persona import PersonaPort
 from app.schemas.chat import ChatReplyOut
+
+logger = logging.getLogger("yishu.api.chat")
+
+
+def _recent_emotion_text(db: Session, user_id: str) -> str:
+    """近 7 天情绪趋势（功能清单第 5 项 A）：L3 查 contents，纯函数在 domain 聚合。
+
+    查询失败/无数据一律返回空串——趋势是增益信息，不能因它中断聊天。
+    只在 unverified/图片/非语音之外的 voice 内容上取声学情绪标签。
+
+    2026-11-29 从 ``chat.py`` 搬入（该模块已到 filesize 棘轮阈值附近，
+    本次动态提示层又加了 21 行接线，正是一步之差越线）。纯读函数，无路由状态。
+    """
+    try:
+        from app.db.models import Content
+
+        rows = (
+            db.query(Content)
+            .filter(Content.user_id == user_id, Content.emotion.isnot(None))
+            .order_by(Content.taken_at.desc())
+            .limit(200)
+            .all()
+        )
+        samples = []
+        for c in rows:
+            emo = c.emotion or {}
+            label = emo.get("emotion") or ""
+            conf = emo.get("confidence") or 0
+            if not label or not c.taken_at:
+                continue
+            samples.append(EmotionSample(c.taken_at, label, float(conf), str(c.id)))
+        trend = compute_emotion_trend(samples, today=datetime.now(UTC).date())
+        return trend.text if trend.state == "ok" else ""
+    except Exception:  # noqa: BLE001 —— 增益信息不得中断聊天
+        logger.warning("emotion trend projection failed user=%s", user_id, exc_info=True)
+        return ""
+
+
+def _persona_with_digest(db: Session, user_id: str, persona: dict) -> dict:
+    """Append the ≤600-char profile projection (domain-owned, T27 layering fix).
+
+    Consent gate, projection and persona assembly all live in
+    ``persona_service.attach_profile_digest_for_user``; L3 supplies the session
+    and the optional emotion trend text (2026-11-25, 功能清单第 5 项 A).
+    Ungranted users get an explicit ``unavailable`` state, never the profile text.
+    """
+    return persona_service.attach_profile_digest_for_user(
+        db, persona, user_id, _recent_emotion_text(db, user_id)
+    )
 
 
 def _resolve_role(role_id: str | None) -> tuple[str, str]:
