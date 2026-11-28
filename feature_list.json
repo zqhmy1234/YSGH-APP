@@ -129,8 +129,9 @@
       "name": "验证体系（横切）",
       "description": "测试清单 17 模块 239 项（原自述 ~140 已订正）+ AI 故障注入测试桩 + 性能基准 JSON 化进 CI 金丝雀 + 备份演练 DR-001~006",
       "dependencies": [],
-      "status": "in_progress",
-      "evidence": "实现：fix/4b @ 3b2faec（真机清单 05/07 入库）+ feature/missing-pages-impl @ 677ea68（终值口径回源）｜scripts/realdevice/ 清单脚本 + 忆述光华_交付文档/MVP完成度评估_20260827/08_收尾波次完成汇报_20260828.md §1.2（判定）｜真机 nova 11 七清单终态判定（2026-08-28：✅3/❌1/🟡3），缺陷 19 单见 docs/parallel-dev-收尾/19_wave3_真机补验跟踪表.md §4，证据 50 文件按「证据留本地」铁律留存 evidence/（.gitignore 不入库）；现行唯一口径=AGENTS.md「当前状态」+ docs/决策台账.md，下一步=4b 修复批次（散单 D-05/D-10/D-14/D-21 待并批） ｜2026-11-25 口径订正：权威四态台账 docs/parallel-dev-收尾/26_C-6_239项测试四态台账_20261023.md（已过5/未过1/未执行221/不适用12；DR-001~006 全未执行），机器快照 docs/evidence/verify-239-four-state-snapshot.json + 门禁 scripts/check_verify_ledger.py。旧 evidence 中「completed/下一步=4b 批次」为陈旧自述，4b 四单已于 2026-08-29 拍板并批并于 09-01 落地。status 由 completed 订正为 in_progress。"
+      "status": "in-progress",
+      "evidence": "实现：fix/4b @ 3b2faec（真机清单 05/07 入库）+ feature/missing-pages-impl @ 677ea68（终值口径回源）｜scripts/realdevice/ 清单脚本 + 忆述光华_交付文档/MVP完成度评估_20260827/08_收尾波次完成汇报_20260828.md §1.2（判定）｜真机 nova 11 七清单终态判定（2026-08-28：✅3/❌1/🟡3），缺陷 19 单见 docs/parallel-dev-收尾/19_wave3_真机补验跟踪表.md §4，证据 50 文件按「证据留本地」铁律留存 evidence/（.gitignore 不入库）；现行唯一口径=AGENTS.md「当前状态」+ docs/决策台账.md，下一步=4b 修复批次（散单 D-05/D-10/D-14/D-21 待并批） ｜2026-11-25 口径订正：权威四态台账 docs/parallel-dev-收尾/26_C-6_239项测试四态台账_20261023.md（已过5/未过1/未执行221/不适用12；DR-001~006 全未执行），机器快照 docs/evidence/verify-239-four-state-snapshot.json + 门禁 scripts/check_verify_ledger.py。旧 evidence 中「completed/下一步=4b 批次」为陈旧自述，4b 四单已于 2026-08-29 拍板并批并于 09-01 落地。status 由 completed 订正为 in_progress。",
+      "status_note": "【维护类·越界登记】按 policy 本文件只覆盖 F/M 用户故事，此条应由 STATE.md / docs/决策台账.md 承载（待迁移，2026-11-29 审计）"
     },
     {
       "id": "BACKEND-B1-SCHEMA",
@@ -141,7 +142,8 @@
       ],
       "status": "in-progress",
       "evidence": "2026-10-12：用户批准 2 张在用表补 ORM、11 张退休且已有数据保留。已补 34 处 server_default、新增增量迁移、空库 Alembic bootstrap、漂移门禁与建库脚本单链化。空库 upgrade/check 通过；漂移检查 ORM 32 表/Alembic 32 表、BLOCKING 0/INFO 0；隔离既有 d9a0b1c2d3e4 版本库升级后 users 与 audit_log 哨兵行保留，2 张在用表存在。阶段性代码已推送 develop @ 573b33b。2026-10-15：git fetch 核对本地与 origin/develop 均为 573b33b；修复全量审核所需的测试照片自动生成、Windows localhost 数据库与 Qdrant 连接延迟、审核扫描忽略缓存、测试依赖及本机 vector 扩展等问题。review_agent.py --full 退出码 0，syntax/lint/secrets/audit_axes/pytest/API 冒烟/research 全通过，覆盖率 85.81%，failed_tests 与 blocking_sections 均为空。B-1 仍为进行中：任务书建议的自包含初始迁移、无版本号非空旧库迁移与指定旧文档回写尚未收口；历史全量失败为当时环境及测试链路问题，并非数据库真值缺失。2026-10-15 接入队友 develop@401b03b 后，认证测试适配微信绑定新外键；本机恢复 Docker、绕过本机代理并换独立 pytest 临时目录，review_agent.py --full 退出码 0，覆盖率 85.34%，failed_tests/blocking_sections 均空。客户端编译轴因本机缺 HBuilderX CLI 明确降级放行，B-1 状态不变。",
-      "gate": "空库 upgrade/check、漂移 0 阻断、旧库数据保留、项目 pytest 与全量审核门禁"
+      "gate": "空库 upgrade/check、漂移 0 阻断、旧库数据保留、项目 pytest 与全量审核门禁",
+      "status_note": "【维护类·越界登记】按 policy 本文件只覆盖 F/M 用户故事，此条应由 STATE.md / docs/决策台账.md 承载（待迁移，2026-11-29 审计）"
     },
     {
       "id": "BACKEND-B3-PROFILE-CRYPTO",
@@ -152,7 +154,8 @@
       ],
       "status": "in-progress",
       "evidence": "2026-11-13：按用户授权交本人保管原key，密码只在本机窗口输入，服务器内加密传出；保存后密文返回服务器内存核验原key一致及AES/HMAC恢复成功。今日数据库自然备份在D盘隔离恢复，public域33表150行、结构/迁移/计数一致；生产敏感表仍0行。保管工具6项合成key回归通过，用户暂定观察连续一周；旧topic列未删除，B-3整体保持in-progress。详见 docs/后端步骤3_密钥交接与一周观察_20261113.md；当前验收与观察起止只见STATE.md。",
-      "gate": "生产副本演练与密钥备份；旧明文列独立删除迁移；API/导出/回响回归；全量门禁"
+      "gate": "生产副本演练与密钥备份；旧明文列独立删除迁移；API/导出/回响回归；全量门禁",
+      "status_note": "【维护类·越界登记】按 policy 本文件只覆盖 F/M 用户故事，此条应由 STATE.md / docs/决策台账.md 承载（待迁移，2026-11-29 审计）"
     },
     {
       "id": "OPS-SECRETS",
@@ -161,7 +164,8 @@
       "dependencies": [],
       "status": "in-progress",
       "evidence": "2026-08-19 打通：CLI v0.43.122 安装 + 登录（组织账号）+ 关联 yishu-backend（workspaceId 见本地 .infisical.json（不入库））+ dev/prod 各 10 条 Secrets 可列出/可取单条/可注入（infisical run 实测注入 10 条）；skill 已固化（skills/infisical-secrets/SKILL.md）并登记 harness。执行推进（14:4x）：①config.py 腾讯云密钥 AliasChoices 别名读取 + dashscope_workspace_id（test_config_alias 6 测试）②百炼探测可用（check_dashscope.py --force 真实调用成功，qwen-flash）③S5-03 COS 分片上传/断电续传（upload_tasks+upload_chunks 表迁移 20260819 + storage.py 抽象 fake/minio/cos + services/upload.py 状态机 + api/upload.py 5 路由；test_upload 10 测试）④S5-04 端云对账（services/reconcile.py + /sync/reconcile；test_reconcile 6 测试）⑤CI 图片标签+内容审核（tencent_ci.py；test_tencent_ci 6 测试）⑥微信找沙箱链路（find_memories + /wechat/find；test_wechat_find 4 测试）⑦数据安全审计（audit_security.py 四域 JSON 输出全绿；备份 RPO 恢复≤24h）。RAG 调优暂停（用户拍板：数据量不足）；路由过滤修复已保留（route_acc 0.5→1.0），reranker 模型 bge-reranker-base 已下载接线。全量 pytest 215 passed（2026-08-21 全量证据；145/210/203 为中间值，勿引用）。待办：①腾讯云密钥命名已别名兼容（Infisical 存量名不变）②STS_ROLE_ARN root 改子账号角色（用户搁置）③staging 环境填充④缺失项申请：WECHAT_APPID/SECRET、WECOM_CORP_ID/TOKEN/AES_KEY | 高德 + Sentry 落地（2026-08-25）：AMAP_WEB_API_KEY（dev 已存，32 位 Web 服务 Key）→ 逆地理服务完成（services/external/amap.py：geohash 精度 6 纯函数 + geo_cache 表迁移 4d00dfec7b46 + 缓存≤30 天合规 + mock 生产拒落库 + with_retry；pipeline._process_photo 接线写 contents.place；test_amap 9 项全过；真实调用验证：外滩坐标 → 上海市黄浦区南京东路街道）；SENTRY_DSN（dev 已存，命名无 _DEV/_PROD 后缀，us.sentry.io）→ 后端 main.py 生产环境 sentry_sdk 初始化已有（traces_sample_rate=0.1）+ 客户端轻量信封上报完成（utils/sentry.ts：Envelope 协议 uni.request 直传 /api/<project>/envelope/，零三方依赖标准基座可用；App.uvue onError + api.ts 5xx/网络错误上报；HBuilderX 编译通过；DSN 为公开标识按 Sentry 官方惯例内嵌）。注意：Infisical 存量名 SENTRY_DSN / AMAP_WEB_API_KEY 与文档命名不一致，config.py 已别名兼容（test_config_alias 覆盖） | S-ST-1 分片上传客户端 + complete 集成（2026-08-25）：后端 /upload/complete 接 meta 建 contents 记录 + 入队管线（services/upload.py register_photo_content，语义与 /contents/upload 对齐：taken_at ISO/gps 边界/source 白名单；否则分片链路与内容管线断裂）；/upload/chunk 加 POST 别名（uni-app x uni.uploadFile 不支持 PUT method）；test_upload 13 项全过（+2 集成测试）；客户端 uploader.ts v2 重写——分片协议（init→chunk→complete）+ 断点续传（upload_id 持久化 uni storage + GET /status 补缺片）+ GPS 入 meta（PhotoItem.lat/lng）+ FileSystemManager.getFileInfo 取尺寸（uni.getFileInfo uni-app x 不可用）；HBuilderX 编译通过；分片粒度=单块（UTS 无可靠 ArrayBuffer 切片，MVP 照片 ≤20MB，>8MB 真分片留 Windows 波次）；OpenAPI 重导出 41 路径；真机 E2E 验证待峰宝（nova 11） | 2026-08-29 DASHSCOPE 双 Key 真实档验证：infisical run --env=dev 注入路径实测 9 链路全过（scripts/check_dashscope_matrix.py，含 Qwen3-VL 图片塔真实调用 + 护栏 fail_closed 门控），百炼域\"拿 Key 零代码切换\"达成；密钥零回显零入库",
-      "gate": "拿 Key 零代码切换：真实调用（RAG 图片塔/ASR 转写/COS 分片）跑通且无密钥落盘"
+      "gate": "拿 Key 零代码切换：真实调用（RAG 图片塔/ASR 转写/COS 分片）跑通且无密钥落盘",
+      "status_note": "【维护类·越界登记】按 policy 本文件只覆盖 F/M 用户故事，此条应由 STATE.md / docs/决策台账.md 承载（待迁移，2026-11-29 审计）"
     }
   ],
   "policy": {
@@ -180,6 +184,7 @@
     "step0_evidence": "2026-11-10 步骤0环境核对、原D盘环境补模型与最终门禁、PR核查分别见 docs/后端步骤0_环境核对单_20261110.md 和 docs/后端步骤0_本机修复与PR核查_20261110.md；当前状态与下一步授权边界见 STATE.md。仅记录核查及验证证据，不提升任何MVP能力状态。",
     "step1_evidence": "2026-11-11 步骤1生产PG备份、D盘独立副本、隔离恢复与既有每日调度证据见 docs/后端步骤1_备份恢复验收_20261111.md；范围/风险/下一步仍仅见 STATE.md。未启用WAL、自动异机复制或四项业务cron，不改变MVP能力状态。",
     "step2_evidence": "2026-11-11 业务维护入口、每日复盘重复/并发保护、实机部署、真实worker消费及幂等证据见 docs/后端步骤2_业务定时任务_20261111.md；11月12日完整每日自然调度及当天新增备份实际恢复证据见 docs/后端步骤2_自然调度验收_20261112.md 与 docs/evidence/backend-step2-cycle-20261112.json。当前结论与后续授权只见STATE.md，不调整MVP能力状态。",
-    "step3_evidence": "2026-11-11 副本迁移与27项回归见原步骤3记录；11月13日原key本人加密保管与恢复交接、今日备份隔离恢复、用户一周决定见 docs/后端步骤3_密钥交接与一周观察_20261113.md 及 docs/evidence/backend-step3-custody-20261113.json；当前验收与观察起止只见STATE.md。"
+    "step3_evidence": "2026-11-11 副本迁移与27项回归见原步骤3记录；11月13日原key本人加密保管与恢复交接、今日备份隔离恢复、用户一周决定见 docs/后端步骤3_密钥交接与一周观察_20261113.md 及 docs/evidence/backend-step3-custody-20261113.json；当前验收与观察起止只见STATE.md。",
+    "audit_20261129": "2026-11-29 审计：in-progress 实为 13 条，其中 4 条（BACKEND-B1-SCHEMA / BACKEND-B3-PROFILE-CRYPTO / OPS-SECRETS / VERIFY）属维护类、超出本文件 policy 声明的覆盖范围；另有 1 条（VERIFY）状态原先误写为 in_progress（下划线），已归一为 in-progress。**未按「收敛到 1 条」改写任何 F/M 条目状态**：2026-10-19 的 one_in_progress_note 已明确声明不以改状态来满足约定，且本次未取得足以判定 F1–F8 已完成的逐条证据（用户故事目录 MVP完成度评估_20260827/02 仍是 🟡/✅ 混合）。真正待修的是 STATE.md 已滞后（最后更新 11-25、记录的 HEAD 38d263e 与实际 11b4e2b 不符），按 AGENTS.md 启动流程会先读到旧真相。"
   }
 }
