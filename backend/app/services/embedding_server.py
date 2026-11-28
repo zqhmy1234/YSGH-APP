@@ -252,7 +252,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8020)
     # 默认只绑回环：本服务只被同机 backend 调用（LAN/模拟器访问的是 backend 8010，不是这里）。
-    # 需要跨机调试时显式传 --host 0.0.0.0。
+    # ⚠️ 2026-11-29：**容器部署必须显式传 `--host 0.0.0.0`**——容器里的 127.0.0.1
+    # 是容器自己，worker/backend 按服务名访问会直接 Connection refused。
+    # compose 里已显式传；对外仍不 publish 端口（仅内网可访问）。
     ap.add_argument("--host", default="127.0.0.1")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO)
