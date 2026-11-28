@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import platform
 from typing import Any
 
 from sqlalchemy import update
@@ -144,14 +143,16 @@ def preview_worker(content_id: str) -> dict[str, Any]:
 
 
 def _get_worker_class():
-    """Windows 无 fork 用 SimpleWorker，Linux 用默认 Worker（与 worker.py 同口径）。"""
-    if platform.system() == "Windows":
-        from rq.worker import SimpleWorker
+    """复用 `app.workers.worker.get_worker_class()`，不再本地抄一份平台判断。
 
-        return SimpleWorker
-    from rq import Worker
+    2026-11-29：此处原先自己判 platform.system()（只认 Windows），macOS 会落到
+    fork 版 Worker ⇒ 与 process_content 完全同类的 SIGABRT（RQ 每 job fork，
+    macOS 自 High Sierra 起 fork 后碰系统框架即崩）。统一到单一实现，
+    并支持 `YISHU_WORKER_CLASS` 覆盖（simple/spawn/fork/auto）。
+    """
+    from app.workers.worker import get_worker_class
 
-    return Worker
+    return get_worker_class()
 
 
 def main() -> None:
