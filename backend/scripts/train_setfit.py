@@ -28,6 +28,16 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 SEED_PATH = BACKEND_DIR / "data" / "setfit_seed.json"
 MODEL_DIR = BACKEND_DIR / "models" / "setfit-classifier"
 BACKBONE = "BAAI/bge-m3"
+# 本地优先（2026-11-29）：与 app/infra/embedding.py 的解析口径一致——仓库已有
+# backend/models/bge-m3 时直接用它（离线可用），否则回退 HF repo id（需联网）。
+_LOCAL_BACKBONE = BACKEND_DIR / "models" / "bge-m3"
+
+
+def resolve_backbone() -> str:
+    """本地 `models/bge-m3` 完整则用本地路径，否则回退 HF repo id。"""
+    if (_LOCAL_BACKBONE / "config.json").exists():
+        return str(_LOCAL_BACKBONE)
+    return BACKBONE
 
 # 英文码 → 中文展示名（唯一来源；写 labels.json 与评估输出共用）
 CLASSES_CN: dict[str, str] = {
@@ -93,9 +103,10 @@ def train(epochs: int, iterations: int, save_dir: Path | None = None) -> float:
     train_ds = Dataset.from_dict({"text": train_texts, "label": train_labels})
     eval_ds = Dataset.from_dict({"text": eval_texts, "label": eval_labels})
 
-    print(f"底座: {BACKBONE} | 训练 {len(train_texts)} 条 | 评估 {len(eval_texts)} 条")
+    backbone_path = resolve_backbone()
+    print(f"底座: {backbone_path} | 训练 {len(train_texts)} 条 | 评估 {len(eval_texts)} 条")
     t0 = time.perf_counter()
-    model = SetFitModel.from_pretrained(BACKBONE)
+    model = SetFitModel.from_pretrained(backbone_path)
     print(f"模型加载 {time.perf_counter() - t0:.0f}s")
 
     trainer = SetFitTrainer(

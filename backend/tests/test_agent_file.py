@@ -235,29 +235,77 @@ def test_collection_write_payload_is_normalized_before_insert() -> None:
 
 
 # ── 5. 端到端（需 PG + Redis + FastAPI，裸验证环境跳过）──────────────────
+def _minimal_pdf_bytes(text: str) -> bytes:
+    """最小可解析 PDF：一条 BT/ET 文本流（与 test_file_intake 同一构造口径）。"""
+    escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream = ("BT /F1 12 Tf 72 720 Td (" + escaped + ") Tj ET\n").encode("utf-8")
+    head = f"%PDF-1.7\n1 0 obj\n<< /Length {len(stream)} >>\n".encode("ascii")
+    return head + b"stream\n" + stream + b"endstream\nendobj\n%%EOF\n"
+
+
 @pytest.mark.integration
-def test_find_file_card_and_sensitive_search_e2e() -> None:
+def test_find_file_card_and_sensitive_search_e2e(monkeypatch) -> None:
+    """真实链路：用户上传房产证 → agent 用 find_file 找回 → 拿到 15 分钟签名下载票。
+
+    2026-11-29 修复（原用例在任何环境都跑不绿）：
+      · 依赖 `YISHU_AGENT_TOKEN` 环境变量 —— 没有任何 fixture 设过，未设即 KeyError；
+      · 依赖库中预置「房产证扫描件.pdf」—— 没有任何 fixture 创建过，补上前置后变 not_found。
+    现改为自给自足：用例自持入站 token、自己登录造用户、自己上传文件。
+    """
     pytest.importorskip("sqlalchemy")
     pytest.importorskip("fastapi")
     import os
+    import uuid
 
     if not os.environ.get("YISHU_TEST_DATABASE_URL"):
         pytest.skip("需 YISHU_TEST_DATABASE_URL + FastAPI client（--noconftest 下不可用）")
+
+    from app.core.config import settings
     from app.main import app
     from fastapi.testclient import TestClient
 
+    agent_token = "e2e-agent-token-local"
+    monkeypatch.setattr(settings, "agent_service_token_inbound", agent_token)
+
     with TestClient(app) as client:
-        # 由 conftest 的 agent_headers 工厂提供 X-Agent-Token / X-On-Behalf-Of
-        headers = {
-            "X-Agent-Token": os.environ["YISHU_AGENT_TOKEN"],
-            "X-On-Behalf-Of": os.environ["YISHU_TEST_USER_ID"],
-        }
+        login = client.post(
+            "/api/v1/auth/wechat",
+            json={"code": f"af-{uuid.uuid4().hex[:10]}", "device_id": "agent-file-e2e"},
+        )
+        assert login.status_code == 200, login.text
+        token_data = login.json()["data"]
+        user_id = token_data["user"]["id"]
+        auth = {"Authorization": f"Bearer {token_data['access_token']}"}
+
+        upload = client.post(
+            "/api/v1/contents/upload-file",
+            files={
+                "file": (
+                    "房产证扫描件.pdf",
+                    _minimal_pdf_bytes("房屋所有权人 李桂芳 不动产权证 第 0031842 号"),
+                    "application/pdf",
+                )
+            },
+            data={"meta": "{}"},
+            headers=auth,
+        )
+        assert upload.status_code == 200, upload.text
+
+        headers = {"X-Agent-Token": agent_token, "X-On-Behalf-Of": user_id}
         r = client.get("/api/v1/contents/agent/file?q=房产证", headers=headers)
         assert r.status_code == 200, r.text
         data = r.json()["data"]
-        assert data["status"] == "ok"
+        assert data["status"] == "ok", data
         assert data["items"][0]["file_name"] == "房产证扫描件.pdf"
-        assert data["items"][0]["download_url"].startswith("http")
+
+        # 下载票：真实对象存储（COS/MinIO/S3）是 http 绝对地址；fake 后端是
+        # `/api/v1/media/...` 相对签名路径（同一签发语义，走 media 路由下发）。
+        # 断言两种后端都必须带签名参数与 attachment 处置，比单看 http 前缀更强。
+        url = data["items"][0]["download_url"]
+        assert url, "下载 URL 不得为空"
+        assert url.startswith("http") or url.startswith("/api/v1/media/"), url
+        assert "exp=" in url and "uid=" in url, f"下载票必须带过期与归属签名：{url}"
+        assert "disposition=attachment" in url, f"下载必须走 attachment：{url}"
         assert data["expires_in"] == 900
 
 
