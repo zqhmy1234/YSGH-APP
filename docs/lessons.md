@@ -9,6 +9,15 @@
 
 ---
 
+### 2026-11-28 22:04 · commit bdcab23 · ts=1795874649
+- **错误**：A1 收编（T3/T4）后门禁三红：structure 报 ports/text_extract.py 新增超阈、openapi_snapshot 报 /api/v1/contents/upload-file 快照缺失、audit_axes 同源 CRIT
+- **根因**：把 732 行纯函数模块逐字搬迁到 L2 时，只考虑了代码与 import 边界，漏了三处「台账」必须同步：①scripts/audit_harness_baseline.json 的 filesize allowlist 条目仍挂在旧路径 services/file_extract.py（旧条目变幽灵、新路径算新增超阈）；②docs/openapi.json 是路由契约快照，新增路由要重导；③tests/agent_contract/test_l2_ports.py 的 PORTS 数量断言（15）与 tests/test_import_boundary.py 的 BASELINE 在规则纠偏后会留下空壳幽灵条目。
+- **修复**：条目随实现平移到 ports/text_extract.py（豁免条数不增）；python scripts/gen_openapi.py 重导快照；PORTS 断言 15→17；清掉 10 条 frozenset([]) 幽灵基线条目；随后 review_agent 全绿
+- **相关文件**：backend/app/ports/text_extract.py,scripts/audit_harness_baseline.json,docs/openapi.json,tests/agent_contract/test_l2_ports.py,tests/test_import_boundary.py
+- **教训**：搬迁/收编实现时，除代码与 import 边界外，体积豁免、契约快照、计数断言三类台账必须同 commit 平移，否则门禁必然红灯
+
+---
+
 ### 2026-11-28 16:00 · commit 6412a26 · ts=1795852812
 - **错误**：D1 预览派生层首轮实现被 QA 抓出 4 个实锤问题：①预览票 TTL 被 preview_url_ttl=86400 覆盖，违反承诺 5 分钟（放大泄露窗口 288 倍），且既有测试用自建 lambda signer 绕过真实 _signers 导致假绿；②派生键 previews/<sha16>/pdf 无点扩展名，content_type_for 只匹配后缀返回 image/jpeg，PDF/HTML 渲染失败；③HTML 脱敏器 handle_startendtag 对自闭合危险标签递增 drop_depth 却无 endtag 递减，后续正文全丢、整篇预览空白；④新增 8 个 PREVIEW_* 配置未进 env 模板，门禁 env_template 阻断。
 - **根因**：①工程师用'内容寻址不会变、配合客户端缓存'的业务理由私自覆盖承诺写死的安全参数（TTL）——承诺里的安全参数是硬约束，不是可优化的默认值；测试用自建 signer 绕过了被测代码路径，验了个寂寞。②内容寻址键的 kind 段无点号，复用了按文件后缀匹配的旧函数，没想过新 key 形态不兼容。③自闭合标签与配对标签的差异没进测试设计，只测了常规恶意标签。④写完 config 没跑 env 模板对齐脚本。

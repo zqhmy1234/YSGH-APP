@@ -4,9 +4,14 @@
 （X-Agent-Token + X-On-Behalf-Of，fail-closed；token 未配 503 / 错 token 401），
 `include_in_schema=False` —— 这些端点能以任意用户身份行事，不进公开 OpenAPI。
 
-分工：DB 查询与签票在本模块；字段投影 / 三态 / 输入校验在纯模块
-`app.services.file_cards`（裸单测可直接验证）。签票失败一律 unavailable，
+分工：DB 查询在本模块；字段投影 / 三态 / 输入校验在纯模块
+`app.ports.file_cards`（裸单测可直接验证）。签票失败一律 unavailable，
 不给空 URL、不编造；Office 无派生预览件时降级"仅下载"。
+
+## 分层（A1 收编 · 2026-11-28）
+
+签票 / 写对象 / 兜底删对象全部经 L2 `StoragePort`（`Depends(get_storage_port)`
+注入，实现见 `app.infra.storage`）——本模块不再 import 任何 `app.services.*`。
 
 ## 审计闭合（2026-11-27）
 
@@ -39,23 +44,8 @@ from app.core.errors import ERR_AUTH_001, ERR_CONTENT_005, ERR_CONTENT_010, ERR_
 from app.db.models import CollectionMemoryLink, Content, KnowledgeCollection, MemoryEntry, User
 from app.db.session import get_db
 from app.infra.query_helpers import alive_clause
-from app.schemas.agent_file import (
-    AgentFileResult,
-    CollectionDeleteOut,
-    CollectionLinkedOut,
-    CollectionLinkIn,
-    CollectionLinkOut,
-    CollectionWriteIn,
-    CollectionWriteOut,
-    LinkedCollectionOut,
-    LinkedMemoryOut,
-    MarkdownExportIn,
-    MarkdownExportOut,
-    MemoryLinkedOut,
-)
-from app.schemas.common import ApiResponse
-from app.services.external.storage import best_effort_delete, get_storage_backend
-from app.services.file_cards import (
+from app.infra.storage import get_storage_port
+from app.ports.file_cards import (
     DOWNLOAD_TTL,
     RESULT_NOT_FOUND,
     RESULT_OK,
@@ -72,12 +62,28 @@ from app.services.file_cards import (
     validate_link_input,
     validate_markdown,
 )
-from app.services.file_kinds import KIND_OFFICE, KIND_PDF, KIND_VIDEO
-from app.services.preview_derive import (
+from app.ports.file_kinds import KIND_OFFICE, KIND_PDF, KIND_VIDEO
+from app.ports.preview_keys import (
     ARTIFACT_THUMB,
     is_preview_object_key,
     resolve_card_preview_key,
 )
+from app.ports.storage import StoragePort
+from app.schemas.agent_file import (
+    AgentFileResult,
+    CollectionDeleteOut,
+    CollectionLinkedOut,
+    CollectionLinkIn,
+    CollectionLinkOut,
+    CollectionWriteIn,
+    CollectionWriteOut,
+    LinkedCollectionOut,
+    LinkedMemoryOut,
+    MarkdownExportIn,
+    MarkdownExportOut,
+    MemoryLinkedOut,
+)
+from app.schemas.common import ApiResponse
 from app.workers.preview_job import enqueue_preview
 
 _logger = logging.getLogger("yishu.agent_file")
@@ -145,22 +151,25 @@ def _memory_title(row: MemoryEntry) -> str:
     return str(row.summary or "").strip() or str(row.text or "").strip()[:60]
 
 
-def _signers(user_id: str) -> tuple[Callable[[str, int], str | None], Callable[[str, int], str | None]]:
+def _signers(
+    user_id: str, storage: StoragePort
+) -> tuple[Callable[[str, int], str | None], Callable[[str, int], str | None]]:
     """预览票 inline、下载票 attachment（§D1:313）。
 
     现签现发（不落库）；后端存储故障抛错由 build_card 转 unavailable。
+    签票能力经 L2 `StoragePort` 注入（A1 收编），不再直调 `app.services.*`。
     """
     def preview(key: str, ttl: int) -> str | None:
         # §D1:313 承诺：预览票短 TTL（5 分钟）。派生产物内容寻址也不得私自延长——
         # 24h 票据把泄露窗口从 5 分钟放大到一天，是安全退化，不能用"配合缓存"覆盖承诺。
-        return get_storage_backend().get_download_url(
+        return storage.get_download_url(
             key, user_id=user_id, ttl=ttl, content_disposition="inline"
         )
 
     def download(key: str, ttl: int) -> str | None:
         name = attachment_filename(key.split("/")[-1] if key else None)
         disposition = f'attachment; filename="{name}"'
-        return get_storage_backend().get_download_url(
+        return storage.get_download_url(
             key, user_id=user_id, ttl=ttl, content_disposition=disposition
         )
 
@@ -176,9 +185,10 @@ def agent_find_file(
     limit: int = Query(10, ge=1, le=50),
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
+    storage: StoragePort = Depends(get_storage_port),
 ):
     """找回原件：只回卡片元数据，不把文件正文/字节读进模型上下文。"""
-    sign_preview, sign_download = _signers(str(user.id))
+    sign_preview, sign_download = _signers(str(user.id), storage)
     if content_id:
         try:
             uuid.UUID(content_id)
@@ -263,6 +273,7 @@ def agent_export_markdown(
     req: MarkdownExportIn,
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
+    storage: StoragePort = Depends(get_storage_port),
 ):
     """C2：backend 按当前 user 查收藏 → 拼 Markdown → 对象存储 → 15min 附件票。
 
@@ -296,9 +307,8 @@ def agent_export_markdown(
 
     key = export_object_key(str(user.id), "收藏")
     digest = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
-    backend = get_storage_backend()
     try:
-        backend.put_object(key, markdown.encode("utf-8"))
+        storage.put_object(key, markdown.encode("utf-8"))
     except Exception as exc:  # noqa: BLE001 —— 存储写失败统一 ERR_FILE_001 503，不冒 500
         _audit(
             "export_markdown", str(user.id), request, object_key=key,
@@ -308,14 +318,14 @@ def agent_export_markdown(
         raise ApiError(ERR_FILE_001, "导出写入失败，请稍后重试", http=503) from exc
 
     try:
-        url = backend.get_download_url(
+        url = storage.get_download_url(
             key,
             user_id=str(user.id),
             ttl=DOWNLOAD_TTL,
             content_disposition='attachment; filename="collection.md"',
         )
     except Exception as exc:  # noqa: BLE001
-        best_effort_delete(key, backend)
+        storage.best_effort_delete(key)
         _audit(
             "export_markdown", str(user.id), request, object_key=key,
             markdown_bytes=len(markdown.encode("utf-8")), markdown_sha256=digest[:16],
@@ -323,7 +333,7 @@ def agent_export_markdown(
         )
         raise ApiError(ERR_FILE_001, "导出签名失败，请稍后重试", http=503) from exc
     if not url:
-        best_effort_delete(key, backend)
+        storage.best_effort_delete(key)
         _audit(
             "export_markdown", str(user.id), request, object_key=key,
             markdown_bytes=len(markdown.encode("utf-8")), markdown_sha256=digest[:16],

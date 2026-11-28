@@ -3,7 +3,10 @@
 
 严格模式 + ratchet baseline：
   R1 domain/ 不得 import sqlalchemy / qdrant / httpx / app.services
-  R2 api/    不得 import app.services（L3 只调 L2 port）
+  R2 api/    不得 import qdrant / httpx / app.services（L3 只调 L2 port）；
+             **sqlalchemy 对 api 层豁免**：FastAPI 端点 `db: Session = Depends(get_db)`
+             无法绕开 ORM 会话，冻结 36 个 api 文件中 34 个含 sqlalchemy import，
+             该规则对 L3 是死规则（规则纠偏 A1）；R1 domain 层继续禁 sqlalchemy。
   R3 schemas/不得 import app.services / app.infra（契约层只认 L2）
 
 任何**新增**违规立刻 FAIL。存量违规逐条冻结在 BASELINE（精确到 文件→完整模块名），
@@ -23,6 +26,17 @@ from pathlib import Path
 APP = Path(__file__).resolve().parents[1] / "app"
 DOMAIN, API, SCHEMAS = APP / "domain", APP / "api", APP / "schemas"
 FORBIDDEN_ROOTS = ("sqlalchemy", "qdrant", "httpx", "app.services")
+# R2 规则纠偏：sqlalchemy 是 L3 端点的会话类型，不能作为禁用根；其余三层照旧。
+API_FORBIDDEN_ROOTS = ("qdrant", "httpx", "app.services")
+
+
+def _roots_for(path: Path) -> tuple[str, ...]:
+    """按层选禁用根：api 层豁免 sqlalchemy，其余层（含 domain）保留全量。"""
+    try:
+        parts = path.relative_to(APP).parts
+    except ValueError:
+        return FORBIDDEN_ROOTS
+    return API_FORBIDDEN_ROOTS if parts and parts[0] == "api" else FORBIDDEN_ROOTS
 
 # AST 解析缓存（门禁效率）：本文件按「每个 port × 每个 .py」调 _imports_module，
 # 原实现每次都重新 read_text + ast.parse ⇒ 实测 121s。缓存以 (mtime_ns, size) 为
@@ -73,42 +87,32 @@ SLICED_PORTS: dict[str, str] = {
 }
 
 BASELINE: dict[str, frozenset[str]] = {
-    "api/agent_profile.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.build_agent_digest', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/asr.py": frozenset(['app.services.llm_ops.moderate', 'app.services.llm_ops.moderate.moderate', 'app.services.llm_ops.moderate.verdict_action', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/auth.py": frozenset(['app.services.auth', 'app.services.auth.auth', 'app.services.auth.auth._hash_refresh_token', 'app.services.auth.auth._rotate_refresh_token', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/capsules.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_urls', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/chat.py": frozenset(['app.services.external.agent', 'app.services.external.agent.AgentServiceError', 'app.services.external.agent.call_agent_chat', 'app.services.external.agent.stream_agent_chat', 'app.services.model_text', 'app.services.model_text.strip_model_markup', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/chat_helpers.py": frozenset(['sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/chat_history.py": frozenset(['app.services.pagination', 'app.services.pagination.decode_ts_cursor', 'app.services.pagination.encode_ts_cursor', 'sqlalchemy', 'sqlalchemy.and_', 'sqlalchemy.or_', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
+    "api/agent_profile.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.build_agent_digest']),
+    "api/asr.py": frozenset(['app.services.llm_ops.moderate', 'app.services.llm_ops.moderate.moderate', 'app.services.llm_ops.moderate.verdict_action']),
+    "api/auth.py": frozenset(['app.services.auth', 'app.services.auth.auth', 'app.services.auth.auth._hash_refresh_token', 'app.services.auth.auth._rotate_refresh_token']),
+    "api/capsules.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_urls']),
+    "api/chat.py": frozenset(['app.services.external.agent', 'app.services.external.agent.AgentServiceError', 'app.services.external.agent.call_agent_chat', 'app.services.external.agent.stream_agent_chat', 'app.services.model_text', 'app.services.model_text.strip_model_markup']),
+    "api/chat_history.py": frozenset(['app.services.pagination', 'app.services.pagination.decode_ts_cursor', 'app.services.pagination.encode_ts_cursor']),
     "api/classify.py": frozenset(['app.services.classifier', 'app.services.classifier.classify_job', 'app.services.correction', 'app.services.correction.arbitrate_job']),
-    "api/contents/__init__.py": frozenset(['app.services', 'app.services.errors', 'app.services.errors.NotFoundError', 'app.services.events.aggregate', 'app.services.events.aggregate.aggregate_user', 'app.services.external.storage', 'app.services.external.storage.get_storage_backend', 'app.services.file_magic', 'app.services.file_magic.is_photo_bytes', 'app.services.llm_ops.moderate', 'app.services.llm_ops.moderate.moderate', 'app.services.llm_ops.moderate.verdict_action', 'app.services.photo_content', 'app.services.photo_content.DuplicateError', 'app.services.photo_content.ModerateRejectError', 'app.services.photo_content.reflow_violation', 'app.services.photo_content.register_photo_content', 'app.services.photo_exif', 'app.services.photo_exif.extract_exif_datetime', 'app.services.photo_exif.extract_exif_gps', 'app.services.pipeline', 'app.services.pipeline.process_content', 'app.services.storage_keys', 'app.services.storage_keys.user_scoped_prefixes', 'app.services.sync_common', 'app.services.sync_common.parse_ts', 'app.services.sync_writes', 'app.services.upload_meta', 'app.services.upload_meta.ALLOWED_PHOTO_EXTS', 'app.services.upload_meta.MAX_PHOTO_BYTES', 'app.services.upload_meta.MetaValidationError', 'app.services.upload_meta.parse_photo_meta', 'sqlalchemy', 'sqlalchemy.delete', 'sqlalchemy.exc', 'sqlalchemy.exc.IntegrityError', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/contents/agent.py": frozenset(['app.services', 'app.services.sync_writes', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/contents/favorites.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_urls', 'app.services.sync_common', 'app.services.sync_common.parse_ts', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/contents/profile_sensitive.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
+    "api/contents/__init__.py": frozenset(['app.services', 'app.services.errors', 'app.services.errors.NotFoundError', 'app.services.events.aggregate', 'app.services.events.aggregate.aggregate_user', 'app.services.external.storage', 'app.services.external.storage.get_storage_backend', 'app.services.file_magic', 'app.services.file_magic.is_photo_bytes', 'app.services.llm_ops.moderate', 'app.services.llm_ops.moderate.moderate', 'app.services.llm_ops.moderate.verdict_action', 'app.services.photo_content', 'app.services.photo_content.DuplicateError', 'app.services.photo_content.ModerateRejectError', 'app.services.photo_content.reflow_violation', 'app.services.photo_content.register_photo_content', 'app.services.photo_exif', 'app.services.photo_exif.extract_exif_datetime', 'app.services.photo_exif.extract_exif_gps', 'app.services.pipeline', 'app.services.pipeline.process_content', 'app.services.storage_keys', 'app.services.storage_keys.user_scoped_prefixes', 'app.services.sync_common', 'app.services.sync_common.parse_ts', 'app.services.sync_writes', 'app.services.upload_meta', 'app.services.upload_meta.ALLOWED_PHOTO_EXTS', 'app.services.upload_meta.MAX_PHOTO_BYTES', 'app.services.upload_meta.MetaValidationError', 'app.services.upload_meta.parse_photo_meta']),
+    "api/contents/agent.py": frozenset(['app.services', 'app.services.sync_writes']),
+    "api/contents/favorites.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_urls', 'app.services.sync_common', 'app.services.sync_common.parse_ts']),
     "api/contents/serializers.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_urls']),
-    "api/contents/trash.py": frozenset(['app.services', 'app.services.content_purge', 'app.services.sync_writes', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/contents/waveform.py": frozenset(['app.services.external.storage', 'app.services.external.storage.StorageError', 'app.services.external.storage.get_storage_backend', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/corrections.py": frozenset(['app.services.classifier', 'app.services.classifier.VALID_CLASSES', 'app.services.correction', 'app.services.correction.record_correction', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/deps.py": frozenset(['app.services.errors', 'app.services.errors.NotFoundError', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/echo.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/event_items.py": frozenset(['app.services.errors', 'app.services.errors.NotFoundError', 'sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/events.py": frozenset(['app.services.errors', 'app.services.errors.ConflictError', 'app.services.errors.NotFoundError', 'app.services.errors.ValidationError', 'app.services.events', 'app.services.events.confirm_event', 'app.services.events.encode_timeline_cursor', 'app.services.events.get_event_items', 'app.services.events.get_event_last_activity', 'app.services.events.l3_lifecycle', 'app.services.events.merge_events', 'app.services.events.set_event_cover', 'app.services.events.split_event', 'app.services.events.sync_client_events_safe', 'app.services.external.media_url', 'app.services.external.media_url.content_urls', 'sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/export.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/interview.py": frozenset(['app.services.interview', 'app.services.interview.QUESTIONS', 'app.services.interview.get_profile', 'app.services.interview.submit_answers', 'app.services.profile_admin', 'app.services.profile_admin.clear_profile', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/media.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_type_for', 'app.services.external.media_url.verify_media', 'app.services.external.storage', 'app.services.external.storage.StorageError', 'app.services.external.storage.get_storage_backend', 'app.services.storage_keys', 'app.services.storage_keys.is_media_key_allowed', 'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/memory.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/messages.py": frozenset(['sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select', 'sqlalchemy.update']),
-    "api/profile.py": frozenset(['app.services.profile_locked_tags', 'app.services.profile_locked_tags.get_locked_tags', 'app.services.profile_locked_tags.replace_locked_tags', 'app.services.profile_rebuild', 'app.services.profile_rebuild.rebuild_user_profile', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/rules/echo.py": frozenset(['app.services.llm_ops.base', 'app.services.llm_ops.base.moderate', 'app.services.llm_ops.moderate', 'app.services.llm_ops.moderate.verdict_action', 'sqlalchemy', 'sqlalchemy.exc', 'sqlalchemy.exc.IntegrityError', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/rules/person.py": frozenset(['sqlalchemy', 'sqlalchemy.dialects.postgresql', 'sqlalchemy.dialects.postgresql.insert', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/search.py": frozenset(['app.services.file_magic', 'app.services.file_magic.is_photo_bytes', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/stats.py": frozenset(['sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
-    "api/sync.py": frozenset(['app.services.reconcile', 'app.services.reconcile.reconcile_snapshot', 'app.services.sync', 'app.services.sync.pull_changes', 'app.services.sync.push_ops_safe', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/thumbnails.py": frozenset(['app.services', 'app.services.thumbnails', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/trust.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/upload.py": frozenset(['app.services', 'app.services.errors', 'app.services.errors.ConflictError', 'app.services.errors.NotFoundError', 'app.services.errors.TooLargeError', 'app.services.external.storage', 'app.services.external.storage.cos_sts_configured', 'app.services.external.storage.get_storage_backend', 'app.services.upload', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/users.py": frozenset(['sqlalchemy.orm', 'sqlalchemy.orm.Session']),
-    "api/wechat.py": frozenset(['app.services.wechat.bind_code', 'app.services.wechat.bind_code.CODE_TTL_SECONDS', 'app.services.wechat.bind_code.issue_code', 'app.services.wechat.binding', 'app.services.wechat.binding.AlreadyBoundToOtherUser', 'app.services.wechat.binding.bind', 'app.services.wechat.binding.list_bindings', 'app.services.wechat.binding.resolve_user_id', 'app.services.wechat.binding.unbind', 'app.services.wechat.gateway', 'app.services.wechat.gateway.handle_message', 'app.services.wechat.gateway.verify_url', 'app.services.wechat.service', 'app.services.wechat.service.bind_by_code', 'app.services.wechat.service.find_memories', 'app.services.wechat.service.process_incoming', 'app.services.wechat.service.soft_delete_by_msg', 'sqlalchemy.orm', 'sqlalchemy.orm.Session']),
+    "api/contents/trash.py": frozenset(['app.services', 'app.services.content_purge', 'app.services.sync_writes']),
+    "api/contents/waveform.py": frozenset(['app.services.external.storage', 'app.services.external.storage.StorageError', 'app.services.external.storage.get_storage_backend']),
+    "api/corrections.py": frozenset(['app.services.classifier', 'app.services.classifier.VALID_CLASSES', 'app.services.correction', 'app.services.correction.record_correction']),
+    "api/deps.py": frozenset(['app.services.errors', 'app.services.errors.NotFoundError']),
+    "api/event_items.py": frozenset(['app.services.errors', 'app.services.errors.NotFoundError']),
+    "api/events.py": frozenset(['app.services.errors', 'app.services.errors.ConflictError', 'app.services.errors.NotFoundError', 'app.services.errors.ValidationError', 'app.services.events', 'app.services.events.confirm_event', 'app.services.events.encode_timeline_cursor', 'app.services.events.get_event_items', 'app.services.events.get_event_last_activity', 'app.services.events.l3_lifecycle', 'app.services.events.merge_events', 'app.services.events.set_event_cover', 'app.services.events.split_event', 'app.services.events.sync_client_events_safe', 'app.services.external.media_url', 'app.services.external.media_url.content_urls']),
+    "api/interview.py": frozenset(['app.services.interview', 'app.services.interview.QUESTIONS', 'app.services.interview.get_profile', 'app.services.interview.submit_answers', 'app.services.profile_admin', 'app.services.profile_admin.clear_profile']),
+    "api/media.py": frozenset(['app.services.external.media_url', 'app.services.external.media_url.content_type_for', 'app.services.external.media_url.verify_media', 'app.services.external.storage', 'app.services.external.storage.StorageError', 'app.services.external.storage.get_storage_backend', 'app.services.storage_keys', 'app.services.storage_keys.is_media_key_allowed']),
+    "api/profile.py": frozenset(['app.services.profile_locked_tags', 'app.services.profile_locked_tags.get_locked_tags', 'app.services.profile_locked_tags.replace_locked_tags', 'app.services.profile_rebuild', 'app.services.profile_rebuild.rebuild_user_profile']),
+    "api/rules/echo.py": frozenset(['app.services.llm_ops.base', 'app.services.llm_ops.base.moderate', 'app.services.llm_ops.moderate', 'app.services.llm_ops.moderate.verdict_action']),
+    "api/search.py": frozenset(['app.services.file_magic', 'app.services.file_magic.is_photo_bytes']),
+    "api/sync.py": frozenset(['app.services.reconcile', 'app.services.reconcile.reconcile_snapshot', 'app.services.sync', 'app.services.sync.pull_changes', 'app.services.sync.push_ops_safe']),
+    "api/thumbnails.py": frozenset(['app.services', 'app.services.thumbnails']),
+    "api/upload.py": frozenset(['app.services', 'app.services.errors', 'app.services.errors.ConflictError', 'app.services.errors.NotFoundError', 'app.services.errors.TooLargeError', 'app.services.external.storage', 'app.services.external.storage.cos_sts_configured', 'app.services.external.storage.get_storage_backend', 'app.services.upload']),
+    "api/wechat.py": frozenset(['app.services.wechat.bind_code', 'app.services.wechat.bind_code.CODE_TTL_SECONDS', 'app.services.wechat.bind_code.issue_code', 'app.services.wechat.binding', 'app.services.wechat.binding.AlreadyBoundToOtherUser', 'app.services.wechat.binding.bind', 'app.services.wechat.binding.list_bindings', 'app.services.wechat.binding.resolve_user_id', 'app.services.wechat.binding.unbind', 'app.services.wechat.gateway', 'app.services.wechat.gateway.handle_message', 'app.services.wechat.gateway.verify_url', 'app.services.wechat.service', 'app.services.wechat.service.bind_by_code', 'app.services.wechat.service.find_memories', 'app.services.wechat.service.process_incoming', 'app.services.wechat.service.soft_delete_by_msg']),
     "domain/memory/ledger.py": frozenset(['sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "domain/memory/purge.py": frozenset(['app.services', 'app.services.content_purge', 'app.services.content_purge.delete_dependent_rows', 'app.services.content_purge.purge_objects', 'app.services.content_purge.purge_vectors', 'app.services.sync_writes', 'sqlalchemy', 'sqlalchemy.delete', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
     "domain/memory/read_model.py": frozenset(['app.services.profile_digest', 'app.services.profile_digest.build_agent_digest', 'sqlalchemy', 'sqlalchemy.func', 'sqlalchemy.orm', 'sqlalchemy.orm.Session', 'sqlalchemy.select']),
@@ -123,8 +127,10 @@ BASELINE: dict[str, frozenset[str]] = {
     "schemas/content.py": frozenset(['app.services.storage_keys', 'app.services.storage_keys.CONTENT_KEY_PATTERN']),
 }
 
-def _forbidden_imports(path: Path) -> frozenset[str]:
+def _forbidden_imports(path: Path, roots: tuple[str, ...] | None = None) -> frozenset[str]:
     """AST 解析所有 import 形态，返回命中的完整模块名（非顶层根）。
+
+    roots 缺省时按路径分层（见 _roots_for）；显式传入可复算任意口径。
 
     覆盖（审判 P1-3：原实现只查 Import/ImportFrom，可被动态 import 绕过）：
       - import app.services.foo        → ast.Import.alias.name
@@ -136,9 +142,10 @@ def _forbidden_imports(path: Path) -> frozenset[str]:
     """
     tree = _parsed_tree(path)
     found: set[str] = set()
+    active_roots = roots if roots is not None else _roots_for(path)
 
     def add(mod: str) -> None:
-        if any(mod == r or mod.startswith(r + ".") for r in FORBIDDEN_ROOTS):
+        if any(mod == r or mod.startswith(r + ".") for r in active_roots):
             found.add(mod)
 
     for node in ast.walk(tree):
@@ -176,7 +183,7 @@ def _forbidden_imports(path: Path) -> frozenset[str]:
             if fname in {"eval", "exec"} and node.args:
                 arg = node.args[0]
                 if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                    for root in FORBIDDEN_ROOTS:
+                    for root in active_roots:
                         if root in arg.value:
                             found.add(root)
     return frozenset(found)

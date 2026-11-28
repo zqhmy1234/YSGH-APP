@@ -8,6 +8,16 @@
   · 抽出的正文在 API 侧同步写进 content.text（记忆双写当场可见），
     worker 侧 file_kind handler 再抽取/分类/向量化（幂等，不重复副作用）
 
+## 分层（A1 收编 · 2026-11-28）
+
+本模块只留 **HTTP 语义 + 纯校验**：
+  · HTTP：multipart 解析、按类上限流式读取、413/422 状态码映射、错误码文案；
+  · 纯校验：魔数/上限（L2 `app.ports.file_kinds`）、正文抽取与 MIME
+    （L2 `app.ports.text_extract`）、meta JSON 与来源白名单（L2 `INTAKE_SOURCES`）；
+  · 持久化编排（存原件 → 写 contents → 入队 pipeline → 记忆双写 → 幂等回放）
+    整体搬入 L2 端口 `FileIntakePort`，实现见 `app.infra.file_intake`，由 `Depends`
+    注入 —— 本模块不再 import 任何 `app.services.*`。
+
 注册：本模块由 `api/contents/__init__.py` 末尾 import，端点挂共享 router。
 """
 from __future__ import annotations
@@ -15,42 +25,34 @@ from __future__ import annotations
 import inspect
 import json
 import logging
-import uuid
-from datetime import UTC, datetime
 from typing import Any, BinaryIO
 
 from fastapi import Depends, File, Form, UploadFile
-from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.api.contents.serializers import _to_out, router
-from app.api.deps import find_alive_content_by_cgid, get_current_user
+from app.api.deps import get_current_user
 from app.core.errors import (
     ERR_CONTENT_005,
     ERR_CONTENT_006,
     ERR_CONTENT_007,
+    ERR_CONTENT_010,
     ApiError,
 )
-from app.core.queue import enqueue_unique
 from app.db.models import Content, User
 from app.db.session import get_db
-from app.infra.memory import get_memory_port
-from app.ports.memory import MemoryPort
-from app.schemas.common import ApiResponse
-from app.schemas.content import ContentOut
-from app.services.external.storage import best_effort_delete, get_storage_backend
-from app.services.file_extract import build_search_text, mime_for
-from app.services.file_kinds import (
+from app.infra.file_intake import get_file_intake_port
+from app.ports.file_intake import INTAKE_SOURCES, FileIntakePort
+from app.ports.file_kinds import (
     KIND_OFFICE,
     SNIFF_TOO_LARGE,
     max_bytes_for,
     sniff_and_check,
     sniff_for_cap,
 )
-from app.services.pipeline import process_content
-from app.services.sync_common import parse_ts
-from app.services.sync_writes import log_content_created
-from app.services.upload_meta import PHOTO_SOURCES
+from app.ports.text_extract import build_search_text, mime_for, parse_ts
+from app.schemas.common import ApiResponse
+from app.schemas.content import ContentOut
 
 logger = logging.getLogger("yishu.contents.file_upload")
 
@@ -65,8 +67,8 @@ _ROUTE_KWARGS: dict[str, Any] = {}
 if "max_body_size" in inspect.signature(router.post).parameters:
     _ROUTE_KWARGS["max_body_size"] = MAX_BODY_SIZE
 
-# 文件来源沿用既有 source 枚举（ContentCreate 还允许 agent 镜像写入）
-_ALLOWED_SOURCES = set(PHOTO_SOURCES) | {"agent"}
+# 文件来源白名单（L2 契约）：照片链路 source 枚举 + 服务间镜像写入的 "agent"
+_ALLOWED_SOURCES = frozenset(INTAKE_SOURCES)
 
 
 def _read_upload_bounded(file_obj: BinaryIO, filename: str) -> tuple[bytes, str]:
@@ -106,42 +108,6 @@ def _read_upload_bounded(file_obj: BinaryIO, filename: str) -> tuple[bytes, str]
     return bytes(data), kind
 
 
-def _put_object_streaming(backend: Any, key: str, data: bytes) -> None:
-    """对象存储写入：后端提供 put_object_stream 时分块喂入；否则一次性 put。
-
-    StorageBackend 抽象当前只声明 put_object(bytes)（见 G2 持有的 storage.py），
-    故生产内存峰值由 `_read_upload_bounded` 的类上限决定，不额外复制大对象。
-    """
-    streamer = getattr(backend, "put_object_stream", None)
-    if callable(streamer):
-        view = memoryview(data)
-        streamer(key, (view[i:i + _READ_CHUNK] for i in range(0, len(view), _READ_CHUNK)))
-        return
-    backend.put_object(key, data)
-
-
-def _mark_enqueue_failed(db: Session, record: Content, exc: Exception) -> None:
-    """入队失败留痕：保持 status=processing 且**不刷新 updated_at**。
-
-    requeue_job 扫 updated_at 超龄（默认 1h）的 processing 重投；直接 SQL UPDATE
-    并显式 `updated_at=Content.updated_at` 避免 ORM onupdate 重置超龄计时器。
-    """
-    extra = dict(getattr(record, "extra", None) or {})
-    extra["enqueue_failed_at"] = datetime.now(UTC).isoformat()
-    extra["error"] = {
-        "code": "ENQUEUE_FAILED",
-        "message": f"{type(exc).__name__}: {exc}"[:500],
-        "retryable": True,
-    }
-    db.execute(
-        update(Content)
-        .where(Content.id == record.id)
-        .values(extra=extra, updated_at=Content.updated_at)
-    )
-    db.commit()
-    record.extra = extra  # 同步内存态，API 回执可见
-
-
 def _parse_meta(meta: str) -> dict[str, Any]:
     """meta JSON 串 → dict；结构错误抛 CONTENT_005（与照片上传同语义）。"""
     try:
@@ -158,7 +124,7 @@ def upload_file(
     file: UploadFile = File(...),
     meta: str = Form("{}", max_length=16 * 1024),
     db: Session = Depends(get_db),
-    memory: MemoryPort = Depends(get_memory_port),
+    intake: FileIntakePort = Depends(get_file_intake_port),
     user: User = Depends(get_current_user),
 ):
     """多类型文件中转上传（原件 → storage → contents → 管线 → 检索）。
@@ -169,7 +135,8 @@ def upload_file(
             —— remark 建议带人物/时间/情绪，供无正文类型入检索
 
     失败语义：魔数不符 422 CONTENT_006（含"魔数"）；超该类上限 413 CONTENT_007
-    （含"上限"）；meta 非法 422 CONTENT_005。不静默失败、不编造 URL。
+    （含"上限"）；meta 非法/source 非法/taken_at 非法 422 CONTENT_005。
+    不静默失败、不编造 URL。
     """
     meta_obj = _parse_meta(meta)
     filename = file.filename or "未命名文件"
@@ -190,19 +157,6 @@ def upload_file(
     if kind is None:  # 理论上 sniff_and_check 已拦，防线保留
         raise ApiError(ERR_CONTENT_006, "文件魔数与类型不符或类型不支持", http=422)
 
-    # 幂等：同用户同 client_generated_id 命中即返回（状态仍 processing 时补入队）
-    cgid = str(meta_obj.get("client_generated_id") or "")[:64] or None
-    if cgid:
-        existing = find_alive_content_by_cgid(db, str(user.id), cgid)
-        if existing is not None:
-            if existing.status == "processing":
-                try:
-                    enqueue_unique(process_content, str(existing.id), str(existing.id))
-                except Exception as exc:  # noqa: BLE001 —— 补偿留给 requeue_job
-                    _mark_enqueue_failed(db, existing, exc)
-                    logger.warning("命中幂等记录补入队失败 content=%s: %s", existing.id, exc)
-            return ApiResponse(data=_to_out(existing))
-
     source = str(meta_obj.get("source") or "app")
     if source not in _ALLOWED_SOURCES:
         raise ApiError(
@@ -215,6 +169,7 @@ def upload_file(
         raise ApiError(ERR_CONTENT_005, "taken_at 格式无效（ISO8601）", http=422)
     extra = meta_obj.get("extra") if isinstance(meta_obj.get("extra"), dict) else None
     remark = str(meta_obj.get("remark") or "")[:2000] or None
+    cgid = str(meta_obj.get("client_generated_id") or "")[:64] or None
     mime = mime_for(kind, filename)
 
     # 同步抽出正文：memory 双写与 API 回执当场就能看到文字（不必等 worker）；
@@ -229,68 +184,36 @@ def upload_file(
         taken_at=taken_at,
     )
 
-    # 原件落 files/{uid}/{uuid}{ext}（服务端命名空间，客户端不可直传覆盖）
-    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else kind
-    ext = "".join(ch for ch in ext if ch.isalnum())[:16] or kind
-    cos_key = f"files/{user.id}/{uuid.uuid4().hex}.{ext}"
-    backend = get_storage_backend()
-    _put_object_streaming(backend, cos_key, data)
-
-    record = Content(
-        user_id=str(user.id),
-        content_type=kind,  # 仅作展示/筛选；分发走 file_kind 独立表
-        file_kind=kind,
-        file_name=filename[:255],
-        mime=mime[:255],
-        text=text,
-        cos_key=cos_key,
-        size_bytes=len(data),
-        taken_at=taken_at,
-        remark=remark,
-        extra=extra,
-        source=source,
-        client_generated_id=cgid,
-        status="processing",
+    # 持久化编排（存原件 / 写行 / 入队 / 记忆双写 / 幂等回放）走 L2 端口
+    receipt = intake.store_and_enqueue(
+        str(user.id),
+        data,
+        filename,
+        kind,
+        mime,
+        text,
+        {
+            "remark": remark,
+            "source": source,
+            "taken_at": taken_at,
+            "extra": extra,
+            "client_generated_id": cgid,
+        },
     )
-    try:
-        db.add(record)
-        db.commit()
-    except Exception:
-        db.rollback()
-        best_effort_delete(cos_key, backend)  # 防孤儿对象（失败不影响错误语义）
-        raise
-    db.refresh(record)
-    log_content_created(db, str(user.id), str(record.id))
 
-    # 有正文才双写记忆（与 create_content 同口径）；异常不否定已入库文件。
-    if text.strip():
+    # D1 §314：上传成功后立即预转预览（与主入库解耦，失败只记日志）。
+    # 幂等命中（同一 client_generated_id 重放）不算"新上传"，与搬迁前一致不重复投递。
+    if receipt.idempotent:
+        logger.info("命中幂等记录，跳过预览预转 content=%s", receipt.content_id)
+    else:
         try:
-            receipt = memory.write(
-                str(user.id),
-                text=text,
-                evidence=({"type": "content", "id": str(record.id)},),
-                idempotency_key=f"content:{record.id}",
-                summary=text[:120],
-                kind="episode",
-            )
-            db.commit()
-            if receipt.reason.startswith("shadow"):
-                logger.warning("文件记忆影子写降级 content=%s: %s", record.id, receipt.reason)
-        except Exception:  # noqa: BLE001 —— 附加层失败不回滚文件
-            db.rollback()
-            logger.warning("文件记忆双写失败 content=%s", record.id, exc_info=True)
+            from app.workers.preview_job import enqueue_preview
 
-    try:
-        enqueue_unique(process_content, str(record.id), str(record.id))
-    except Exception as exc:  # noqa: BLE001 —— 入队失败留痕，requeue_job 扫超龄 processing 重投
-        _mark_enqueue_failed(db, record, exc)
-        logger.warning("文件上传后入队失败，等待 requeue_job 补偿 content=%s: %s", record.id, exc)
+            enqueue_preview(receipt.content_id)
+        except Exception:  # noqa: BLE001 —— 预览是附加层，失败绝不否定上传成功
+            logger.warning("预览预转入队失败 content=%s", receipt.content_id, exc_info=True)
 
-    # D1 §314：上传成功后立即预转预览（与主入库解耦，失败只记日志）
-    try:
-        from app.workers.preview_job import enqueue_preview
-
-        enqueue_preview(str(record.id))
-    except Exception:  # noqa: BLE001 —— 预览是附加层，失败绝不否定上传成功
-        logger.warning("预览预转入队失败 content=%s", record.id, exc_info=True)
-    return ApiResponse(data=_to_out(record))
+    row = db.get(Content, receipt.content_id)
+    if row is None:  # 防线：回执与库不一致（端口刚提交过，理论不可达）
+        raise ApiError(ERR_CONTENT_010, "文件记录不存在", http=404)
+    return ApiResponse(data=_to_out(row))

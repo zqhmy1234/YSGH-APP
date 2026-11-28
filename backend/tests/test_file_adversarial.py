@@ -40,6 +40,10 @@ from app.services.file_kinds import (
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 UPLOAD_MODULE = BACKEND_ROOT / "app" / "api" / "contents" / "file_upload.py"
+# A1 收编（2026-11-28）：持久化编排（对象键构造 / 入队失败留痕 / 分块写入）整体
+# 从端点搬到 L0 适配器，对应护栏随之指向新实现——**断言口径不变**。
+INTAKE_MODULE = BACKEND_ROOT / "app" / "infra" / "file_intake.py"
+STORAGE_MODULE = BACKEND_ROOT / "app" / "infra" / "storage.py"
 
 PDF_HEAD = b"%PDF-1.7\n"  # 故意残缺：用于"截断 PDF 必须拒收"的用例
 # 完整 PDF（有 %%EOF + 合法 startxref）：用于"测别的事却需要正常收件"的用例，
@@ -99,13 +103,17 @@ class TestPathTraversal:
         assert ext == "pdf"
 
     def test_upload_source_sanitizes_extension_with_alnum_filter(self) -> None:
-        """护栏：端点必须保留 alnum 清洗，防止将来有人直接用原始文件名拼 key。"""
-        src = ast.parse(UPLOAD_MODULE.read_text(encoding="utf-8"))
-        fn = next(n for n in src.body if isinstance(n, ast.FunctionDef) and n.name == "upload_file")
+        """护栏：对象键构造必须保留 alnum 清洗，防止将来有人直接用原始文件名拼 key。
+
+        A1（2026-11-28）：键构造随持久化编排从端点搬进 `app.infra.file_intake.object_key`，
+        护栏改指向新实现；断言口径（alnum 清洗 + uuid + 服务端命名空间）逐条不变。
+        """
+        src = ast.parse(INTAKE_MODULE.read_text(encoding="utf-8"))
+        fn = next(n for n in src.body if isinstance(n, ast.FunctionDef) and n.name == "object_key")
         body = ast.unparse(fn)
         assert 'isalnum()' in body, "cos_key 扩展名必须经 isalnum 清洗"
         # ast.unparse 会规范化 f-string 引号，用稳定片段断言而非整串
-        assert "files/{user.id}/" in body and "uuid.uuid4().hex" in body and ".{ext}" in body
+        assert "files/{user_id}/" in body and "uuid.uuid4().hex" in body and ".{ext}" in body
 
     def test_empty_filename_uses_safe_fallback(self) -> None:
         assert _cos_key_ext("") == "pdf"
@@ -473,7 +481,8 @@ class TestStreamingIntake:
         assert '"上限" in verdict.reason' not in src, "不得再用中文子串判状态码"
 
     def test_enqueue_failure_keeps_processing_and_stale_updated_at(self) -> None:
-        module = self._module()
+        # A1：留痕逻辑随持久化编排搬到 `app.infra.file_intake.mark_enqueue_failed`
+        from app.infra.file_intake import mark_enqueue_failed
 
         class FakeRecord:
             id = "33333333-3333-4333-8333-333333333333"
@@ -495,14 +504,15 @@ class TestStreamingIntake:
 
         db = FakeDB()
         record = FakeRecord()
-        module._mark_enqueue_failed(db, record, RuntimeError("redis down"))
+        mark_enqueue_failed(db, record, RuntimeError("redis down"))
         assert record.status == "processing" and record.updated_at == "不刷新"
         assert db.commits == 1 and len(db.statements) == 1
         assert "enqueue_failed_at" in record.extra
         assert "updated_at" in str(db.statements[0]), "SQL 必须显式保留 updated_at 不刷新"
 
     def test_streaming_put_uses_backend_stream_api_when_available(self) -> None:
-        module = self._module()
+        # A1：分块写入搬到 `app.infra.storage.put_object_streaming`（语义不变）
+        from app.infra.storage import put_object_streaming
 
         class StreamingBackend:
             def __init__(self) -> None:
@@ -515,12 +525,12 @@ class TestStreamingIntake:
                 raise AssertionError("有流式 API 时不得走一次性 put")
 
         backend = StreamingBackend()
-        module._put_object_streaming(backend, "files/x/y.txt", b"a" * (2 * 1024 * 1024 + 3))
+        put_object_streaming(backend, "files/x/y.txt", b"a" * (2 * 1024 * 1024 + 3))
         assert len(backend.chunks) == 3
         assert b"".join(backend.chunks) == b"a" * (2 * 1024 * 1024 + 3)
 
     def test_streaming_put_falls_back_to_whole_bytes(self) -> None:
-        module = self._module()
+        from app.infra.storage import put_object_streaming
 
         class PlainBackend:
             def __init__(self) -> None:
@@ -531,7 +541,7 @@ class TestStreamingIntake:
 
         backend = PlainBackend()
         payload = "正文".encode()
-        module._put_object_streaming(backend, "files/x/y.txt", payload)
+        put_object_streaming(backend, "files/x/y.txt", payload)
         assert backend.written == payload
 
     def test_full_upload_path_rejects_markup_past_sniff_window(self) -> None:

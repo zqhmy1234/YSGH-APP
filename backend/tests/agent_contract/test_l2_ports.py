@@ -1,4 +1,4 @@
-"""L2 ports: exact 15, Protocol-only, three-state DTOs, no transport imports.
+"""L2 ports: exact 17, Protocol-only, three-state DTOs, no transport imports.
 
 The import-scan is AST-based so a comment mentioning SQLAlchemy does not fail
 the test, but an actual import does.
@@ -15,8 +15,10 @@ PORTS_DIR = Path(__file__).resolve().parents[2] / "app" / "ports"
 TRANSPORTS = {"sqlalchemy", "qdrant_client", "httpx", "redis", "psycopg", "requests"}
 
 
-def test_exactly_fifteen_ports_are_exported():
-    assert len(PORT_EXPORTS) == 15, PORT_EXPORTS
+def test_exactly_seventeen_ports_are_exported():
+    # A1 收编（2026-11-28）：15 → 17，新增 StoragePort / FileIntakePort
+    # （端点签票与文件收件的 L2 契约）。数量是棘轮：新增端口必须同步这里。
+    assert len(PORT_EXPORTS) == 17, PORT_EXPORTS
 
 
 def test_every_export_is_a_protocol_or_dto():

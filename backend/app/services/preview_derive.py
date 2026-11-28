@@ -44,19 +44,23 @@ import uuid
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
 
 from app.core.config import settings
+from app.ports.file_kinds import KIND_AUDIO, KIND_IMAGE, KIND_OFFICE, KIND_PDF, KIND_VIDEO
+from app.ports.preview_keys import (
+    ARTIFACT_FIRSTFRAME,
+    ARTIFACT_HTML,
+    ARTIFACT_PDF,
+    ARTIFACT_THUMB,
+    PREVIEW_PREFIX,  # noqa: F401 —— A1 re-export：键布局实现在 L2，旧 import 路径保留
+    artifact_key,
+    is_preview_object_key,  # noqa: F401 —— 同上（workers/preview_job 仍在用）
+    preview_key_prefix,  # noqa: F401 —— 同上（测试仍在用）
+    resolve_card_preview_key,  # noqa: F401 —— 同上（测试仍在用）
+)
 from app.services.external.storage import StorageBackend, get_storage_backend
-from app.services.file_kinds import KIND_AUDIO, KIND_IMAGE, KIND_OFFICE, KIND_PDF, KIND_VIDEO
 
 logger = logging.getLogger("yishu.preview.derive")
-
-PREVIEW_PREFIX = "previews/"             # 派生产物规范命名空间（§314）
-ARTIFACT_PDF = "pdf"
-ARTIFACT_HTML = "preview.html"
-ARTIFACT_FIRSTFRAME = "firstframe.jpg"
-ARTIFACT_THUMB = "thumb.png"
 
 # 转换引擎默认参数（不执行宏、不弹窗、不复用锁/profile）
 SOFFICE_FLAGS = ("--headless", "--norestore", "--nodefault", "--nolockcheck")
@@ -87,44 +91,7 @@ class DerivedPreview:
     engine: str = "native"
 
 
-# ── key 布局 ────────────────────────────────────────────────────────────────
-def preview_key_prefix(sha256_hex: str) -> str:
-    """`previews/<sha256前16>`（§314 规范键前缀）。"""
-    return f"{PREVIEW_PREFIX}{str(sha256_hex)[:16]}"
-
-
-def artifact_key(sha256_hex: str, kind: str) -> str:
-    """`previews/<sha256前16>/<kind>`；kind 白名单防路径穿越。"""
-    allowed = {ARTIFACT_PDF, ARTIFACT_HTML, ARTIFACT_FIRSTFRAME, ARTIFACT_THUMB}
-    if kind not in allowed:
-        raise ValueError(f"非法派生产物类型: {kind!r}")
-    return f"{preview_key_prefix(sha256_hex)}/{kind}"
-
-
-def is_preview_object_key(key: str | None) -> bool:
-    """是否派生命名空间下的键（含 `files/<uid>/previews/...` 投递别名）。"""
-    if not isinstance(key, str) or not key:
-        return False
-    return key.startswith(PREVIEW_PREFIX) or "/previews/" in key
-
-
-def resolve_card_preview_key(row: dict[str, Any]) -> str | None:
-    """纯函数：卡片该签哪把 key（被 agent_file 投影层调用）。
-
-    PDF / 图片 / 音频：原件 key 原生可看，不动；
-    Office / 视频：只有 extra.preview_key 指向派生件时才返回，否则 None
-    ⇒ build_card 置 download_only=True、preview_url=None（不编造）。
-    """
-    kind = str(row.get("file_kind") or row.get("content_type") or "").lower()
-    cos_key = row.get("cos_key")
-    if kind in (KIND_PDF, KIND_IMAGE, KIND_AUDIO):
-        return cos_key if isinstance(cos_key, str) and cos_key else None
-    extra = row.get("extra") if isinstance(row.get("extra"), dict) else {}
-    derived = extra.get("preview_key")
-    return derived if is_preview_object_key(derived) else None
-
-
-# ── HTML 脱敏 ───────────────────────────────────────────────────────────────
+# ── HTML 脱敏（key 布局已迁 app.ports.preview_keys，见上方 re-export）───────
 _DROP_BLOCK_TAGS = frozenset(
     {"script", "style", "iframe", "object", "embed", "form", "svg", "math", "template"}
 )

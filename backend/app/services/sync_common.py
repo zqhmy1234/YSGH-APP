@@ -5,27 +5,12 @@
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
+
+from app.ports.text_extract import parse_ts as parse_ts  # A1 收编：显式 re-export（实现已在 L2）
 
 # 软删除墓碑字段名（B4-2：entity 级墓碑）
 TOMBSTONE_FIELD = "*"
-
-
-def parse_ts(value: str | None) -> datetime | None:
-    """ISO 时间串 → aware datetime
-
-    naive 时间（无时区）统一视为 UTC（审查 P1-01：此前 naive 与 DB aware
-    updated_at 比较抛 TypeError → 500）。
-    """
-    if not value:
-        return None
-    try:
-        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return dt
 
 
 def lww_wins(server_ts: datetime, client_ts: datetime) -> bool:

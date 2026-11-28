@@ -634,6 +634,53 @@
         }
       }
     },
+    "/api/v1/contents/upload-file": {
+      "post": {
+        "tags": [
+          "contents"
+        ],
+        "summary": "Upload File",
+        "description": "多类型文件中转上传（原件 → storage → contents → 管线 → 检索）。\n\nmultipart 表单：\n  file: 任意清单内类型文件（魔数为准，扩展名/content-type 仅辅助）\n  meta: JSON {remark, source, taken_at, extra, client_generated_id}\n        —— remark 建议带人物/时间/情绪，供无正文类型入检索\n\n失败语义：魔数不符 422 CONTENT_006（含\"魔数\"）；超该类上限 413 CONTENT_007\n（含\"上限\"）；meta 非法/source 非法/taken_at 非法 422 CONTENT_005。\n不静默失败、不编造 URL。",
+        "operationId": "upload_file_api_v1_contents_upload_file_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_file_api_v1_contents_upload_file_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ContentOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/contents/{content_id}/favorite": {
       "post": {
         "tags": [
@@ -7804,6 +7851,26 @@
         ],
         "title": "Body_upload_chunk_post_api_v1_upload_chunk_post"
       },
+      "Body_upload_file_api_v1_contents_upload_file_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "meta": {
+            "type": "string",
+            "maxLength": 16384,
+            "title": "Meta",
+            "default": "{}"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_file_api_v1_contents_upload_file_post"
+      },
       "Body_upload_photo_api_v1_contents_upload_post": {
         "properties": {
           "file": {
@@ -8681,7 +8748,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^(photos|voice|thumbnails|wechat)/"
+                "pattern": "^(photos|voice|thumbnails|wechat|files|previews)/"
               },
               {
                 "type": "null"
@@ -8694,7 +8761,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^(photos|voice|thumbnails|wechat)/"
+                "pattern": "^(photos|voice|thumbnails|wechat|files|previews)/"
               },
               {
                 "type": "null"
@@ -9086,6 +9153,39 @@
               }
             ],
             "title": "Ai Description"
+          },
+          "mime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mime"
+          },
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Name"
+          },
+          "file_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Kind"
           }
         },
         "type": "object",
@@ -11226,7 +11326,7 @@
               "enforced"
             ],
             "title": "Sensitivity Mode",
-            "default": "observation"
+            "default": "enforced"
           }
         },
         "type": "object",

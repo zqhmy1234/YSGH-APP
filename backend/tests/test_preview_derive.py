@@ -467,56 +467,59 @@ def test_previews_key_ticket_bound_to_signer(monkeypatch):
 # ── 必测 11：上传成功后调 enqueue_preview；入队失败不影响 200/返回体 ────────────
 def _call_upload_file(monkeypatch, *, preview_impl):
     from app.api.contents import file_upload as upload_mod
+    from app.ports.file_intake import IntakeReceipt
     from app.services.file_kinds import SNIFF_OK, SniffResult
 
     class FakeDB:
-        def add(self, row):
-            return None
+        """端点只用 db.get(Content, id) 回读刚写入的行做回执投影。"""
 
-        def commit(self):
-            return None
+        def get(self, model, key):
+            return SimpleNamespace(id=key)
 
-        def refresh(self, row):
-            return None
+    class FakeIntake:
+        """A1：持久化编排已搬进 FileIntakePort，注入替身即可（无需真存储/真库）。"""
 
-        def rollback(self):
-            return None
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
 
-        def execute(self, *a, **k):
-            return self
-
-    class FakeBackend:
-        def put_object(self, key, data):
-            return None
-
-        def get_object(self, key):
-            return b""
+        def store_and_enqueue(self, user_id, data, filename, kind, mime, text, meta):
+            self.calls.append(
+                {
+                    "user_id": user_id,
+                    "filename": filename,
+                    "kind": kind,
+                    "mime": mime,
+                    "text": text,
+                    "meta": dict(meta),
+                }
+            )
+            return IntakeReceipt(
+                content_id="11111111-1111-4111-8111-111111111111",
+                cos_key=f"files/{user_id}/fake.docx",
+                file_kind=kind,
+                mime=mime,
+                text=text,
+            )
 
     sentinel = {"content_id": "sentinel"}
+    intake = FakeIntake()
     monkeypatch.setattr(upload_mod, "_read_upload_bounded", lambda f, n: (b"fake", KIND_OFFICE))
     monkeypatch.setattr(
         upload_mod, "sniff_and_check",
         lambda data, name, size=None: SniffResult(True, KIND_OFFICE, "", SNIFF_OK),
     )
     monkeypatch.setattr(upload_mod, "build_search_text", lambda *a, **k: "正文")
-    monkeypatch.setattr(upload_mod, "get_storage_backend", FakeBackend)
-    def noop(*args, **kwargs):
-        return None
-
-    monkeypatch.setattr(upload_mod, "log_content_created", noop)
-    monkeypatch.setattr(upload_mod, "enqueue_unique", noop)
     monkeypatch.setattr(upload_mod, "_to_out", lambda row: sentinel)
     # file_upload 在函数体内局部 import enqueue_preview，打桩打在源模块上
     from app.workers import preview_job
 
     monkeypatch.setattr(preview_job, "enqueue_preview", preview_impl)
-    memory = SimpleNamespace(write=lambda *a, **k: SimpleNamespace(reason=""))
     user = SimpleNamespace(id="11111111-1111-4111-8111-111111111111")
     return upload_mod.upload_file(
         file=SimpleNamespace(filename="a.docx", file=None),
         meta="{}",
         db=FakeDB(),
-        memory=memory,
+        intake=intake,
         user=user,
     )
 
@@ -574,11 +577,11 @@ def test_real_signer_preview_ttl_is_300_seconds(monkeypatch):
             captured.update(key=key, user_id=user_id, ttl=ttl, disposition=content_disposition)
             return "https://sig/preview"
 
-    # agent_file.py 在 import 时就把函数绑到本模块（from ... import get_storage_backend），
-    # 必须 patch 它自己的引用，patch storage 模块无效。
-    monkeypatch.setattr(agent_file, "get_storage_backend", FakeBackend)
+    # A1（2026-11-28）：签票能力经 L2 `StoragePort` 注入（`_signers(user_id, storage)`），
+    # 端点不再持 `get_storage_backend` 引用；这里把假后端包进真实适配器验证委托链。
+    from app.infra.storage import StorageBackendAdapter
 
-    preview, _download = agent_file._signers("user-a")
+    preview, _download = agent_file._signers("user-a", StorageBackendAdapter(FakeBackend()))
     # 派生键（正是此前被覆盖成 86400 的那条路径）
     preview(f"{PREVIEW_PREFIX}{_SHA16}/pdf", 300)
     assert captured["ttl"] == 300, "派生键预览票必须是 5 分钟"

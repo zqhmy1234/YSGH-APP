@@ -16,6 +16,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from app.infra.storage import StorageBackendAdapter
 from app.services.file_cards import (
     DOWNLOAD_TTL,
     PREVIEW_TTL,
@@ -240,8 +241,12 @@ def _collection(owner: str) -> SimpleNamespace:
     return SimpleNamespace(id=12, user_id=owner)
 
 
-def _make_client(db: _FakeDb):
-    """构建最小 FastAPI app，覆盖 get_db / agent_service_user 为固定身份 A。"""
+def _make_client(db: _FakeDb, storage=None):
+    """构建最小 FastAPI app，覆盖 get_db / agent_service_user 为固定身份 A。
+
+    A1（2026-11-28）：签票走 L2 `StoragePort`（`Depends(get_storage_port)`），
+    传 `storage` 即以 `dependency_overrides` 注入假端口，不再 patch 模块属性。
+    """
     pytest.importorskip("fastapi")
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -251,6 +256,7 @@ def _make_client(db: _FakeDb):
         from app.api.contents.serializers import router
         from app.api.deps import agent_service_user
         from app.db.session import get_db
+        from app.infra.storage import get_storage_port
     except Exception as exc:  # 环境缺依赖 → 明确 skip，不伪装通过
         pytest.skip(f"端点依赖不可用：{exc}")
 
@@ -261,6 +267,8 @@ def _make_client(db: _FakeDb):
     app.include_router(router)
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[agent_service_user] = lambda: SimpleNamespace(id=FAKE_USER_A)
+    if storage is not None:
+        app.dependency_overrides[get_storage_port] = lambda: storage
     return TestClient(app)
 
 
@@ -285,17 +293,16 @@ class TestFileCardAuthz:
         assert data["status"] == "not_found" and data["items"] == []
 
     @pytest.mark.integration
-    def test_signing_failure_is_unavailable_without_url(self, monkeypatch) -> None:
+    def test_signing_failure_is_unavailable_without_url(self) -> None:
         db = _FakeDb(contents={"11111111-1111-4111-8111-111111111111": _content(FAKE_USER_A)})
-        client = _make_client(db)
 
         class BrokenBackend:
             def get_download_url(self, *args, **kwargs):
                 raise RuntimeError("COS down")
 
-        import app.api.contents.agent_file as af
+        from app.infra.storage import StorageBackendAdapter
 
-        monkeypatch.setattr(af, "get_storage_backend", BrokenBackend)
+        client = _make_client(db, storage=StorageBackendAdapter(BrokenBackend()))
         resp = client.get("/api/v1/contents/agent/file", params={"content_id": "11111111-1111-4111-8111-111111111111"})
         assert resp.status_code == 200
         data = resp.json()["data"]
@@ -450,13 +457,10 @@ class TestC2BackendRequery:
     """后端按当前 user 自己查收藏拼 Markdown，agent 字节一律不信。"""
 
     @pytest.mark.integration
-    def test_injected_markdown_field_is_rejected_by_schema(self, monkeypatch) -> None:
+    def test_injected_markdown_field_is_rejected_by_schema(self) -> None:
         backend = _RecordingBackend()
         db = _C2Db([_collection_row(FAKE_USER_A, 1)])
-        client = _make_client(db)
-        import app.api.contents.agent_file as af
-
-        monkeypatch.setattr(af, "get_storage_backend", lambda: backend)
+        client = _make_client(db, storage=StorageBackendAdapter(backend))
         resp = client.post(
             "/api/v1/contents/agent/export",
             json={"markdown": "伪造的全量敏感记忆", "scope": "all"},
@@ -465,7 +469,7 @@ class TestC2BackendRequery:
         assert backend.puts == {}, "agent 塞的字节绝不能落存储"
 
     @pytest.mark.integration
-    def test_export_only_contains_current_users_collections(self, monkeypatch, caplog) -> None:
+    def test_export_only_contains_current_users_collections(self, caplog) -> None:
         import logging
 
         backend = _RecordingBackend()
@@ -473,10 +477,7 @@ class TestC2BackendRequery:
             _collection_row(FAKE_USER_A, 1, content="仅A可见正文"),
             _collection_row(FAKE_USER_B, 2, title="别人的收藏", content="他人敏感正文"),
         ])
-        client = _make_client(db)
-        import app.api.contents.agent_file as af
-
-        monkeypatch.setattr(af, "get_storage_backend", lambda: backend)
+        client = _make_client(db, storage=StorageBackendAdapter(backend))
         with caplog.at_level(logging.INFO):
             resp = client.post("/api/v1/contents/agent/export", json={"scope": "all"})
 
@@ -494,29 +495,23 @@ class TestC2BackendRequery:
         assert "他人敏感正文" not in caplog.text and "https://sig/" not in caplog.text
 
     @pytest.mark.integration
-    def test_empty_collections_return_422_no_link(self, monkeypatch) -> None:
+    def test_empty_collections_return_422_no_link(self) -> None:
         backend = _RecordingBackend()
         db = _C2Db([])  # 当前用户没有收藏
-        client = _make_client(db)
-        import app.api.contents.agent_file as af
-
-        monkeypatch.setattr(af, "get_storage_backend", lambda: backend)
+        client = _make_client(db, storage=StorageBackendAdapter(backend))
         resp = client.post("/api/v1/contents/agent/export", json={})
         assert resp.status_code == 422
         assert resp.json()["details"]["status"] == "empty", "G3 依赖此信号区分空收藏与其它 422"
         assert backend.puts == {} and backend.signs == []
 
     @pytest.mark.integration
-    def test_put_object_failure_maps_to_file_001_503(self, monkeypatch) -> None:
+    def test_put_object_failure_maps_to_file_001_503(self) -> None:
         from app.services.external.storage import StorageError
 
         backend = _RecordingBackend()
         backend.put_error = StorageError("COS_PUT_FAILED", "down", retryable=True)
         db = _C2Db([_collection_row(FAKE_USER_A, 1)])
-        client = _make_client(db)
-        import app.api.contents.agent_file as af
-
-        monkeypatch.setattr(af, "get_storage_backend", lambda: backend)
+        client = _make_client(db, storage=StorageBackendAdapter(backend))
         resp = client.post("/api/v1/contents/agent/export", json={"scope": "all"})
         assert resp.status_code == 503
         assert resp.json()["code"] == "FILE_001"
