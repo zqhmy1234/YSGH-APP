@@ -187,7 +187,7 @@ def self_check(db, records: list[tuple[str, str, str, str]]) -> dict:
     ⚠️ 这测的是「链路可用性」，**不是门禁达标** —— 用自己的句子搜自己属最简单情形。
     """
     from app.schemas.search import SearchQuery
-    from app.services.rag import search
+    from app.domain.search import search  # SearchPort 切片后：rag 已退役，实现迁至 L1
 
     hit_top1 = 0
     hit_top3 = 0

@@ -227,8 +227,8 @@ def _probe_caption_cache() -> dict:
     import hashlib
     import tempfile
 
+    from app.domain.search import image as img_mod  # SearchPort 切片后：rag 已退役，实现迁至 L1
     from app.services.external import dashscope as ds_mod
-    from app.services.rag import image as img_mod
 
     calls = {"n": 0}
 
