@@ -136,9 +136,7 @@ def test_record_tool_403_gives_rejected_and_hint(monkeypatch):
 
 
 def test_record_tool_422_gives_invalid_hint(monkeypatch):
-    monkeypatch.setattr(
-        pt, "get_backend_client", lambda: _FakeClient(error=bc.BackendContractError("contract_422"))
-    )
+    monkeypatch.setattr(pt, "get_backend_client", lambda: _FakeClient(error=bc.BackendContractError("contract_422")))
     out = _invoke(pt.record_person, {"display_name": "三舅", "closeness": 99})
     assert out["status"] == "rejected"
     assert out["reason"] == "参数不合法"
@@ -148,9 +146,7 @@ def test_record_tool_422_gives_invalid_hint(monkeypatch):
 
 
 def test_record_tool_maps_six_dimensions_and_generates_key(monkeypatch):
-    fake = _FakeClient(
-        response=bc.BackendResponse(200, {"person_id": "p-2", "effective_state": "在世但疏远"})
-    )
+    fake = _FakeClient(response=bc.BackendResponse(200, {"person_id": "p-2", "effective_state": "在世但疏远"}))
     monkeypatch.setattr(pt, "get_backend_client", lambda: fake)
     out = _invoke(
         pt.record_person,
@@ -216,6 +212,6 @@ def test_two_tools_registered_in_single_source():
     from agents.agent import _TOOL_LIST
 
     names = [getattr(item, "name", "") for item in _TOOL_LIST()]
-    assert len(names) == 15  # D1 find_file 纳入后 14→15
+    assert len(names) == 16  # D1 find_file 14→15；C2 export_knowledge_collections 15→16
     assert "list_persons" in names
     assert "record_person" in names

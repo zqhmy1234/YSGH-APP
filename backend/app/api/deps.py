@@ -2,6 +2,7 @@
 + 共享归属校验 loader（波D ②：按 id 取本人实体的统一入口）
 + 服务间调用鉴权（W2 检索升级 · 2026-10-06）
 """
+import hashlib
 import logging
 import secrets
 import uuid
@@ -14,7 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
+from app.core.config import resolve_agent_inbound_token, settings
 from app.core.errors import (
     ERR_AUTH_001,
     ERR_AUTH_005,
@@ -134,38 +135,57 @@ _HDR_CARE_AUTH = "X-CareScheduler-Token"
 _HDR_CARE_USER = "X-Care-Target-User-Id"
 
 
+def _token_fingerprint(token: str) -> str:
+    """token 指纹（sha256 前 16 位）——审计只记它，绝不落明文令牌。"""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+
+
+def _audit_obo(request: Request, token: str, user_id: str) -> None:
+    """OBO 代执行审计（2026-11-27 审计修复）：谁/何时/用哪把 token/代理哪个 user。
+
+    `X-On-Behalf-Of` 是**明文头**，任何拿到入站 token 的调用方都能填任意 user_id。
+    token 本身不能记日志，故记 16 位指纹（同一把 token 可关联、无法还原）。
+    删除收藏 / 导出等高敏动作由 agent_file 端点另记结构化审计（含 request_id）。
+    """
+    _logger.info(
+        "AGENT_OBO_AUDIT user_id=%s token_fp=%s path=%s method=%s request_id=%s at=%s",
+        user_id,
+        _token_fingerprint(token),
+        getattr(getattr(request, "url", None), "path", ""),
+        getattr(request, "method", ""),
+        getattr(getattr(request, "state", None), "request_id", "") or "",
+        datetime.now(UTC).isoformat(),
+    )
+
+
 def agent_service_user(
     request: Request,
     db: Session = Depends(get_db),
 ) -> User:
-    """以「服务间共享密钥 + 代执行用户」的方式解析出一个 User（agent 检索专用）。
+    """以「入站共享密钥 + 代执行用户」的方式解析出一个 User（agent 服务间专用）。
 
-    ## 为什么需要这条独立通道
+    ## 密钥方向隔离（2026-11-27 审计修复）
 
-    agent 服务按设计**不持有用户登录态**（`config.py:62-63`：客户端只认本后端的
-    JWT，user_id 由本后端反代注入）。于是 agent 要复用 backend 的 RAG 检索时，
-    拿不到任何用户的 JWT —— 而检索端点必须按 user_id 隔离。既有配置里
-    `agent_service_token` 是 backend→agent 方向的共享密钥（出站），本依赖把它
-    反向消费一次，形成双向互信：**同一把密钥、两个方向**，零新增配置。
+    `agent_service_token` 是 backend→agent 的**出站**密钥；本依赖是 agent→backend
+    的**入站**面，故优先读独立的 `agent_service_token_inbound`。未配置时回退旧密钥
+    保持向后兼容（启动日志已 WARN，见 core/config.py），**旧调用方无需改动**。
+    这与 `care_scheduler_token` 的"刻意不复用"纪律终于一致。
 
     ## 三个安全决定
 
-    1. **fail-closed**：`agent_service_token` 为空（本地未配置）⇒ 503 拒绝，
-       **绝不**像 agent 侧的 `X-Agent-Token` 那样本地放行。理由：这是 backend 的
-       入站面，是安全边界；一旦放行，任何知道端点的人都能以任意 user_id 检索
-       他人记忆。dev 想用这条通道，就把两个服务的 token 配成同一个值。
-    2. **恒定时间比较**（`secrets.compare_digest`）：令牌比对不能给时序侧信道留口子。
-    3. **代执行用户必须真实存在且未冻结**：与 `get_current_user` 的校验完全同构
-       （`status != 1` 拒绝），不存在"拿一个编造的 user_id 就能查"的路径。
+    1. **fail-closed**：两把密钥都为空 ⇒ 503 拒绝，**绝不**本地放行。
+    2. **恒定时间比较**（`secrets.compare_digest`）：令牌比对不给时序侧信道留口子。
+    3. **代执行用户必须真实存在且未冻结**，且每次成功代执行都留 OBO 审计
+       （token 指纹 + user_id + 时间 + 路径 + request_id），明文 token 绝不落日志。
 
     ## 使用范围（刻意收窄）
 
-    只挂在 `POST /api/v1/search/agent`（`include_in_schema=False`，不入 OpenAPI）。
+    只挂在服务间端点（`include_in_schema=False`，不入 OpenAPI）。
     **不要**挂到全局依赖——这条通道能以任意用户身份行事，暴露面必须最小。
     """
-    expected = settings.agent_service_token
+    expected = resolve_agent_inbound_token(settings)
     if not expected:
-        raise ApiError(ERR_AUTH_005, "服务间通道未配置（agent_service_token 为空）", http=503)
+        raise ApiError(ERR_AUTH_005, "服务间通道未配置（入站 token 为空）", http=503)
 
     provided = request.headers.get(_HDR_AGENT_AUTH) or ""
     if not provided or not secrets.compare_digest(provided, expected):
@@ -179,6 +199,7 @@ def agent_service_user(
     user = db.get(User, user_id)
     if user is None or user.status != 1:
         raise ApiError(ERR_AUTH_001, "代理用户不存在或已冻结", http=401)
+    _audit_obo(request, provided, str(user.id))
     return user
 
 

@@ -173,3 +173,65 @@ def is_active_memory(row: dict[str, Any] | None) -> bool:
     if not row:
         return False
     return row.get("valid_to") is None and not row.get("superseded_by")
+
+
+def build_collection_markdown(rows: list[dict[str, Any]]) -> str:
+    """C2 后端权威拼装：按 content_type 分组拼 Markdown（标题/来源/正文/主题）。
+
+    与 agent 侧 `tools.file_tools.build_collection_markdown` **逐字同格式**，但数据源
+    换成 backend 自己按当前 user 查出的 knowledge_collections —— 不读 memories/
+    sensitive 等敏感表，也不信任 agent 送来的任何字节。空列表直接抛错（不给链接）。
+    """
+    if not rows:
+        raise ValueError(EMPTY_MARKDOWN_MESSAGE)
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        kind = str(row.get("content_type") or "其他")
+        grouped.setdefault(kind, []).append(row)
+
+    lines: list[str] = ["# 我的收藏", ""]
+    for kind, items in grouped.items():
+        lines.append(f"## {kind}")
+        lines.append("")
+        for item in items:
+            lines.append(f"### {item.get('title') or '（无标题）'}")
+            source = str(item.get("source") or "").strip()
+            if source:
+                lines.append(f"- 来源：{source}")
+            topics = item.get("topics")
+            if isinstance(topics, list) and topics:
+                lines.append("- 主题：" + "、".join(str(t) for t in topics))
+            lines.append("")
+            lines.append(str(item.get("content") or "").strip())
+            lines.append("")
+        lines.append("")
+    return "\n".join(lines).strip() + "\n"
+
+
+def escape_like(value: str) -> str:
+    """把用户输入里的 LIKE 通配符当字面量（配合 ilike(..., escape='\\\\')）。
+
+    不转义时 `%` 匹配任意串、`_` 匹配任意单字符，搜索"100%"会命中全部记录——
+    既是语义 bug 也是可控的越界枚举面。反斜杠要先转义，否则会吃掉后面的转义符。
+    """
+    text = str(value or "")
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def attachment_filename(name: str | None) -> str:
+    """导出票 Content-Disposition 文件名：NFKC + ASCII 安全化，防响应头注入。
+
+    只保留 ASCII 字母数字与 `.` `_` `-`；中文/空格/路径分隔符/引号/CRLF 一律
+    降级为下划线。取末段 basename 防目录穿越；空/纯占位回落 `download`。
+    """
+    raw = unicodedata.normalize("NFKC", str(name or "收藏"))
+    base = raw.replace("\\", "/").split("/")[-1].strip() or "collection"
+    safe = "".join(
+        ch if (ch.isascii() and (ch.isalnum() or ch in "._-")) else "_" for ch in base
+    )[:120]
+    # 全是不可读占位（如纯中文名）时回落 download；否则保留原扩展名
+    # （下载票要 abc.pdf 而不是 abc.pdf.md，导出票本身已是 .md）。
+    if not safe or set(safe) <= {".", "_"}:
+        return "download"
+    return safe

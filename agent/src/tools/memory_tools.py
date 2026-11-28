@@ -190,9 +190,7 @@ def _entry_id_for(content: str, user_id: str, message_id: str) -> str:
     同一条用户消息上的多次 save（模型重试）得到同一个 entry_id，backend 按
     entry_id 幂等；同一句话在不同消息里说出则是两条独立记忆（不误合并）。
     """
-    digest = hashlib.sha256(
-        f"{user_id}|{message_id}|{_norm(content)[:DEDUP_PREFIX_LEN]}".encode()
-    ).hexdigest()[:12]
+    digest = hashlib.sha256(f"{user_id}|{message_id}|{_norm(content)[:DEDUP_PREFIX_LEN]}".encode()).hexdigest()[:12]
     return f"m_{digest}"
 
 
@@ -263,13 +261,18 @@ def _related_from_entries(
         overlap = sum(1 for t in topic_set if t and t in text)
         if not overlap and topics:
             continue
-        scored.append((overlap, {
-            "id": eid,
-            "entry_id": eid,
-            "content": text,
-            "summary": item.get("summary") or "",
-            "created_at": item.get("valid_from") or item.get("recorded_at"),
-        }))
+        scored.append(
+            (
+                overlap,
+                {
+                    "id": eid,
+                    "entry_id": eid,
+                    "content": text,
+                    "summary": item.get("summary") or "",
+                    "created_at": item.get("valid_from") or item.get("recorded_at"),
+                },
+            )
+        )
     scored.sort(key=lambda pair: (-pair[0], str(pair[1].get("created_at") or "")), reverse=False)
     return [_jsonable(item) for _, item in scored[: max(0, min(limit, 3))]]
 
@@ -1147,6 +1150,7 @@ def get_recent_memories(days: int = 7, limit: int = 20) -> str:
                 "confidence": item.get("confidence"),
             }
         )
+
     def _sort_key(m: dict[str, Any]) -> datetime:
         return _parse_dt(m.get("recorded_at")) or _parse_dt(m.get("valid_from")) or datetime.min.replace(tzinfo=UTC)
 
@@ -1525,8 +1529,14 @@ def save_knowledge_collection(
             ensure_ascii=False,
         )
     except APIError as e:
-        logger.error(f"保存知识收藏失败: {e.message}")
-        raise Exception(f"保存知识收藏失败: {e.message}") from e
+        # 2026-11-28（G3）：原先 `raise Exception(e.message)` 让模型只看到
+        # "Exception"、丢失三态语义，还可能触发重试。改为与 BackendError 分支
+        # 同款的结构化失败返回；异常原文（含 DSN/路径）只进日志不进 LLM 上下文。
+        logger.error("保存知识收藏失败: %s", e.message)
+        return json.dumps(
+            {"success": False, "message": "收藏服务暂不可用，请如实告知用户稍后再试"},
+            ensure_ascii=False,
+        )
 
 
 @tool

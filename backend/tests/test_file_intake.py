@@ -24,6 +24,12 @@ from xml.sax.saxutils import escape
 
 import app.services.file_kinds as fk
 import pytest
+from app.services.file_extract import (
+    _zip_text,
+    extract_office_text,
+    extract_pdf_text_with_status,
+    extract_text_with_status,
+)
 from app.services.file_kinds import (
     KIND_AUDIO,
     KIND_IMAGE,
@@ -510,3 +516,387 @@ def test_upload_endpoint_and_search_memories_for_sensitive_file() -> None:
             "体检报告_敏感" in str(hit) or "李桂芳" in str(hit)
             for hit in result["hits"] + result.get("summaries", [])
         ), result
+
+
+# ── 差距 6/7：生产抽取路径（pypdf / python-docx / openpyxl / python-pptx）──
+def _cid_pdf(*, tounicode: bool) -> bytes:
+    """Type0/CID 字体 PDF：<0001> Tj；可选 ToUnicode CMap 映射到「李」。"""
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        ArrayObject,
+        DecodedStreamObject,
+        DictionaryObject,
+        NameObject,
+        NumberObject,
+        TextStringObject,
+    )
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=300, height=300)
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 12 Tf 72 150 Td <0001> Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type0"),
+            NameObject("/BaseFont"): NameObject("/TestCID"),
+            NameObject("/Encoding"): NameObject("/Identity-H"),
+        }
+    )
+    cid_font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/CIDFontType2"),
+            NameObject("/BaseFont"): NameObject("/TestCID"),
+            NameObject("/CIDSystemInfo"): DictionaryObject(
+                {
+                    NameObject("/Registry"): TextStringObject("Adobe"),
+                    NameObject("/Ordering"): TextStringObject("Identity"),
+                    NameObject("/Supplement"): NumberObject(0),
+                }
+            ),
+        }
+    )
+    font[NameObject("/DescendantFonts")] = ArrayObject([writer._add_object(cid_font)])
+    if tounicode:
+        cmap = DecodedStreamObject()
+        cmap.set_data(
+            b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+            b"1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+            b"1 beginbfchar\n<0001> <674E>\nendbfchar\nendcmap\n"
+            b"CMapName currentdict /CMap defineresource pop\nend\nend"
+        )
+        font[NameObject("/ToUnicode")] = writer._add_object(cmap)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})}
+    )
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+@pytest.mark.unit
+def test_cid_pdf_without_tounicode_returns_empty_not_mojibake() -> None:
+    """差距6：CID 无 ToUnicode，宁可空正文 + 状态标记，也不输出乱码。"""
+    from app.services.file_extract import extract_pdf_text_with_status
+
+    text, status = extract_pdf_text_with_status(_cid_pdf(tounicode=False))
+    assert text == "", f"CID 无 ToUnicode 不得输出乱码: {text!r}"
+    assert status == "cid_without_tounicode"
+
+
+@pytest.mark.unit
+def test_cid_pdf_with_tounicode_extracts_real_chinese() -> None:
+    """差距6：有 ToUnicode 时 pypdf 正确还原中文（不是 UTF-8 乱码）。"""
+    from app.services.file_extract import extract_pdf_text_with_status
+
+    text, status = extract_pdf_text_with_status(_cid_pdf(tounicode=True))
+    assert "李" in text, text
+    assert status == "extracted"
+
+
+@pytest.mark.unit
+def test_encrypted_pdf_marks_status_and_yields_no_body() -> None:
+    """差距6：加密 PDF 返回空 + 状态标记，不编造正文。"""
+    from app.services.file_extract import extract_pdf_text_with_status
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.encrypt("secret")
+    buf = io.BytesIO()
+    writer.write(buf)
+    text, status = extract_pdf_text_with_status(buf.getvalue())
+    assert text == "" and status == "encrypted"
+
+
+@pytest.mark.unit
+def test_scanned_pdf_empty_text_layer_is_marked() -> None:
+    """差距6：无文本层（扫描件）返回空 + 状态标记，不编造正文。"""
+    from app.services.file_extract import extract_pdf_text_with_status
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    buf = io.BytesIO()
+    writer.write(buf)
+    text, status = extract_pdf_text_with_status(buf.getvalue())
+    assert text == "" and status == "empty_text_layer"
+
+
+@pytest.mark.unit
+def test_pypdf_absent_falls_back_to_manual_bt_et(monkeypatch) -> None:
+    """差距6：pypdf 未安装时手写 BT/ET 降级仍抽出正文（CI 零依赖）。"""
+    import app.services.file_extract as fe
+
+    monkeypatch.setattr(fe, "_load_pdf_reader", lambda: None)
+    text, _status = fe.extract_pdf_text_with_status(_pdf_bytes(PDF_TEXT))
+    assert "李桂芳" in text
+
+
+@pytest.mark.unit
+def test_xlsx_date_cell_formatted_by_openpyxl() -> None:
+    """差距7：openpyxl 把日期序列号还原成可读日期，手写路径只有数字。"""
+    from datetime import datetime
+
+    from app.services.file_extract import extract_office_text
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    workbook.active["A1"] = datetime(2026, 9, 3)  # noqa: DTZ001 —— Excel 单元格无时区概念
+    workbook.active["B1"] = "李桂芳"
+    buf = io.BytesIO()
+    workbook.save(buf)
+    text = extract_office_text(buf.getvalue(), "家庭账本.xlsx")
+    assert "2026-09-03" in text, text
+    assert "李桂芳" in text
+
+
+@pytest.mark.unit
+def test_pptx_speaker_notes_extracted() -> None:
+    """差距7：python-pptx 读取备注页，手写路径漏掉。"""
+    from app.services.file_extract import extract_office_text
+    from pptx import Presentation
+
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    slide.shapes.add_textbox(0, 0, 100, 100).text_frame.text = "小满表演正文"
+    slide.notes_slide.notes_text_frame.text = "李桂芳在台下很骄傲"
+    buf = io.BytesIO()
+    presentation.save(buf)
+    text = extract_office_text(buf.getvalue(), "家长会.pptx")
+    assert "小满表演正文" in text and "李桂芳在台下很骄傲" in text, text
+
+
+@pytest.mark.unit
+def test_docx_footnote_comment_textbox_extracted() -> None:
+    """差距7：脚注/批注/文本框也进正文（手写 ElementTree 只认 w:t）。"""
+    from app.services.file_extract import extract_office_text
+
+    document_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body><w:p><w:r><w:t>正文内容</w:t></w:r></w:p>"
+        "<w:p><w:r><w:pict><v:shape xmlns:v=\"urn:schemas-microsoft-com:vml\">"
+        '<w:txbxContent><w:p><w:r><w:t>文本框内容</w:t></w:r></w:p></w:txbxContent>'
+        "</v:shape></w:pict></w:r></w:p></w:body></w:document>"
+    )
+    footnotes_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:footnote><w:p><w:r><w:t>脚注内容</w:t></w:r></w:p></w:footnote></w:footnotes>'
+    )
+    comments_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:comment><w:p><w:r><w:t>批注内容</w:t></w:r></w:p></w:comment></w:comments>'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", document_xml)
+        zf.writestr("word/footnotes.xml", footnotes_xml)
+        zf.writestr("word/comments.xml", comments_xml)
+        zf.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types/>')
+    text = extract_office_text(buf.getvalue(), "体检报告.docx")
+    for marker in ("正文内容", "文本框内容", "脚注内容", "批注内容"):
+        assert marker in text, (marker, text)
+
+
+@pytest.mark.unit
+def test_ooxml_fallback_without_libraries(monkeypatch) -> None:
+    """差距7：三个可选库缺失时手写 ElementTree 抽取仍可用。"""
+    import app.services.file_extract as fe
+
+    monkeypatch.setattr(fe, "_load_docx_document", lambda: None)
+    monkeypatch.setattr(fe, "_load_pptx_presentation", lambda: None)
+    monkeypatch.setattr(fe, "_load_openpyxl_workbook", lambda: None)
+    assert "李桂芳" in fe.extract_office_text(_docx_bytes(DOCX_TEXT), "体检报告.docx")
+    assert "李桂芳" in fe.extract_office_text(_xlsx_bytes(XLSX_TEXT), "家庭账本.xlsx")
+
+
+# ── 差距 12/13：Protocol 处理器 + 抽取状态回执 ──────────────────────────
+@pytest.mark.unit
+def test_seven_handlers_are_protocol_instances_with_mount_points() -> None:
+    """差距12：7 个薄函数升级为 Protocol 类实例，保留 (db, content) -> str。"""
+    import app.services.file_handlers as handlers
+
+    classes = (
+        handlers.PdfHandler,
+        handlers.OfficeHandler,
+        handlers.TextFileHandler,
+        handlers.ImageHandler,
+        handlers.AudioHandler,
+        handlers.VideoHandler,
+        handlers.ZipHandler,
+    )
+    for handler_class in classes:
+        assert issubclass(handler_class, handlers.BaseFileHandler)
+        for method in ("extract", "thumbnail", "ocr", "passthrough"):
+            assert callable(getattr(handler_class, method, None)), (handler_class, method)
+        instance = handler_class()
+        # 本期未实现的挂载点返回 None，不抛异常影响主链路
+        assert instance.thumbnail(None, None, b"") is None
+        assert instance.ocr(None, None, b"") is None
+    for name in EXPECTED_HANDLERS.values():
+        instance = getattr(handlers, name)
+        assert callable(instance) and getattr(instance, "__name__", None) == name
+
+
+@pytest.mark.unit
+def test_extract_status_receipt_and_metadata_hint(monkeypatch) -> None:
+    """差距13：outcome 落 extra.extract_status；仅元数据时给可检索提示。"""
+    import app.services.file_handlers as handlers
+
+    monkeypatch.setattr(handlers, "_apply_ingest_hooks", lambda *_: None)
+
+    pdf = _FakeContent(KIND_PDF, "房产证.pdf", _pdf_bytes(PDF_TEXT))
+    monkeypatch.setattr(handlers, "_load_bytes", lambda _key: pdf.data)
+    assert handlers.handle_pdf(None, pdf) == "extracted"
+    assert pdf.extra["extract_status"] == "extracted"
+    assert "仅按文件名检索" not in (pdf.text or "")
+
+    image = _FakeContent(KIND_IMAGE, "妈的近照.jpg", b"")
+    monkeypatch.setattr(handlers, "_load_bytes", lambda _key: b"")
+    assert handlers.handle_image(None, image) == "metadata_only"
+    assert image.extra["extract_status"] == "metadata_only"
+    assert image.extra["extract_detail"] == "empty_text_layer"
+    assert "仅按文件名检索" in (image.text or ""), "卡片/检索回执要提示只按文件名可搜"
+
+
+@pytest.mark.unit
+def test_markup_never_enters_search_text_or_handler_text(monkeypatch) -> None:
+    """QA 回归：4KB 之后的脚本既不能进检索文本，也不能进 handler 写库正文。"""
+    import app.services.file_handlers as handlers
+    from app.services.file_extract import build_search_text
+
+    payload = b"normal diary content. " * 400 + b"<html><script>alert('xss')</script></html>"
+    search = build_search_text(KIND_TEXT, payload, "日记.txt", file_name="日记.txt")
+    assert "<script" not in search and "alert" not in search, search
+
+    monkeypatch.setattr(handlers, "_apply_ingest_hooks", lambda *_: None)
+    content = _FakeContent(KIND_TEXT, "日记.txt", payload)
+    monkeypatch.setattr(handlers, "_load_bytes", lambda _key: content.data)
+    handlers.handle_text_file(None, content)
+    assert "<script" not in (content.text or "") and "alert" not in (content.text or "")
+
+
+@pytest.mark.unit
+def test_build_search_text_second_gate_drops_markup(monkeypatch) -> None:
+    """第二道闸：即便抽取层被改坏返回脚本正文，检索文本也必须滤掉。"""
+    import app.services.file_extract as fe
+
+    evil = "正常日记。<script>alert('xss')</script>"
+    monkeypatch.setattr(fe, "extract_text", lambda *_args, **_kwargs: evil)
+    result = fe.build_search_text(KIND_TEXT, b"anything", "日记.txt", file_name="日记.txt")
+    assert "<script" not in result and "alert" not in result, result
+    assert "日记.txt" in result, "元数据仍须可检索（只丢正文，不丢文件名）"
+
+
+def _pdf_with_script_text() -> bytes:
+    """生产形状 PDF：页文本层含 JS 字样（pypdf 可抽出）。"""
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=300, height=300)
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 12 Tf 72 150 Td (report <script>alert\\(1\\)</script>) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})}
+    )
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def _docx_with_script_text() -> bytes:
+    from docx import Document
+
+    document = Document()
+    document.add_paragraph("体检报告 <script>alert(1)</script>")
+    buf = io.BytesIO()
+    document.save(buf)
+    return buf.getvalue()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "kind, filename, builder, handler_name, raw_extractor",
+    [
+        (
+            KIND_PDF,
+            "报告.pdf",
+            _pdf_with_script_text,
+            "handle_pdf",
+            lambda d, n: extract_pdf_text_with_status(d)[0],
+        ),
+        (
+            KIND_OFFICE,
+            "报告.docx",
+            _docx_with_script_text,
+            "handle_office",
+            extract_office_text,
+        ),
+        (
+            KIND_ZIP,
+            "打包.zip",
+            lambda: _zip_bytes("备忘 <script>alert(1)</script>"),
+            "handle_zip",
+            lambda d, n: _zip_text(d),
+        ),
+    ],
+)
+def test_worker_path_never_writes_markup_into_content_text(
+    kind: str, filename: str, builder, handler_name: str, raw_extractor, monkeypatch
+) -> None:
+    """QA 回归：worker 异步重抽（PDF/DOCX/ZIP）不得把脚本写回 content.text。"""
+    import app.services.file_handlers as handlers
+
+    data = builder()
+    # 前置证据：原始抽取器确实能抽出脚本（守卫在更外层，否则本用例会假绿）
+    assert "<script" in raw_extractor(data, filename)
+
+    body, _detail = extract_text_with_status(kind, data, filename)
+    assert "<script" not in body, (kind, body)
+
+    content = _FakeContent(kind, filename, data)
+    monkeypatch.setattr(handlers, "_load_bytes", lambda _key, d=data: d)
+    monkeypatch.setattr(handlers, "_apply_ingest_hooks", lambda *_: None)
+    getattr(handlers, handler_name)(None, content)
+    assert "<script" not in (content.text or ""), (kind, content.text)
+    assert content.extra["extract_status"] == "metadata_only"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "text",
+    [
+        "血压 < 120，医生说正常",
+        "1 < 2 成立",
+        "配置节点 <node> 有效",
+        "页面显示 &lt;script&gt; 实体",
+        "比较符 <= 与箭头 -> 正常",
+        "onload 字样只是说明文字",
+    ],
+)
+def test_markup_guard_does_not_false_positive_on_plain_angle_brackets(text: str) -> None:
+    """QA 的 6 个合法含 '<' 文本：统一出口必须原样放行（不是宁杀错不放过）。"""
+    body, status = extract_text_with_status(KIND_TEXT, text.encode(), "备忘.txt")
+    assert body == text, (text, body)
+    assert status == "extracted"
+
+
+@pytest.mark.unit
+def test_chinese_cid_pdf_survives_unified_markup_guard() -> None:
+    """合法中文 PDF（ToUnicode）不得被统一守卫误清。"""
+    body, status = extract_text_with_status(KIND_PDF, _cid_pdf(tounicode=True), "体检报告.pdf")
+    assert "李" in body and status == "extracted", (body, status)

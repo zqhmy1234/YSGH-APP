@@ -21,7 +21,6 @@ import zipfile
 from pathlib import Path
 
 import pytest
-
 from app.services.file_extract import (
     MAX_EXTRACT_CHARS,
     _zip_text,
@@ -33,7 +32,6 @@ from app.services.file_extract import (
 )
 from app.services.file_kinds import (
     KIND_IMAGE,
-    KIND_OFFICE,
     KIND_PDF,
     KIND_ZIP,
     detect_file_kind,
@@ -59,7 +57,10 @@ def _pdf_with_body_and_js(js_payload: str, body: str = "normal report text") -> 
     return (
         b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /OpenAction "
         + f"<< /S /JavaScript /JS (app.alert('{js_payload}')) >> >>\nendobj\n".encode()
-        + f"2 0 obj\n<< /Length 60 >>\nstream\nBT /F1 12 Tf 72 720 Td ({body}) Tj ET\nendstream\nendobj\n%%EOF\n".encode()
+        + (
+            f"2 0 obj\n<< /Length 60 >>\nstream\nBT /F1 12 Tf 72 720 Td ({body}) "
+            "Tj ET\nendstream\nendobj\n%%EOF\n"
+        ).encode()
     )
 
 
@@ -137,11 +138,27 @@ class TestZipBomb:
         assert _zip_text(bomb) == "", "解压总量超上限必须拒绝抽取"
 
     def test_single_member_is_capped_not_fully_read(self) -> None:
+        # 夹具调整：高频重复字符压缩比上千倍，会被新的「压缩比>100:1」规则整包拒；
+        # 本用例只测单成员截断，改用低压缩比随机文本（断言不变）。
+        import random
+
+        alphabet = "中0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        # 固定种子只是测试夹具，非安全用途（ruff S311 豁免）
+        payload = "".join(random.Random(20261128).choices(alphabet, k=300 * 1024))  # noqa: S311
         bio = io.BytesIO()
         with zipfile.ZipFile(bio, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("big.txt", "中" * (300 * 1024))  # > 256KB 单成员上限
+            zf.writestr("big.txt", payload)  # > 256KB 单成员上限
         text = _zip_text(bio.getvalue())
         assert text and len(text) <= 256 * 1024 + 32, "单成员必须截断到上限内"
+
+    def test_high_ratio_member_is_rejected(self) -> None:
+        """差距8：压缩比 >100:1 的成员必须整包拒（Zip Bomb 典型形状）。"""
+        bio = io.BytesIO()
+        with zipfile.ZipFile(bio, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+            zf.writestr("bomb.txt", b"A" * (5 * 1024 * 1024))
+        bomb = bio.getvalue()
+        assert len(bomb) < 200_000, "确属高压缩比样本"
+        assert _zip_text(bomb) == "", "压缩比>100:1 必须拒绝抽取"
 
     def test_zip_bomb_still_accepted_at_intake_but_yields_no_body(self) -> None:
         """收件层按压缩后体积判定；炸弹压缩后很小会被收件，但抽取层必须兜住。"""
@@ -402,3 +419,194 @@ class TestPdfStructuralIntegrity:
         verdict = sniff_and_check(pdf, "正常报告.pdf")
         assert verdict.ok is True
         assert verdict.kind == "pdf"
+
+
+class TestStreamingIntake:
+    """差距 9/10/11：头部嗅探 + 按类上限流式读 + 入队失败补偿 + code 判状态码。"""
+
+    @staticmethod
+    def _module():
+        pytest.importorskip("fastapi")
+        pytest.importorskip("sqlalchemy")
+        import app.api.contents.file_upload as module
+
+        return module
+
+    def test_head_sniff_rejects_spoof_before_full_read(self) -> None:
+        module = self._module()
+
+        class CountingFile:
+            def __init__(self, payload: bytes) -> None:
+                self.buffer = io.BytesIO(payload)
+                self.calls: list[int] = []
+
+            def read(self, size: int = -1) -> bytes:
+                self.calls.append(size)
+                return self.buffer.read(size)
+
+        source = CountingFile(b"<html><script>alert(1)</script>" + b"x" * 1024)
+        with pytest.raises(module.ApiError) as caught:
+            module._read_upload_bounded(source, "伪装录音.amr")
+        assert caught.value.http == 422
+        assert source.calls == [module._SNIFF_BYTES], "头部嗅探即拒，不得继续读后续字节"
+
+    def test_oversized_text_is_413_and_read_stops_at_cap(self) -> None:
+        module = self._module()
+        payload = b"a" * (12 * 1024 * 1024)  # text 上限 10MB
+        source = io.BytesIO(payload)
+        with pytest.raises(module.ApiError) as caught:
+            module._read_upload_bounded(source, "超大.txt")
+        assert caught.value.http == 413
+        assert source.tell() <= 11 * 1024 * 1024, "超限立即中止，不把整文件读完"
+
+    def test_small_file_reads_fully(self) -> None:
+        module = self._module()
+        payload = "体检报告：李桂芳".encode()
+        data, kind = module._read_upload_bounded(io.BytesIO(payload), "体检报告.txt")
+        assert data == payload and kind == "text"
+
+    def test_max_body_size_and_code_based_verdict(self) -> None:
+        module = self._module()
+        assert module.MAX_BODY_SIZE == 201 * 1024 * 1024
+        src = UPLOAD_MODULE.read_text(encoding="utf-8")
+        assert "verdict.code == SNIFF_TOO_LARGE" in src
+        assert '"上限" in verdict.reason' not in src, "不得再用中文子串判状态码"
+
+    def test_enqueue_failure_keeps_processing_and_stale_updated_at(self) -> None:
+        module = self._module()
+
+        class FakeRecord:
+            id = "33333333-3333-4333-8333-333333333333"
+            status = "processing"
+            updated_at = "不刷新"
+            extra: dict = {"remark": "李桂芳"}
+
+        class FakeDB:
+            def __init__(self) -> None:
+                self.statements: list = []
+                self.commits = 0
+
+            def execute(self, statement) -> FakeDB:
+                self.statements.append(statement)
+                return self
+
+            def commit(self) -> None:
+                self.commits += 1
+
+        db = FakeDB()
+        record = FakeRecord()
+        module._mark_enqueue_failed(db, record, RuntimeError("redis down"))
+        assert record.status == "processing" and record.updated_at == "不刷新"
+        assert db.commits == 1 and len(db.statements) == 1
+        assert "enqueue_failed_at" in record.extra
+        assert "updated_at" in str(db.statements[0]), "SQL 必须显式保留 updated_at 不刷新"
+
+    def test_streaming_put_uses_backend_stream_api_when_available(self) -> None:
+        module = self._module()
+
+        class StreamingBackend:
+            def __init__(self) -> None:
+                self.chunks: list[bytes] = []
+
+            def put_object_stream(self, key: str, chunks) -> None:
+                self.chunks = list(chunks)
+
+            def put_object(self, key: str, data: bytes) -> None:
+                raise AssertionError("有流式 API 时不得走一次性 put")
+
+        backend = StreamingBackend()
+        module._put_object_streaming(backend, "files/x/y.txt", b"a" * (2 * 1024 * 1024 + 3))
+        assert len(backend.chunks) == 3
+        assert b"".join(backend.chunks) == b"a" * (2 * 1024 * 1024 + 3)
+
+    def test_streaming_put_falls_back_to_whole_bytes(self) -> None:
+        module = self._module()
+
+        class PlainBackend:
+            def __init__(self) -> None:
+                self.written = b""
+
+            def put_object(self, key: str, data: bytes) -> None:
+                self.written = data
+
+        backend = PlainBackend()
+        payload = "正文".encode()
+        module._put_object_streaming(backend, "files/x/y.txt", payload)
+        assert backend.written == payload
+
+    def test_full_upload_path_rejects_markup_past_sniff_window(self) -> None:
+        """QA 回归：头嗅探放行后，完整读取的 sniff_and_check 必须兜住脚本。"""
+        module = self._module()
+        payload = b"a" * 4094 + b"<script>alert(1)</script>"
+        data, _kind = module._read_upload_bounded(io.BytesIO(payload), "日记.txt")
+        verdict = sniff_and_check(data, "日记.txt", len(data))
+        assert verdict.ok is False and verdict.code == "BAD_MAGIC"
+
+
+class TestUploadRateLimit:
+    """差距9 配套：上传端点登记 upload 限流域，getattr 默认值零配置冲突。"""
+
+    @staticmethod
+    def _module():
+        pytest.importorskip("fastapi")
+        import app.core.ratelimit as module
+
+        return module
+
+    def test_upload_path_resolves_to_upload_scope(self) -> None:
+        module = self._module()
+        assert module._scope_for_path("/api/v1/contents/upload-file") == "upload"
+        # 只限定上传端点，不误伤其他 contents 路由
+        assert module._scope_for_path("/api/v1/contents/123") is None
+
+    def test_default_limits_without_config_fields(self) -> None:
+        """config.py 尚无 upload 字段：getattr 走默认值即可生效。"""
+        module = self._module()
+        assert module._ip_limit("upload") == 120
+        assert module._user_limit("upload") == 60
+
+    def test_future_config_fields_override_defaults(self, monkeypatch) -> None:
+        """将来有人在 config.py 补字段时自动接管，无需改 ratelimit.py。"""
+        module = self._module()
+
+        class FutureSettings:
+            rate_limit_upload_ip = 7
+            rate_limit_upload_user = 3
+
+        monkeypatch.setattr(module, "settings", FutureSettings())
+        assert module._ip_limit("upload") == 7
+        assert module._user_limit("upload") == 3
+
+    def test_upload_scope_over_limit_returns_429(self, monkeypatch) -> None:
+        """mini-app 实测：同 IP 第 4 次上传探针返回 429，scope=upload。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        module = self._module()
+
+        class UploadSettings:
+            rate_limit_enabled = True
+            rate_limit_whitelist = ""
+            rate_limit_trust_proxy = False
+            rate_limit_window = 60
+            rate_limit_upload_ip = 3
+            rate_limit_upload_user = 100
+
+        monkeypatch.setattr(module, "settings", UploadSettings())
+        module.set_store(module.MemoryRateLimitStore())
+
+        app = FastAPI()
+
+        @app.post("/api/v1/contents/upload-file")
+        def probe():
+            return {"ok": True}
+
+        app.add_middleware(module.RateLimitMiddleware)
+        with TestClient(app) as client:
+            for _ in range(3):
+                assert client.post("/api/v1/contents/upload-file").status_code == 200
+            response = client.post("/api/v1/contents/upload-file")
+        assert response.status_code == 429
+        body = response.json()
+        assert body["code"] == "RATE_LIMITED"
+        assert body["details"] == {"scope": "upload", "dimension": "ip"}

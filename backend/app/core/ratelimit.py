@@ -1,7 +1,11 @@
 """通用限流中间件（G1/R6#2/#3，认证安全）
 
-Redis 固定窗口计数（INCR + EXPIRE）按 client_ip / user 维度，先覆盖 auth / ASR(含
-guard) / 搜索三域（main.py 已接线；后续域按需在 _DOMAIN_SCOPES 登记）。
+Redis 固定窗口计数（INCR + EXPIRE）按 client_ip / user 维度，覆盖 auth / ASR(含
+guard) / 搜索 / 多类型文件上传四域（main.py 已接线；后续域按需在 _DOMAIN_SCOPES 登记）。
+
+上传域的配置字段（rate_limit_upload_ip/user）当前**不在 config.py**：本模块用
+getattr + _SCOPE_FALLBACK_LIMITS 默认值生效，不修改 config.py（G2 正在改它做
+token 拆分）；将来 config.py 补字段后自动接管，无需回改本模块。
 
 设计要点：
   - 域路由：path 前缀 → (scope, ip_limit, user_limit)，不在三域的路径直接放行
@@ -37,13 +41,22 @@ RATE_LIMIT_CODE = "RATE_LIMITED"
 _RATE_LIMIT_PREFIX = "yishu:rl:"
 
 # 域路由登记：path 前缀 → scope（scope 名对应 settings.rate_limit_{scope}_{ip,user}）
-# 仅覆盖 auth / asr(含 guard) / search 三域（先覆盖三域，其余域按需新增登记）
+# 覆盖 auth / asr(含 guard) / search / upload（multipart 大文件上传独立配额）。
 _DOMAIN_SCOPES: tuple[tuple[str, str], ...] = (
     ("/api/v1/auth", "auth"),
     ("/api/v1/asr", "asr"),
     ("/api/v1/guard", "asr"),   # 护栏独立前缀，归 ASR 域同一配额（B5b 高频护栏调用）
     ("/api/v1/search", "search"),
+    ("/api/v1/contents/upload-file", "upload"),  # 精确路径，不误伤其他 contents 路由
 )
+
+# 只在 config.py 尚未声明对应字段的域上提供默认值：
+#   upload ip=120/窗口 —— 家庭 NAT 多设备共出口 IP，IP 维度放宽避免误伤；
+#   upload user=60/窗口 —— 每份 multipart 都写对象存储+入队，单用户限到约 1 次/秒
+#   足以防滥用，仍远宽于 ASR 的 40/窗口（大文件场景适度放宽）。
+_SCOPE_FALLBACK_LIMITS: dict[str, tuple[int, int]] = {
+    "upload": (120, 60),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -173,11 +186,17 @@ def _bearer_user_id(request: Request) -> str | None:
 
 
 def _ip_limit(scope: str) -> int:
-    return int(getattr(settings, f"rate_limit_{scope}_ip", 0) or 0)
+    """域 IP 上限：config.py 无该字段时用 _SCOPE_FALLBACK_LIMITS（无则 0=不限）。"""
+    fallback = _SCOPE_FALLBACK_LIMITS.get(scope, (0, 0))[0]
+    value = getattr(settings, f"rate_limit_{scope}_ip", fallback)
+    return int(value if value is not None else fallback)
 
 
 def _user_limit(scope: str) -> int:
-    return int(getattr(settings, f"rate_limit_{scope}_user", 0) or 0)
+    """域 user 上限：config.py 无该字段时用 _SCOPE_FALLBACK_LIMITS（无则 0=不限）。"""
+    fallback = _SCOPE_FALLBACK_LIMITS.get(scope, (0, 0))[1]
+    value = getattr(settings, f"rate_limit_{scope}_user", fallback)
+    return int(value if value is not None else fallback)
 
 
 def _check_all(request: Request, scope: str, ip: str, uid: str | None) -> str | None:

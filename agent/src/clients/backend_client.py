@@ -54,10 +54,16 @@ class BackendUnavailable(BackendError):
 
 
 class BackendContractError(BackendError):
-    """请求形状不被 backend 接受（422）；属于 agent 侧契约 bug。"""
+    """请求形状不被 backend 接受（422）；属于 agent 侧契约 bug。
 
-    def __init__(self, message: str, *, status_code: int = 422) -> None:
+    ``details`` 透传 backend 422 响应体的 details 段。用途：C2 空收藏由 backend
+    以 422 + ``details={"status": "empty"}`` 回报（不带 data 信封），工具层据此
+    说"没有可导出内容"而不是笼统的"服务暂不可用"。其余 422 仍按契约错误处理。
+    """
+
+    def __init__(self, message: str, *, status_code: int = 422, details: dict[str, Any] | None = None) -> None:
         super().__init__(message, kind="contract", status_code=status_code)
+        self.details = details or {}
 
 
 @dataclass(frozen=True)
@@ -169,7 +175,16 @@ class BackendClient:
 
         status = int(response.status_code)
         if status == 422:
-            raise BackendContractError(f"contract_422:{path}")
+            # 422 响应体不带 data 信封，但业务错误（如 C2 空收藏）会把状态放在
+            # details 段；取出来交给工具层做三态判断，取不到就当普通契约错误。
+            details: dict[str, Any] = {}
+            try:
+                payload = response.json()
+                if isinstance(payload, dict) and isinstance(payload.get("details"), dict):
+                    details = payload["details"]
+            except (ValueError, TypeError):
+                pass
+            raise BackendContractError(f"contract_422:{path}", details=details)
         if status in (401, 403, 404, 503) or status >= 500:
             raise BackendUnavailable(f"http_{status}:{path}", kind="http", status_code=status)
         if status != 200:
@@ -240,10 +255,17 @@ class BackendClient:
             params["content_id"] = content_id
         return self.request("GET", "/api/v1/contents/agent/file", params=params)
 
-    def export_markdown(self, markdown: str, title: str = "我的收藏") -> BackendResponse:
-        """C2：收藏 Markdown → backend 落对象存储 → 15min 签名 URL。"""
+    def export_markdown(self, scope: str = "all", collection_ids: list[str] | None = None) -> BackendResponse:
+        """C2（2026-11-28 新契约）：只发范围参数，正文由 backend 按 user 重查拼装。
+
+        agent 进程不再持有收藏正文/对象存储凭据；backend 从服务间身份取 user，
+        自己查 knowledge_collections → Markdown → 落存储 → 15min 签名 URL。
+        ``collection_ids`` 空列表表示全部；``scope`` 默认 ``all``。
+        """
         return self.request(
-            "POST", "/api/v1/contents/agent/export", json_body={"markdown": markdown, "title": title}
+            "POST",
+            "/api/v1/contents/agent/export",
+            json_body={"scope": scope, "collection_ids": list(collection_ids or [])},
         )
 
     def link_collection_memory(self, collection_id: int, memory_id: str) -> BackendResponse:
@@ -256,15 +278,11 @@ class BackendClient:
 
     def create_collection(self, payload: dict[str, Any]) -> BackendResponse:
         """B2 收藏写：user_id 由 backend 从服务间身份取，不进 payload。"""
-        return self.request(
-            "POST", "/api/v1/contents/agent/collection", json_body=payload
-        )
+        return self.request("POST", "/api/v1/contents/agent/collection", json_body=payload)
 
     def delete_collection(self, collection_id: int) -> BackendResponse:
         """B5 永久删：只删本人收藏，关联行由 DB 级联清理。"""
-        return self.request(
-            "DELETE", f"/api/v1/contents/agent/collection/{collection_id}"
-        )
+        return self.request("DELETE", f"/api/v1/contents/agent/collection/{collection_id}")
 
 
 _CLIENT_CACHE: dict[tuple[str, str, float], BackendClient] = {}

@@ -62,6 +62,16 @@
     "lines": 658,
     "reason": "2026-11-01 走查 P0：process_content 应用层硬超时守护（Windows SimpleWorker 兜底，+60 行）；拆分受 tests/test_pipeline 字符串 monkeypatch 同模块约束（文件头四条同留约束）。",
     "target": "守护抽 services/pipeline_guard.py（连 _process_content_impl 迁移，同步 RQ pickle 路径与 monkeypatch 断言）"
+   },
+   "backend/app/services/external/storage.py": {
+    "lines": 637,
+    "reason": "2026-11-28 Agent 工具集差距闭合：预览/下载/导出票需按承诺 §D1:313 绑 Content-Disposition，_with_disposition 向 Fake/Minio/Filesystem/COS 四个后端透传（各 +数行），属功能性增长非债。四个后端共用 StorageBackend 基类，拆分需同步改调用方 import。",
+    "target": "按后端拆 external/storage_{cos,minio,fs}.py，基类与 _with_disposition 留 storage.py；同步 tests/test_storage_backends.py import"
+   },
+   "backend/app/services/file_extract.py": {
+    "lines": 699,
+    "reason": "2026-11-28 Agent 工具集差距闭合：接 pypdf/python-docx/openpyxl 提升 CID 中文 PDF 与 OOXML 精度、zip 炸弹压缩比守卫、标记注入三层纵深守卫（构造函数/统一出口/检索前），经 QA 三轮变体验证。全部为功能性增长与安全修复，非债。",
+    "target": "按格式拆 file_extract_pdf.py / file_extract_office.py / file_extract_zip.py，build_search_text 与统一守卫留主模块；同步 7 个 handler 与测试 import"
    }
   }
  },

@@ -48,6 +48,13 @@ sentry-sdk[fastapi]>=2.13
 # 本服务运行时不 import 它，只在这两个脚本里用。
 openpyxl>=3.1
 
+# --- 多类型文件收件正文抽取（D1 差距 6/7：CID 中文 PDF / OOXML 精度）---
+# 生产路径按需加载；缺失时 file_extract.py 手写 BT/ET + ElementTree 降级，
+# 但家庭场景的中文 PDF（CID/ToUnicode）与 xlsx 日期、pptx 备注必须有真库。
+pypdf>=5.0
+python-docx>=1.1
+python-pptx>=1.0
+
 # --- RAG（B2：Qdrant + BGE-M3，M1 Part 2）---
 qdrant-client>=1.19
 sentence-transformers>=3.4

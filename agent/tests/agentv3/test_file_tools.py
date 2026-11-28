@@ -5,8 +5,9 @@
   · Agent 不把文件正文/字节读进上下文（工具结果只有元数据）
   · C1 参数 memory_id 必须是 m_<12hex> 字符串，走 HTTP、幂等
   · C2 空收藏不给链接；非空 Markdown 按类型分组含标题/正文
-  · 工具数 14 → 15（find_file 补位），与 config.tools 逐项同序
+  · 工具数 14 → 15（find_file 补位）→ 16（C2 export 重新纳入），与 config.tools 逐项同序
 """
+
 from __future__ import annotations
 
 import json
@@ -90,8 +91,16 @@ def test_find_file_returns_cards_not_file_bytes(monkeypatch) -> None:
     # 只回元数据，绝不把 content.text / 原件字节塞进模型上下文
     assert not ({"text", "content", "raw", "data", "bytes"} & set(out["items"][0]))
     assert set(out["items"][0]) <= {
-        "content_id", "file_name", "content_type", "file_kind", "mime",
-        "created_at", "size_bytes", "preview_url", "download_url", "download_only",
+        "content_id",
+        "file_name",
+        "content_type",
+        "file_kind",
+        "mime",
+        "created_at",
+        "size_bytes",
+        "preview_url",
+        "download_url",
+        "download_only",
     }
     assert fake.calls[0][2]["q"] == "房产证"
 
@@ -125,14 +134,10 @@ def test_find_file_backend_down_is_unavailable_not_empty(monkeypatch) -> None:
 def test_link_memory_uses_http_and_string_id(monkeypatch) -> None:
     import tools.url_fetch_tools as uft
 
-    fake = _FakeBackend(
-        BackendResponse(200, {"linked": True, "collection_id": 12, "memory_id": "m_abcdef123456"})
-    )
+    fake = _FakeBackend(BackendResponse(200, {"linked": True, "collection_id": 12, "memory_id": "m_abcdef123456"}))
     monkeypatch.setattr(uft, "get_backend_client", lambda: fake)
 
-    out = json.loads(
-        link_memory_to_collection.invoke({"collection_id": 12, "memory_id": "m_abcdef123456"})
-    )
+    out = json.loads(link_memory_to_collection.invoke({"collection_id": 12, "memory_id": "m_abcdef123456"}))
     assert out["success"] is True
     assert out["memory_id"] == "m_abcdef123456"
     assert fake.calls[0][2] == {"collection_id": 12, "memory_id": "m_abcdef123456"}
@@ -176,36 +181,30 @@ def test_build_collection_markdown_groups_by_type_with_four_elements() -> None:
 
 
 def test_empty_collection_returns_no_link(monkeypatch) -> None:
+    """C2 新契约：空收藏由 backend 重查后报 status=empty，agent 不本地读库。"""
     import tools.url_fetch_tools as uft
 
-    monkeypatch.setattr(uft, "_local_collections", lambda: [])
+    fake = _FakeBackend(BackendResponse(200, {"status": "empty"}))
+    monkeypatch.setattr(uft, "get_backend_client", lambda: fake)
     out = json.loads(export_knowledge_collections.invoke({}))
     assert out["success"] is False
     assert out.get("url") is None
     assert "没有可导出" in out["message"]
+    assert fake.calls[0][2] == {"scope": "all", "collection_ids": []}
 
 
 def test_export_uses_backend_presigned_url(monkeypatch) -> None:
+    """C2 新契约：agent 发 scope/collection_ids，Markdown 由 backend 拼装并签名。"""
     import tools.url_fetch_tools as uft
 
     fake = _FakeBackend(BackendResponse(200, {"url": "https://sig/export.md", "expires_in": 900}))
     monkeypatch.setattr(uft, "get_backend_client", lambda: fake)
-    monkeypatch.setattr(
-        uft,
-        "_local_collections",
-        lambda: [{
-            "title": "洱海骑行攻略",
-            "content_type": "文章",
-            "source": "x",
-            "content": "2026年10月1日李桂芳在洱海边很开心。",
-            "topics": [],
-        }],
-    )
     out = json.loads(export_knowledge_collections.invoke({}))
     assert out["success"] is True
     assert out["url"] == "https://sig/export.md"
     assert out["expires_in"] == 900
-    assert "洱海骑行攻略" in fake.calls[0][2]["markdown"]
+    assert fake.calls[0][2] == {"scope": "all", "collection_ids": []}
+    assert "markdown" not in fake.calls[0][2]
 
 
 def test_b2_save_collection_writes_via_http(monkeypatch) -> None:

@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class AgentFileCard(BaseModel):
@@ -32,16 +32,26 @@ class AgentFileResult(BaseModel):
 
 
 class MarkdownExportIn(BaseModel):
-    """C2：agent 拼好的 Markdown（只导收藏域，不含敏感全量记忆）。"""
+    """C2：backend 按当前 user 自己查收藏拼 Markdown，agent 不再送字节。
 
-    markdown: str = Field(..., max_length=2 * 1024 * 1024)
-    title: str = Field("我的收藏", max_length=100)
+    审计闭合（2026-11-27）：原契约收 agent 拼好的 `markdown` 字节，被污染的 agent
+    能把全量敏感记忆拼进去让后端签名下发。新契约只有 `scope` / `collection_ids`，
+    `extra="forbid"` —— 任何试图回放旧字段（markdown/title）的请求直接 422。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    scope: Literal["all"] = "all"
+    # 选择器只作"缩小范围"用，backend 仍按当前 user 做归属校验；空 = 全部收藏。
+    collection_ids: list[str] = Field(default_factory=list, max_length=200)
 
 
 class MarkdownExportOut(BaseModel):
     url: str
     expires_in: int = 900
     object_key: str | None = None
+    # 后端权威统计（只数本人收藏），供 agent 如实播报条数；不编造。
+    total_collections: int = 0
 
 
 class CollectionLinkIn(BaseModel):
@@ -80,3 +90,32 @@ class CollectionWriteOut(BaseModel):
 class CollectionDeleteOut(BaseModel):
     collection_id: int
     deleted: bool
+
+
+class LinkedMemoryOut(BaseModel):
+    """C1 关联带出：一条关联记忆的最小摘要（id + 标题，不回正文）。"""
+
+    memory_id: str
+    title: str = ""
+
+
+class LinkedCollectionOut(BaseModel):
+    """C1 关联带出：一条关联收藏的最小摘要（id + 标题 + 类型，不回正文）。"""
+
+    collection_id: int
+    title: str | None = None
+    content_type: str | None = None
+
+
+class CollectionLinkedOut(BaseModel):
+    """按收藏查关联记忆：让"搜一条收藏带出记忆"有真实读取路径。"""
+
+    collection_id: int
+    linked_memories: list[LinkedMemoryOut] = Field(default_factory=list)
+
+
+class MemoryLinkedOut(BaseModel):
+    """按记忆查关联收藏：反向遍历同一张关联表，做实双向带出。"""
+
+    memory_id: str
+    linked_collections: list[LinkedCollectionOut] = Field(default_factory=list)

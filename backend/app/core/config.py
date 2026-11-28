@@ -1,4 +1,5 @@
 """忆述光华 backend · 应用配置（pydantic-settings）"""
+import logging
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -114,8 +115,15 @@ class Settings(BaseSettings):
     # 本后端**反代**调用：客户端只认本后端（JWT 鉴权），user_id 只由本后端注入
     # （agent 服务自身不鉴权用户身份 —— 见 UPSTREAM 五-1，故绝不可暴露公网）。
     agent_service_base_url: str = "http://127.0.0.1:8300"
-    # 与 agent 服务的共享密钥（对应其 AGENT_SERVICE_TOKEN）；留空则不带该头
+    # 与 agent 服务的共享密钥（对应其 AGENT_SERVICE_TOKEN）；留空则不带该头。
+    # ⚠️ 这是 **backend→agent 出站**方向；入站校验请用 agent_service_token_inbound。
     agent_service_token: str = ""
+    # agent→backend **入站**专用密钥（X-Agent-Token 校验）。审计修复（2026-11-27）：
+    # deps.agent_service_user 原来直接复用出站密钥，与本文件 care_scheduler_token 的
+    # "刻意不复用"纪律自相矛盾——出站密钥泄漏会同时打开入站代用户操作的大门。
+    # 留空时回退 agent_service_token 保持向后兼容（旧 token + 旧调用方仍工作），
+    # 但启动日志会 WARN 提示尽快拆分（见模块末尾 resolve_agent_inbound_token）。
+    agent_service_token_inbound: str = ""
     # 第 6 项：cron → backend 的**独立**内部密钥（X-CareScheduler-Token，仅定时进程持有）。
     # 刻意不复用 agent_service_token：那是 backend→agent 的出站方向，共用会让任一方向的
     # 泄漏同时打开两扇门。留空 = 通道关闭，get_carescheduler_user 一律 403（fail-closed）。
@@ -405,9 +413,26 @@ def _apply_production_safety(settings: Settings) -> Settings:
     return settings
 
 
+def resolve_agent_inbound_token(cfg: Settings) -> str:
+    """解析 agent 入站密钥：专用配置优先，缺失回退出站密钥（向后兼容）。
+
+    拆分密钥是安全目标；回退是为了不打断既有部署。回退时调用方（deps）与启动
+    阶段都会打 WARN，确保这条兼容路径是"看得见的债"，不是静默的永久状态。
+    """
+    return cfg.agent_service_token_inbound or cfg.agent_service_token
+
+
 @lru_cache
 def get_settings() -> Settings:
     return _apply_production_safety(Settings())
 
 
 settings = get_settings()
+
+# 启动期可观测：入站密钥未独立配置、但旧出站密钥已配置 ⇒ 两方向共用一把钥匙。
+if settings.agent_service_token and not settings.agent_service_token_inbound:
+    logging.getLogger("yishu.config").warning(
+        "AGENT_SERVICE_TOKEN_INBOUND 未配置：agent 入站通道当前回退复用出站 "
+        "AGENT_SERVICE_TOKEN（向后兼容）。请在 backend/.env 设置独立随机值，"
+        "避免任一方向泄漏同时打开两扇门。"
+    )

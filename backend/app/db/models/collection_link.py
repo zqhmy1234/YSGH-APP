@@ -25,6 +25,8 @@ class CollectionMemoryLink(Base):
         Integer,
         ForeignKey("knowledge_collections.id", ondelete="CASCADE"),
         primary_key=True,
+        # 配合两侧 relationship 的 passive_deletes=True：级联删关联行交给 DB，
+        # ORM 不再先 SELECT 再逐条 DELETE（属主删除时少一次往返/竞态窗口）。
     )
     memory_id: Mapped[str] = mapped_column(
         String(64),

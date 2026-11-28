@@ -259,3 +259,234 @@ def test_find_file_card_and_sensitive_search_e2e() -> None:
         assert data["items"][0]["file_name"] == "房产证扫描件.pdf"
         assert data["items"][0]["download_url"].startswith("http")
         assert data["expires_in"] == 900
+
+
+# ══════════════ 6. C2 后端重查收藏域（新契约 · 审计闭合）═══════════════
+@pytest.mark.unit
+def test_export_schema_removes_markdown_and_rejects_injected_bytes() -> None:
+    """契约：请求体只有 scope/collection_ids；塞 markdown 字节必须被拒。"""
+    from app.schemas.agent_file import MarkdownExportIn
+    from pydantic import ValidationError
+
+    fields = set(MarkdownExportIn.model_fields)
+    assert "markdown" not in fields, "markdown 字段已删除——backend 绝不信任 agent 送来的字节"
+    assert "scope" in fields and "collection_ids" in fields
+    req = MarkdownExportIn()
+    assert req.scope == "all" and req.collection_ids == []
+    with pytest.raises(ValidationError):
+        MarkdownExportIn(markdown="伪造的全量敏感记忆", scope="all")
+
+
+@pytest.mark.unit
+def test_collection_markdown_matches_agent_four_element_format() -> None:
+    """backend 拼的 Markdown 必须与 agent 原 build_collection_markdown 同格式。"""
+    from app.services.file_cards import build_collection_markdown
+
+    rows = [
+        {
+            "content_type": "文章", "title": "洱海骑行攻略", "source": "https://x.test/a",
+            "topics": ["旅行", "云南"], "content": "正文A",
+        },
+        {
+            "content_type": "文章", "title": None, "source": "", "topics": [], "content": "正文B",
+        },
+        {
+            "content_type": "数据", "title": "体检数据", "source": "本地", "topics": None,
+            "content": "正文C",
+        },
+    ]
+    md = build_collection_markdown(rows)
+    assert md.startswith("# 我的收藏\n")
+    assert "## 文章" in md and "## 数据" in md
+    assert "### 洱海骑行攻略" in md and "### （无标题）" in md
+    assert "- 来源：https://x.test/a" in md
+    assert "- 主题：旅行、云南" in md
+    assert "- 来源：" not in md.split("### （无标题）")[1].split("###")[0]
+    assert "正文A" in md and "正文B" in md and "正文C" in md
+    with pytest.raises(ValueError):
+        build_collection_markdown([])
+
+
+@pytest.mark.unit
+def test_like_wildcards_are_escaped() -> None:
+    """%/_ 是 LIKE 通配符，必须转义后才是字面量。"""
+    from app.services.file_cards import escape_like
+
+    assert escape_like("100%_x") == "100\\%\\_x"
+    assert escape_like("a\\b") == "a\\\\b"
+    assert escape_like("房产证") == "房产证"
+
+
+@pytest.mark.unit
+def test_agent_file_source_uses_ilike_escape_parameter() -> None:
+    """AST 守卫：q 的 LIKE 必须带 escape 参数，不能裸 f'%{q}%'。"""
+    import ast
+
+    tree = ast.parse(AGENT_FILE_MODULE.read_text(encoding="utf-8"))
+    ilike_calls = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "ilike"
+    ]
+    assert ilike_calls, "未找到 ilike 调用"
+    for call in ilike_calls:
+        kws = {kw.arg for kw in call.keywords}
+        assert "escape" in kws, "ilike 缺 escape= → 通配符未按字面量处理"
+
+
+# ══════════════ 7. 预览 inline / 下载 attachment（§D1）═══════════════
+@pytest.mark.unit
+def test_cos_presign_passes_response_content_disposition(monkeypatch) -> None:
+    """签名 URL 必须携带 response-content-disposition（inline / attachment）。"""
+    from urllib.parse import urlencode
+
+    from app.services.external import storage as st
+
+    captured: dict = {}
+
+    class _FakeClient:
+        def get_presigned_url(self, **kwargs):
+            captured.update(kwargs)
+            params = kwargs.get("Params") or {}
+            return "https://cos.test/signed?" + urlencode(params)
+
+    monkeypatch.setattr(st, "build_cos_raw_client", _FakeClient)
+    monkeypatch.setattr(st.settings, "cos_bucket", "test-bucket", raising=False)
+    backend = st.CosStorageBackend()
+
+    preview = backend.get_download_url("k.md", user_id="u", ttl=300, content_disposition="inline")
+    assert "inline" in preview
+    assert captured["Params"]["response-content-disposition"] == "inline"
+
+    export = backend.get_download_url(
+        "k.md", user_id="u", ttl=900,
+        content_disposition='attachment; filename="collection.md"',
+    )
+    assert "attachment" in export
+    assert captured["Params"]["response-content-disposition"].startswith("attachment")
+
+
+@pytest.mark.unit
+def test_fake_and_fs_backends_pass_content_disposition_through() -> None:
+    """fs/fake 共用的 HMAC 票据也要透传 disposition 提示（供媒体端点设置响应头）。"""
+    from app.services.external.storage import FakeStorageBackend, _with_disposition
+
+    url = FakeStorageBackend().get_download_url(
+        "files/u/a.pdf", user_id="u", ttl=900, content_disposition="inline"
+    )
+    assert url and "disposition=inline" in url
+    # fs 后端走同一 helper（不落盘即可验证透传逻辑）。
+    assert "disposition=inline" in _with_disposition(
+        "/api/v1/media/files/u/a.pdf?exp=1&uid=u&sig=x", "inline"
+    )
+
+
+@pytest.mark.unit
+def test_attachment_filename_is_sanitized() -> None:
+    """文件名不能带引号/CRLF/路径分隔符——防响应头注入。"""
+    from app.services.file_cards import attachment_filename
+
+    mixed = attachment_filename("体检报告 / 收藏.md")
+    assert mixed.endswith(".md")
+    assert mixed.isascii(), "非 ASCII 文件名要降级为安全占位，避免响应头编码问题"
+    name = attachment_filename('../../etc/"evil"\r\nX: y.pdf')
+    assert "/" not in name and "\\" not in name
+    assert '"' not in name and "\r" not in name and "\n" not in name
+    assert name and attachment_filename(None)
+
+
+# ══════════════ 8. 鉴权加固：入站专用 token + OBO 审计 ══════════════
+@pytest.mark.unit
+def test_inbound_token_config_and_fallback_helper() -> None:
+    """入站专用 token 有独立配置项；缺失回退旧 token（向后兼容）。"""
+    from types import SimpleNamespace
+
+    from app.core.config import resolve_agent_inbound_token
+
+    assert resolve_agent_inbound_token(
+        SimpleNamespace(**{"agent_service_token_inbound": "new-key", "agent_service_token": "old-key"})
+    ) == "new-key"
+    assert resolve_agent_inbound_token(
+        SimpleNamespace(**{"agent_service_token_inbound": "", "agent_service_token": "old-key"})
+    ) == "old-key"
+
+
+@pytest.mark.unit
+def test_obo_audit_logs_fingerprint_not_raw_token(monkeypatch, caplog) -> None:
+    """OBO 代执行必须留痕；token 只记指纹，绝不记明文。"""
+    import logging
+    from types import SimpleNamespace
+
+    from app.api import deps
+
+    monkeypatch.setattr(
+        deps, "settings",
+        SimpleNamespace(**{"agent_service_token": "legacy", "agent_service_token_inbound": "s3cr3t-token"}),
+    )
+    user_obj = SimpleNamespace(id=FAKE_USER, status=1, deleted_at=None)
+    db = SimpleNamespace(get=lambda model, ident: user_obj)
+    request = SimpleNamespace(
+        headers={"X-Agent-Token": "s3cr3t-token", "X-On-Behalf-Of": FAKE_USER},
+        state=SimpleNamespace(request_id="req-123"),
+        url=SimpleNamespace(path="/api/v1/contents/agent/export"),
+        method="POST",
+        client=SimpleNamespace(host="127.0.0.1"),
+    )
+    with caplog.at_level(logging.INFO):
+        resolved = deps.agent_service_user(request, db)
+    assert resolved is user_obj
+    assert "s3cr3t-token" not in caplog.text, "OBO 审计不得记明文 token"
+    assert FAKE_USER in caplog.text and "req-123" in caplog.text
+
+
+@pytest.mark.unit
+def test_legacy_token_still_works_after_inbound_split(monkeypatch) -> None:
+    """旧 token + 旧调用方必须仍工作（兼容不破坏）。"""
+    from types import SimpleNamespace
+
+    import pytest as _pytest
+    from app.api import deps
+    from app.core.errors import ApiError
+
+    monkeypatch.setattr(
+        deps, "settings",
+        SimpleNamespace(**{"agent_service_token": "legacy-token", "agent_service_token_inbound": ""}),
+    )
+    user_obj = SimpleNamespace(id=FAKE_USER, status=1, deleted_at=None)
+    db = SimpleNamespace(get=lambda model, ident: user_obj)
+    request = SimpleNamespace(
+        headers={"X-Agent-Token": "legacy-token", "X-On-Behalf-Of": FAKE_USER},
+        state=SimpleNamespace(), url=SimpleNamespace(path="/x"), method="GET",
+        client=SimpleNamespace(host="127.0.0.1"),
+    )
+    assert deps.agent_service_user(request, db) is user_obj
+
+    bad = SimpleNamespace(**{**request.__dict__, "headers": {"X-Agent-Token": "wrong"}})
+    with _pytest.raises(ApiError):
+        deps.agent_service_user(bad, db)
+
+
+# ══════════════ 9. C1 双向关联真实读取 ══════════════
+@pytest.mark.unit
+def test_linked_schemas_expose_ids_and_titles() -> None:
+    """关联回执必须有 id + 标题，不能只回空壳。"""
+    from app.schemas.agent_file import (
+        CollectionLinkedOut,
+        LinkedCollectionOut,
+        LinkedMemoryOut,
+        MemoryLinkedOut,
+    )
+
+    col_out = CollectionLinkedOut(
+        collection_id=12,
+        linked_memories=[LinkedMemoryOut(memory_id="m_abcdef123456", title="洱海记忆")],
+    )
+    mem_out = MemoryLinkedOut(
+        memory_id="m_abcdef123456",
+        linked_collections=[
+            LinkedCollectionOut(collection_id=12, title="洱海攻略", content_type="文章")
+        ],
+    )
+    assert col_out.linked_memories[0].memory_id == "m_abcdef123456"
+    assert mem_out.linked_collections[0].title == "洱海攻略"

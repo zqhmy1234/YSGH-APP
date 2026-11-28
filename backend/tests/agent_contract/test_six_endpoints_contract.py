@@ -36,6 +36,9 @@ EXPECTED = {
     ("POST", "/api/v1/contents/agent/collection-link"),
     ("POST", "/api/v1/contents/agent/collection"),
     ("DELETE", "/api/v1/contents/agent/collection/{collection_id}"),
+    # C1 双向关联真实读取（G2 · 2026-11-27）：按收藏带出记忆 / 按记忆带出收藏
+    ("GET", "/api/v1/contents/agent/collection/{collection_id}/linked"),
+    ("GET", "/api/v1/contents/agent/memory/{memory_id}/linked"),
 }
 # EXPECTED 是精确集合：新增任何 /agent 端点都必须同步到这里，否则漂移守卫红。
 # PLAN_SIX 保留原始六个业务端点的历史口径，只做子集断言、不做精确断言。

@@ -32,7 +32,9 @@ def register_file_kind_handler(kind: str, handler: Callable[..., Any]) -> None:
     """注册某 file_kind 的处理器（幂等覆盖；未知类型直接抛错，不静默吞）。"""
     if kind not in ALL_KINDS:
         raise ValueError(f"未知文件类型 {kind!r}（可选 {ALL_KINDS}）")
-    FILE_KIND_HANDLERS[file_kind_key(kind)] = handler.__name__
+    # 支持函数与「带 __name__ 的处理器实例」；无 __name__ 时退回类名。
+    name = getattr(handler, "__name__", None) or type(handler).__name__
+    FILE_KIND_HANDLERS[file_kind_key(kind)] = name
 
 
 def resolve_file_kind_handler(

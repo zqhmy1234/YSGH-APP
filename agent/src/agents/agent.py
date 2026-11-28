@@ -17,7 +17,7 @@ from langgraph.graph import MessagesState
 from langgraph.graph.message import add_messages
 
 from agents.prompt_layers import PromptAssembler, PromptPersonaView
-from agents.skills import inject_skills, read_skill
+from agents.skills import inject_skills, read_skill, reset_read_skills
 
 # 唯一模型出口（设计 v2 §3.5）：`build_model()` 按 AGENT_LLM_BACKEND 决定走
 # Lingqu 网关还是 direct 备用通道。此处不再直接构造任何直连客户端。
@@ -40,10 +40,9 @@ from tools.memory_tools import (
 from tools.person_tools import list_persons, record_person
 from tools.url_fetch_tools import (
     delete_knowledge_collection,
+    export_knowledge_collections,
     fetch_url_content,
     link_memory_to_collection,
-    # `export_knowledge_collections` 已随工具列表摘除（见 _TOOL_LIST 说明）；
-    # 恢复时须在此补 import，并把该函数加回 _TOOL_LIST 与 prompt 的工具清单。
 )
 from utils.output_validator import run_agent_with_validation
 from yishu.context import request_context
@@ -165,15 +164,11 @@ def _TOOL_LIST() -> list:
     summary 里硬编码的 `13` 就与真实对不上——运维按启动日志排查时会被误导。
     单一真源 + `len()` 取数，两处永远一致。
 
-    ⚠️ 2026-10-06：`export_knowledge_collections` 已从本列表与 system prompt
-    **双双摘除**（详见 docs/功能对齐计划_20261006.md W2）。
-    它依赖的 Coze 私有包与 COZE_BUCKET_* 在本项目都不存在 ⇒ 被宣传就必被调用、
-    被调用就必失败（预检只能让它"体面地失败"，用户依旧拿不到任何东西）。
-    现状：prompt 不再宣传 ⇒ LLM 不会调它 ⇒ 不再有失败轮次。
-    **2026-11-27 更新**：`export_knowledge_collections` 已改走 backend
-    `/api/v1/contents/agent/export` 签名（Coze 依赖已移除），但按拍板工具数
-    只做 14→15（新增 find_file），导出仍不进 _TOOL_LIST、不改 sp —— 函数本体
-    保留在 tools/url_fetch_tools.py 供后续单独放行，勿删。
+    **2026-11-28 更新**：`export_knowledge_collections` 已改走 backend
+    `/api/v1/contents/agent/export` 重查 + 签名（Coze 依赖已移除），并按用户
+    拍板重新纳入本清单（15→16）。sp 已同步宣传导出路由，避免"宣传了但模型
+    调不到"的缺口。历史背景：2026-10-06 曾因 Coze 依赖必然失败而摘除；该
+    根因已随 C2 契约改造消失。
     """
     return [
         # ── 记忆域（设计内：F1/F2 的对话侧承载）──
@@ -189,6 +184,8 @@ def _TOOL_LIST() -> list:
         get_knowledge_summary,
         delete_knowledge_collection,
         link_memory_to_collection,
+        # ── 导出收藏（C2：backend 按 user 重查拼 Markdown 并签 URL）──
+        export_knowledge_collections,
         # ── 链接抓取（自建 yishu/fetch，含 SSRF 防护）──
         fetch_url_content,
         # ── 找回原件（D1，2026-11-27）：只回卡片元数据，不读文件字节进上下文 ──
@@ -362,7 +359,9 @@ def build_agent_no_tools(ctx=None):
         model=build_model(),  # 与 build_agent() 同一个 build_model 出口
         system_prompt=cfg.get("sp"),
         tools=[],  # 关键：无工具（重试轮连 read_skill 也不给）
-        middleware=[handle_tool_errors, inject_turn_context, inject_skills],
+        # 重试轮无工具（连 read_skill 也不给），注入"先调 read_skill"的技能目录
+        # 只会误导模型去调一个不存在的工具 ⇒ 这里不挂 inject_skills。
+        middleware=[handle_tool_errors, inject_turn_context],
         checkpointer=get_memory_saver(),
         state_schema=AgentState,
     )
@@ -423,6 +422,10 @@ def _prepare_run(user_id: str, ctx):
         ctx = new_context(method="agent_run")
         ctx.user_id = user_id
     request_context.set(ctx)
+
+    # 每轮开头清空"本轮已读 skill"集合（ContextVar 并发隔离）：避免上一轮读过
+    # 的技能在下一轮被误判为"已读"而拿不到正文。
+    reset_read_skills()
 
     # 对话上下文隔离：优先用调用方给的 thread_id（run_agent HTTP 入口传的是
     # 会话 id），缺省才退回 user_id。

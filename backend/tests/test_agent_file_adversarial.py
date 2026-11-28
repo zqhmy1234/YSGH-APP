@@ -16,7 +16,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-
 from app.services.file_cards import (
     DOWNLOAD_TTL,
     PREVIEW_TTL,
@@ -296,7 +295,7 @@ class TestFileCardAuthz:
 
         import app.api.contents.agent_file as af
 
-        monkeypatch.setattr(af, "get_storage_backend", lambda: BrokenBackend())
+        monkeypatch.setattr(af, "get_storage_backend", BrokenBackend)
         resp = client.get("/api/v1/contents/agent/file", params={"content_id": "11111111-1111-4111-8111-111111111111"})
         assert resp.status_code == 200
         data = resp.json()["data"]
@@ -390,3 +389,210 @@ class TestQueryAndPayloadAbuse:
         )
         assert resp.status_code == 422
         assert db.added == [], "空 Markdown 不得落存储"
+
+
+# ════════════════ 端点层（续）：C2 重查 / C1 带出 / 幂等 / 审计 ════════════════
+class _FakeResultRows:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return list(self._rows)
+
+
+class _C2Db(_FakeDb):
+    """收藏查询替身：execute 直接返回预置行；端点侧再做一次归属过滤（纵深防御）。"""
+
+    def __init__(self, collections=None):
+        super().__init__()
+        self.all_collections = collections or []
+        self.flushed = 0
+
+    def execute(self, stmt):
+        return _FakeResultRows(self.all_collections)
+
+    def flush(self):
+        self.flushed += 1
+
+
+class _RecordingBackend:
+    def __init__(self):
+        self.puts: dict[str, bytes] = {}
+        self.signs: list[tuple] = []
+        self.put_error: Exception | None = None
+
+    def put_object(self, key, data):
+        if self.put_error is not None:
+            raise self.put_error
+        self.puts[key] = data
+
+    def get_download_url(self, key, user_id="", ttl=900, content_disposition=None):
+        self.signs.append((key, user_id, ttl, content_disposition))
+        return f"https://sig/{key}?disposition={content_disposition}"
+
+    def delete_object(self, key):
+        self.puts.pop(key, None)
+
+
+def _collection_row(owner: str, cid: int, **kwargs) -> SimpleNamespace:
+    base = {
+        "id": cid, "user_id": owner, "content_type": "文章", "title": f"收藏{cid}",
+        "source": f"https://x.test/{cid}", "topics": ["主题"], "content": f"正文{cid}",
+    }
+    base.update(kwargs)
+    return SimpleNamespace(**base)
+
+
+class TestC2BackendRequery:
+    """后端按当前 user 自己查收藏拼 Markdown，agent 字节一律不信。"""
+
+    @pytest.mark.integration
+    def test_injected_markdown_field_is_rejected_by_schema(self, monkeypatch) -> None:
+        backend = _RecordingBackend()
+        db = _C2Db([_collection_row(FAKE_USER_A, 1)])
+        client = _make_client(db)
+        import app.api.contents.agent_file as af
+
+        monkeypatch.setattr(af, "get_storage_backend", lambda: backend)
+        resp = client.post(
+            "/api/v1/contents/agent/export",
+            json={"markdown": "伪造的全量敏感记忆", "scope": "all"},
+        )
+        assert resp.status_code == 422
+        assert backend.puts == {}, "agent 塞的字节绝不能落存储"
+
+    @pytest.mark.integration
+    def test_export_only_contains_current_users_collections(self, monkeypatch, caplog) -> None:
+        import logging
+
+        backend = _RecordingBackend()
+        db = _C2Db([
+            _collection_row(FAKE_USER_A, 1, content="仅A可见正文"),
+            _collection_row(FAKE_USER_B, 2, title="别人的收藏", content="他人敏感正文"),
+        ])
+        client = _make_client(db)
+        import app.api.contents.agent_file as af
+
+        monkeypatch.setattr(af, "get_storage_backend", lambda: backend)
+        with caplog.at_level(logging.INFO):
+            resp = client.post("/api/v1/contents/agent/export", json={"scope": "all"})
+
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        key = data["object_key"]
+        assert data["total_collections"] == 1, "只数本人的收藏，不含他人"
+        body = backend.puts[key].decode("utf-8")
+        assert "仅A可见正文" in body and "收藏1" in body
+        assert "别人的收藏" not in body and "他人敏感正文" not in body
+        assert "伪造" not in body
+        # 导出票必须是 attachment，且审计留痕不含正文/完整 URL
+        assert backend.signs[0][3].startswith("attachment")
+        assert any("AGENT_AUDIT" in rec.message for rec in caplog.records)
+        assert "他人敏感正文" not in caplog.text and "https://sig/" not in caplog.text
+
+    @pytest.mark.integration
+    def test_empty_collections_return_422_no_link(self, monkeypatch) -> None:
+        backend = _RecordingBackend()
+        db = _C2Db([])  # 当前用户没有收藏
+        client = _make_client(db)
+        import app.api.contents.agent_file as af
+
+        monkeypatch.setattr(af, "get_storage_backend", lambda: backend)
+        resp = client.post("/api/v1/contents/agent/export", json={})
+        assert resp.status_code == 422
+        assert resp.json()["details"]["status"] == "empty", "G3 依赖此信号区分空收藏与其它 422"
+        assert backend.puts == {} and backend.signs == []
+
+    @pytest.mark.integration
+    def test_put_object_failure_maps_to_file_001_503(self, monkeypatch) -> None:
+        from app.services.external.storage import StorageError
+
+        backend = _RecordingBackend()
+        backend.put_error = StorageError("COS_PUT_FAILED", "down", retryable=True)
+        db = _C2Db([_collection_row(FAKE_USER_A, 1)])
+        client = _make_client(db)
+        import app.api.contents.agent_file as af
+
+        monkeypatch.setattr(af, "get_storage_backend", lambda: backend)
+        resp = client.post("/api/v1/contents/agent/export", json={"scope": "all"})
+        assert resp.status_code == 503
+        assert resp.json()["code"] == "FILE_001"
+
+
+class TestLinkedReads:
+    """C1 双向带出：relationship 必须真实读取，不空口承诺。"""
+
+    @pytest.mark.integration
+    def test_collection_linked_returns_memories(self, monkeypatch) -> None:
+        db = _FakeDb(collections={12: _collection(FAKE_USER_A)})
+        mem = SimpleNamespace(
+            entry_id="m_abcdef123456", user_id=FAKE_USER_A,
+            summary="洱海那天的记忆", text="正文", valid_to=None, superseded_by=None,
+        )
+        db.execute = lambda stmt: _FakeResultRows([mem])  # type: ignore[method-assign]
+        client = _make_client(db)
+        resp = client.get("/api/v1/contents/agent/collection/12/linked")
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["linked_memories"][0]["memory_id"] == "m_abcdef123456"
+        assert data["linked_memories"][0]["title"] == "洱海那天的记忆"
+
+    @pytest.mark.integration
+    def test_collection_linked_forbidden_for_others(self) -> None:
+        db = _FakeDb(collections={12: _collection(FAKE_USER_B)})
+        client = _make_client(db)
+        resp = client.get("/api/v1/contents/agent/collection/12/linked")
+        assert resp.status_code == 403
+
+    @pytest.mark.integration
+    def test_memory_linked_returns_collections(self, monkeypatch) -> None:
+        db = _FakeDb()
+        mem = SimpleNamespace(entry_id="m_abcdef123456", user_id=FAKE_USER_A)
+        db.scalar = lambda stmt: mem  # type: ignore[method-assign]
+        db.execute = lambda stmt: _FakeResultRows([  # type: ignore[method-assign]
+            _collection_row(FAKE_USER_A, 12, title="洱海攻略"),
+        ])
+        client = _make_client(db)
+        resp = client.get("/api/v1/contents/agent/memory/m_abcdef123456/linked")
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["linked_collections"][0]["collection_id"] == 12
+        assert data["linked_collections"][0]["title"] == "洱海攻略"
+
+
+class TestLinkIdempotencyUnderRace:
+    """并发重复关联：IntegrityError 当幂等成功，不能 500。"""
+
+    @pytest.mark.integration
+    def test_duplicate_link_is_idempotent_success(self) -> None:
+        from sqlalchemy.exc import IntegrityError
+
+        class _RaceDb(_FakeDb):
+            def __init__(self):
+                super().__init__(collections={12: _collection(FAKE_USER_A)})
+                self.rollbacks = 0
+
+            def scalar(self, stmt):
+                return SimpleNamespace(
+                    entry_id="m_abcdef123456", user_id=FAKE_USER_A,
+                    valid_to=None, superseded_by=None,
+                )
+
+            def commit(self):
+                raise IntegrityError("INSERT", {}, Exception("duplicate key"))
+
+            def rollback(self):
+                self.rollbacks += 1
+
+        db = _RaceDb()
+        client = _make_client(db)
+        resp = client.post(
+            "/api/v1/contents/agent/collection-link",
+            json={"collection_id": 12, "memory_id": "m_abcdef123456"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"]["linked"] is True
+        assert db.rollbacks == 1, "IntegrityError 后必须 rollback 再按幂等成功返回"

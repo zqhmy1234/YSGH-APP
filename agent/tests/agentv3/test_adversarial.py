@@ -68,6 +68,20 @@ def skill_sandbox():
     shutil.rmtree(base, ignore_errors=True)
 
 
+@pytest.fixture(autouse=True)
+def _clear_skill_catalog_cache():
+    """隔离 skill_catalog 的 lru_cache，避免沙箱目录快照污染后续测试文件。
+
+    本文件三处用例把 skills.SKILLS_DIR monkeypatch 到临时沙箱（symlink 逃逸 /
+    断链 / SKILL.md 篡改），其中断链用例还会主动调用 skill_catalog() 填充缓存。
+    若不清，pytest 按文件字母序接着跑 test_skills.py 时会读到只含沙箱残缺目录
+    的缓存而误红。前后各清一次，用例自身与后续文件都拿到干净的目录快照。
+    """
+    skills.skill_catalog.cache_clear()
+    yield
+    skills.skill_catalog.cache_clear()
+
+
 class TestSkillPathTraversal:
     """白名单 name 之外一律 ValueError，绝不读系统文件。"""
 

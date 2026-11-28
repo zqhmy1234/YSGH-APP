@@ -1,4 +1,4 @@
-"""渐进披露的 skill 加载中间件（T4 · 2026-11-27）。
+"""渐进披露的 skill 加载中间件（T4 · 2026-11-27；G3 加固 2026-11-28）。
 
 本仓 LangChain 1.0.3 的 `langchain.agents.middleware` **没有** SkillsMiddleware /
 FilesystemMiddleware（设计稿按更新版本写的）。这里用现成的 `@dynamic_prompt`
@@ -10,14 +10,30 @@ FilesystemMiddleware（设计稿按更新版本写的）。这里用现成的 `@
 
 路径安全：只认固定白名单 name，不接受路径/扩展名/相对跳转；读文件前还要
 确认 SKILL.md 解析后的真实路径仍在 skills 目录内，拒绝符号链接逃逸。
+
+G3 加固（2026-11-28）：
+  · frontmatter 改 `yaml.safe_load`，支持多行（`|`）/引号/含冒号的值；
+  · `skill_catalog()` 加 lru_cache —— SKILL.md 是部署时静态资源，避免每轮
+    模型调用重读 5 个文件；
+  · `read_skill` 记"本轮已读"，重复请求只回简短提示，不再把整篇正文重复
+    注入上下文。用「带锁 dict + 会话键」而非 ContextVar：LangChain 每次
+    tool.invoke 会复制 ContextVar 上下文（写入传不回调用方），会话键取
+    request_context 的 user_id/run_id，无上下文时退回线程 id，线程安全。
 """
+
 from __future__ import annotations
 
 import logging
+import threading
+from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
+import yaml
 from langchain.agents.middleware import dynamic_prompt
 from langchain.tools import tool
+
+from yishu.context import request_context
 
 logger = logging.getLogger(__name__)
 
@@ -32,9 +48,66 @@ ALLOWED_SKILLS: frozenset[str] = frozenset(
     }
 )
 
+# 本轮已读 skill：会话键 → 已读 name 集合。带锁保证并发安全；有界（超限即清）
+# 避免长期运行的进程无限增长。每轮 agent 运行开头由 _prepare_run 重置。
+_READ_LOCK = threading.Lock()
+_SESSION_READS: dict[str, set[str]] = {}
+_MAX_SESSIONS = 512
+
+
+def _session_key() -> str:
+    """会话键：优先 (user_id, run_id)，无上下文时退回线程 id。"""
+    ctx = request_context.get()
+    if ctx is not None:
+        user_id = str(getattr(ctx, "user_id", "") or "")
+        run_id = str(getattr(ctx, "run_id", "") or "")
+        if user_id or run_id:
+            return f"{user_id}:{run_id}"
+    return f"thread:{threading.get_ident()}"
+
+
+def reset_read_skills() -> None:
+    """重置"本轮已读"集合；由 agent._prepare_run 在每次运行开头调用。"""
+    with _READ_LOCK:
+        _SESSION_READS.pop(_session_key(), None)
+
+
+def _already_read(name: str) -> bool:
+    with _READ_LOCK:
+        return name in _SESSION_READS.get(_session_key(), set())
+
+
+def _mark_read(name: str) -> None:
+    key = _session_key()
+    with _READ_LOCK:
+        names = _SESSION_READS.setdefault(key, set())
+        names.add(name)
+        # 宁可偶尔少去重，也不让会话字典无限增长。
+        if len(_SESSION_READS) > _MAX_SESSIONS:
+            _SESSION_READS.clear()
+
 
 class SkillPathEscapeError(ValueError):
     """SKILL.md 解析后跳出允许目录（符号链接逃逸）；仍属 ValueError 家族。"""
+
+
+def _parse_frontmatter(text: str, name: str) -> tuple[dict[str, Any], str]:
+    """把 SKILL.md 拆成 (frontmatter 映射, 正文)；格式错/非法 YAML 一律拒。
+
+    分隔符仍是 `---` 独占一行（frontmatter 与正文的边界）。frontmatter 内容
+    交给 `yaml.safe_load`，不再用 `line.startswith("description:")` 手撕——
+    后者遇到多行 `description: |`、带引号、值里含冒号时会读错或截断。
+    """
+    if not text.startswith("---\n") or "\n---\n" not in text[4:]:
+        raise ValueError(f"skill {name} 的 SKILL.md frontmatter 格式错误")
+    front, body = text[4:].split("\n---\n", 1)
+    try:
+        meta = yaml.safe_load(front)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"skill {name} 的 SKILL.md frontmatter 不是合法 YAML: {exc}") from exc
+    if not isinstance(meta, dict):
+        raise ValueError(f"skill {name} 的 SKILL.md frontmatter 必须是映射")
+    return meta, body.strip()
 
 
 def _parse_skill(name: str) -> tuple[str, str]:
@@ -44,23 +117,20 @@ def _parse_skill(name: str) -> tuple[str, str]:
     allowed_root = SKILLS_DIR.resolve()
     skill_md = (SKILLS_DIR / name / "SKILL.md").resolve()
     if not skill_md.is_relative_to(allowed_root):
-        raise SkillPathEscapeError(
-            f"skill {name} 的 SKILL.md 指向允许目录之外，拒绝读取"
-        )
+        raise SkillPathEscapeError(f"skill {name} 的 SKILL.md 指向允许目录之外，拒绝读取")
     text = skill_md.read_text(encoding="utf-8")
-    if not text.startswith("---\n") or "\n---\n" not in text[4:]:
-        raise ValueError(f"skill {name} 的 SKILL.md frontmatter 格式错误")
-    front, body = text[4:].split("\n---\n", 1)
-    description = ""
-    for line in front.splitlines():
-        if line.startswith("description:"):
-            description = line.split(":", 1)[1].strip()
-            break
-    return description, body.strip()
+    meta, body = _parse_frontmatter(text, name)
+    description = str(meta.get("description") or "").strip()
+    return description, body
 
 
+@lru_cache(maxsize=1)
 def skill_catalog() -> str:
-    """启动时注入的目录：只有 name + description（渐进披露的上半截）。"""
+    """启动时注入的目录：只有 name + description（渐进披露的上半截）。
+
+    SKILL.md 属部署时静态资源，`lru_cache` 安全；动态改文件后调用
+    `skill_catalog.cache_clear()` 即可（测试也用它隔离）。
+    """
     lines = ["[可用技能] 下面每项只给了名称与用途；需要完整步骤时先调 read_skill(name)，不要凭名称猜。"]
     for name in sorted(ALLOWED_SKILLS):
         try:
@@ -68,7 +138,8 @@ def skill_catalog() -> str:
         except (OSError, ValueError) as exc:
             logger.warning("skill 目录项读取失败 name=%s: %s", name, exc)
             continue
-        lines.append(f"- {name}：{description}")
+        # 多行 description（YAML |）折叠成一行，保持"目录每项一行"的可读性。
+        lines.append(f"- {name}：{' '.join(description.split())}")
     lines.append("调用 read_skill 后再按正文步骤执行；技能不算工具清单里的工具。")
     return "\n".join(lines)
 
@@ -89,10 +160,16 @@ def read_skill(name: str) -> str:
     Args:
         name: record-memory / revise-memory / record-person / manage-collection / review-memory 之一。
     """
+    if _already_read(name):
+        return f"技能 {name} 的正文已在本轮读取过，请直接按已读步骤执行；不要重复请求整篇正文（重复注入会浪费上下文）。"
     try:
-        return read_skill_body(name)
+        body = read_skill_body(name)
     except (OSError, ValueError) as exc:
         return f"读取技能失败：{exc}"
+    # 只有真正读到正文才记"已读"；失败不记，允许下一次带正确参数重试。
+    if not body.startswith("读取技能失败"):
+        _mark_read(name)
+    return body
 
 
 @dynamic_prompt

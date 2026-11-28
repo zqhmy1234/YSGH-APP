@@ -153,4 +153,8 @@ class KnowledgeCollection(Base):
         "MemoryEntry",
         secondary="collection_memory_links",
         back_populates="linked_collections",
+        # C1 真实读取：selectin 一次批量加载关联记忆；passive_deletes 让删收藏
+        # 时 DB 的 ON DELETE CASCADE 清关联行，ORM 不做多余的逐行删除。
+        lazy="selectin",
+        passive_deletes=True,
     )

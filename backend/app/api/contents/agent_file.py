@@ -2,19 +2,34 @@
 
 全部挂 contents 共享 router，鉴权走 `agent_service_user`
 （X-Agent-Token + X-On-Behalf-Of，fail-closed；token 未配 503 / 错 token 401），
-`include_in_schema=False` —— 这三个端点能以任意用户身份行事，不进公开 OpenAPI。
+`include_in_schema=False` —— 这些端点能以任意用户身份行事，不进公开 OpenAPI。
 
 分工：DB 查询与签票在本模块；字段投影 / 三态 / 输入校验在纯模块
 `app.services.file_cards`（裸单测可直接验证）。签票失败一律 unavailable，
 不给空 URL、不编造；Office 无派生预览件时降级"仅下载"。
+
+## 审计闭合（2026-11-27）
+
+* **C2**：不再信任 agent 送来的 Markdown 字节，backend 按当前 user 查
+  `knowledge_collections` 自己拼（同 agent 侧四元素格式，不读敏感表）。
+* **预览 inline / 下载 attachment**：签票传 `content_disposition`（§D1:313）。
+* **审计**：导出 / 删收藏 / 关联写结构化日志（user/object_key/hash/结果/request_id），
+  绝不记完整 URL、正文或明文 token；OBO 代执行审计在 deps 层。
+* **exports/ 生命周期**：URL 15min 过期，但对象默认永久留存。当前仓库无对象过期
+  lifecycle 配置/定时清理 job，需运维在 COS 配 `exports/{uid}/` 前缀 1 天过期规则
+  （或接入 cleanup_job 定期扫描）；见文件末尾生命周期说明。
 """
 from __future__ import annotations
 
+import hashlib
+import logging
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 
-from fastapi import Depends, Query
+from fastapi import Depends, Query, Request
 from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.contents.serializers import router
@@ -26,12 +41,16 @@ from app.infra.query_helpers import alive_clause
 from app.schemas.agent_file import (
     AgentFileResult,
     CollectionDeleteOut,
+    CollectionLinkedOut,
     CollectionLinkIn,
     CollectionLinkOut,
     CollectionWriteIn,
     CollectionWriteOut,
+    LinkedCollectionOut,
+    LinkedMemoryOut,
     MarkdownExportIn,
     MarkdownExportOut,
+    MemoryLinkedOut,
 )
 from app.schemas.common import ApiResponse
 from app.services.external.storage import best_effort_delete, get_storage_backend
@@ -41,7 +60,10 @@ from app.services.file_cards import (
     RESULT_OK,
     RESULT_REJECTED,
     RESULT_UNAVAILABLE,
+    attachment_filename,
     build_card,
+    build_collection_markdown,
+    escape_like,
     export_object_key,
     is_active_memory,
     normalize_collection_payload,
@@ -49,6 +71,27 @@ from app.services.file_cards import (
     validate_link_input,
     validate_markdown,
 )
+
+_logger = logging.getLogger("yishu.agent_file")
+
+
+def _audit(action: str, user_id: str, request: Request | None, **fields) -> None:
+    """结构化审计：只记元数据，不记正文、完整签名 URL 或明文 token。"""
+    state = getattr(request, "state", None)
+    payload = {
+        "event": "AGENT_AUDIT",
+        "action": action,
+        "user_id": str(user_id),
+        "request_id": (getattr(state, "request_id", "") if state is not None else "") or "",
+        "at": datetime.now(UTC).isoformat(),
+        **fields,
+    }
+    _logger.info("%s", payload)
+
+
+def _request_id(request: Request | None) -> str:
+    state = getattr(request, "state", None)
+    return (getattr(state, "request_id", "") if state is not None else "") or ""
 
 
 def _row_projection(row: Content) -> dict:
@@ -67,17 +110,45 @@ def _row_projection(row: Content) -> dict:
     }
 
 
-def _signer(user_id: str):
-    """现签现发（不落库）；后端存储故障抛错由 build_card 转 unavailable。"""
+def _collection_projection(row: KnowledgeCollection) -> dict:
+    """收藏 ORM → 拼 Markdown 用的纯 dict（不读 memories/sensitive 表）。"""
+    return {
+        "content_type": row.content_type,
+        "title": row.title,
+        "source": row.source,
+        "topics": row.topics,
+        "content": row.content,
+    }
 
-    def sign(key: str, ttl: int) -> str | None:
-        return get_storage_backend().get_download_url(key, user_id=user_id, ttl=ttl)
 
-    return sign
+def _memory_title(row: MemoryEntry) -> str:
+    """关联记忆摘要标题：优先 summary，回落正文前 60 字（不回全文）。"""
+    return str(row.summary or "").strip() or str(row.text or "").strip()[:60]
+
+
+def _signers(user_id: str) -> tuple[Callable[[str, int], str | None], Callable[[str, int], str | None]]:
+    """预览票 inline、下载票 attachment（§D1:313）。
+
+    现签现发（不落库）；后端存储故障抛错由 build_card 转 unavailable。
+    """
+    def preview(key: str, ttl: int) -> str | None:
+        return get_storage_backend().get_download_url(
+            key, user_id=user_id, ttl=ttl, content_disposition="inline"
+        )
+
+    def download(key: str, ttl: int) -> str | None:
+        name = attachment_filename(key.split("/")[-1] if key else None)
+        disposition = f'attachment; filename="{name}"'
+        return get_storage_backend().get_download_url(
+            key, user_id=user_id, ttl=ttl, content_disposition=disposition
+        )
+
+    return preview, download
 
 
 @router.get("/agent/file", response_model=ApiResponse[AgentFileResult], include_in_schema=False)
 def agent_find_file(
+    request: Request,
     q: str = Query("", max_length=200, description="按文件名/正文/备注匹配"),
     content_id: str | None = Query(None, max_length=64, description="按 id 精确取回（别人的 → rejected）"),
     content_type: str | None = Query(None, max_length=32, description="按 file_kind 或 content_type 过滤"),
@@ -86,7 +157,7 @@ def agent_find_file(
     user: User = Depends(agent_service_user),
 ):
     """找回原件：只回卡片元数据，不把文件正文/字节读进模型上下文。"""
-    sign = _signer(str(user.id))
+    sign_preview, sign_download = _signers(str(user.id))
     if content_id:
         try:
             uuid.UUID(content_id)
@@ -107,12 +178,13 @@ def agent_find_file(
                 or_(Content.file_kind == content_type, Content.content_type == content_type)
             )
         if q:
-            pattern = f"%{q}%"
+            # %/_ 是 LIKE 通配符：转义后加 escape='\\'，让搜索词按字面量匹配。
+            pattern = f"%{escape_like(q)}%"
             stmt = stmt.where(
                 or_(
-                    Content.file_name.ilike(pattern),
-                    Content.text.ilike(pattern),
-                    Content.remark.ilike(pattern),
+                    Content.file_name.ilike(pattern, escape="\\"),
+                    Content.text.ilike(pattern, escape="\\"),
+                    Content.remark.ilike(pattern, escape="\\"),
                 )
             )
         rows = list(
@@ -123,43 +195,174 @@ def agent_find_file(
         return ApiResponse(data=result(RESULT_NOT_FOUND, reason="没有匹配的文件").as_dict())
 
     cards = []
+    skipped = 0
     for row in rows:
-        card, ok = build_card(_row_projection(row), sign_preview=sign, sign_download=sign)
+        card, ok = build_card(_row_projection(row), sign_preview=sign_preview, sign_download=sign_download)
         if not ok:
-            # 签票失败：不给空 URL、不返回半张卡片
-            return ApiResponse(
-                data=result(RESULT_UNAVAILABLE, reason="文件存储暂不可用，请稍后再试").as_dict()
-            )
+            # 逐卡降级（可选差距 10）：一张签票失败不再拖垮整批，跳过该卡继续。
+            skipped += 1
+            continue
         cards.append(card)
-    return ApiResponse(
-        data=result(RESULT_OK, items=cards).as_dict()
-    )
+    if not cards:
+        return ApiResponse(
+            data=result(RESULT_UNAVAILABLE, reason="文件存储暂不可用，请稍后再试").as_dict()
+        )
+    reason = f"{skipped} 张卡片的存储签名暂不可用，已跳过" if skipped else ""
+    return ApiResponse(data=result(RESULT_OK, reason=reason, items=cards).as_dict())
 
 
 @router.post("/agent/export", response_model=ApiResponse[MarkdownExportOut], include_in_schema=False)
 def agent_export_markdown(
+    request: Request,
     req: MarkdownExportIn,
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
 ):
-    """C2：收 Markdown 字节 → 对象存储 → 15min 签名 URL（不复活 Coze）。"""
-    try:
-        markdown = validate_markdown(req.markdown)
-    except ValueError as exc:
-        raise ApiError(ERR_CONTENT_005, str(exc), http=422) from exc
+    """C2：backend 按当前 user 查收藏 → 拼 Markdown → 对象存储 → 15min 附件票。
 
-    key = export_object_key(str(user.id), req.title)
-    backend = get_storage_backend()
-    backend.put_object(key, markdown.encode("utf-8"))
+    绝不收 agent 送来的 Markdown/`title` 字节（schema extra=forbid）：被污染的 agent
+    无法把全量敏感记忆拼进来让后端签名下发。空收藏 422 不给链接。
+    """
+    # 后端权威查询：只查当前 user 的收藏；collection_ids 只是缩小范围的选择器。
+    stmt = select(KnowledgeCollection).where(KnowledgeCollection.user_id == str(user.id))
+    if req.collection_ids:
+        selected: list[int] = []
+        for raw in req.collection_ids:
+            try:
+                cid = int(str(raw).strip())
+            except (TypeError, ValueError):
+                raise ApiError(ERR_CONTENT_005, "collection_ids 必须为整数字符串", http=422) from None
+            if cid > 0:
+                selected.append(cid)
+        if not selected:
+            raise ApiError(ERR_CONTENT_005, "collection_ids 无有效项", http=422)
+        stmt = stmt.where(KnowledgeCollection.id.in_(selected))
+    rows = list(db.execute(stmt.order_by(KnowledgeCollection.created_at.desc())).scalars().all())
+    # 纵深防御：即便上游 SQL 条件被改写，也绝不把别人的收藏拼进来。
+    owned = [r for r in rows if str(r.user_id) == str(user.id)]
+
     try:
-        url = backend.get_download_url(key, user_id=str(user.id), ttl=DOWNLOAD_TTL)
+        markdown = validate_markdown(build_collection_markdown([_collection_projection(r) for r in owned]))
+    except ValueError as exc:
+        raise ApiError(
+            ERR_CONTENT_005, str(exc), http=422, details={"status": "empty"}
+        ) from exc
+
+    key = export_object_key(str(user.id), "收藏")
+    digest = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
+    backend = get_storage_backend()
+    try:
+        backend.put_object(key, markdown.encode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 —— 存储写失败统一 ERR_FILE_001 503，不冒 500
+        _audit(
+            "export_markdown", str(user.id), request, object_key=key,
+            markdown_bytes=len(markdown.encode("utf-8")), markdown_sha256=digest[:16],
+            result="failure", stage="put_object", request_id=_request_id(request),
+        )
+        raise ApiError(ERR_FILE_001, "导出写入失败，请稍后重试", http=503) from exc
+
+    try:
+        url = backend.get_download_url(
+            key,
+            user_id=str(user.id),
+            ttl=DOWNLOAD_TTL,
+            content_disposition='attachment; filename="collection.md"',
+        )
     except Exception as exc:  # noqa: BLE001
         best_effort_delete(key, backend)
+        _audit(
+            "export_markdown", str(user.id), request, object_key=key,
+            markdown_bytes=len(markdown.encode("utf-8")), markdown_sha256=digest[:16],
+            result="failure", stage="sign", request_id=_request_id(request),
+        )
         raise ApiError(ERR_FILE_001, "导出签名失败，请稍后重试", http=503) from exc
     if not url:
         best_effort_delete(key, backend)
+        _audit(
+            "export_markdown", str(user.id), request, object_key=key,
+            markdown_bytes=len(markdown.encode("utf-8")), markdown_sha256=digest[:16],
+            result="failure", stage="sign_empty_url", request_id=_request_id(request),
+        )
         raise ApiError(ERR_FILE_001, "导出签名失败，请稍后重试", http=503)
-    return ApiResponse(data=MarkdownExportOut(url=url, expires_in=DOWNLOAD_TTL, object_key=key))
+
+    # 成功留痕：不记完整 URL、不记正文，只记对象键/长度/hash/结果。
+    _audit(
+        "export_markdown", str(user.id), request, object_key=key,
+        markdown_bytes=len(markdown.encode("utf-8")), markdown_sha256=digest[:16],
+        result="success", scope=req.scope, request_id=_request_id(request),
+    )
+    return ApiResponse(
+        data=MarkdownExportOut(
+            url=url, expires_in=DOWNLOAD_TTL, object_key=key, total_collections=len(owned)
+        )
+    )
+
+
+@router.get(
+    "/agent/collection/{collection_id}/linked",
+    response_model=ApiResponse[CollectionLinkedOut],
+    include_in_schema=False,
+)
+def agent_collection_linked(
+    request: Request,
+    collection_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(agent_service_user),
+):
+    """C1 正向：按收藏查关联记忆（真实读取 secondary 关系，不止声明）。"""
+    collection = db.get(KnowledgeCollection, collection_id)
+    if collection is None:
+        raise ApiError(ERR_CONTENT_010, "收藏不存在", http=404)
+    if str(collection.user_id) != str(user.id):
+        raise ApiError(ERR_AUTH_001, "收藏不属于当前用户", http=403)
+
+    rows = db.execute(
+        select(MemoryEntry)
+        .join(CollectionMemoryLink, CollectionMemoryLink.memory_id == MemoryEntry.entry_id)
+        .where(CollectionMemoryLink.collection_id == collection_id)
+    ).scalars().all()
+    items = [
+        LinkedMemoryOut(memory_id=str(r.entry_id), title=_memory_title(r))
+        for r in rows
+        if str(r.user_id) == str(user.id)  # 纵深防御：只带出本人的记忆
+    ]
+    return ApiResponse(data=CollectionLinkedOut(collection_id=collection_id, linked_memories=items))
+
+
+@router.get(
+    "/agent/memory/{memory_id}/linked",
+    response_model=ApiResponse[MemoryLinkedOut],
+    include_in_schema=False,
+)
+def agent_memory_linked(
+    request: Request,
+    memory_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(agent_service_user),
+):
+    """C1 反向：按记忆查关联收藏（与正向共用同一关联表，做实双向带出）。"""
+    memory = db.scalar(select(MemoryEntry).where(MemoryEntry.entry_id == memory_id))
+    if memory is None:
+        raise ApiError(ERR_CONTENT_010, "记忆不存在", http=404)
+    if str(memory.user_id) != str(user.id):
+        raise ApiError(ERR_AUTH_001, "记忆不属于当前用户", http=403)
+
+    rows = db.execute(
+        select(KnowledgeCollection)
+        .join(
+            CollectionMemoryLink,
+            CollectionMemoryLink.collection_id == KnowledgeCollection.id,
+        )
+        .where(CollectionMemoryLink.memory_id == memory_id)
+    ).scalars().all()
+    items = [
+        LinkedCollectionOut(
+            collection_id=int(r.id), title=r.title, content_type=r.content_type
+        )
+        for r in rows
+        if str(r.user_id) == str(user.id)
+    ]
+    return ApiResponse(data=MemoryLinkedOut(memory_id=memory_id, linked_collections=items))
 
 
 @router.post(
@@ -168,6 +371,7 @@ def agent_export_markdown(
     include_in_schema=False,
 )
 def agent_link_collection_memory(
+    request: Request,
     req: CollectionLinkIn,
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
@@ -197,8 +401,17 @@ def agent_link_collection_memory(
         raise ApiError(ERR_CONTENT_005, "记忆已失效或已被替代，不能关联", http=422)
 
     if db.get(CollectionMemoryLink, (collection_id, memory_id)) is None:
-        db.add(CollectionMemoryLink(collection_id=collection_id, memory_id=memory_id))
-        db.commit()
+        try:
+            db.add(CollectionMemoryLink(collection_id=collection_id, memory_id=memory_id))
+            db.commit()
+        except IntegrityError:
+            # 并发下另一请求抢先插入：先查后插的 TOCTOU 命中复合主键唯一约束。
+            # 语义上"已关联"就是幂等成功，rollback 后按成功回执，绝不 500。
+            db.rollback()
+    _audit(
+        "collection_link", str(user.id), request, collection_id=collection_id,
+        memory_id=memory_id, result="success", request_id=_request_id(request),
+    )
     return ApiResponse(
         data=CollectionLinkOut(linked=True, collection_id=collection_id, memory_id=memory_id)
     )
@@ -208,6 +421,7 @@ def agent_link_collection_memory(
     "/agent/collection", response_model=ApiResponse[CollectionWriteOut], include_in_schema=False
 )
 def agent_create_collection(
+    request: Request,
     req: CollectionWriteIn,
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
@@ -226,6 +440,10 @@ def agent_create_collection(
     db.add(row)
     db.commit()
     db.refresh(row)
+    _audit(
+        "collection_create", str(user.id), request, collection_id=int(row.id),
+        result="success", request_id=_request_id(request),
+    )
     return ApiResponse(data=CollectionWriteOut(collection_id=int(row.id), saved=True))
 
 
@@ -235,16 +453,38 @@ def agent_create_collection(
     include_in_schema=False,
 )
 def agent_delete_collection(
+    request: Request,
     collection_id: int,
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
 ):
-    """B5 永久删收藏：只删本人；关联行由 FK ON DELETE CASCADE 清理。"""
+    """B5 永久删收藏：只删本人；关联行由 FK ON DELETE CASCADE 清理。
+
+    OBO 代理下的高敏操作（删收藏）留结构化审计，便于追溯谁在何时代理了谁。
+    """
     row = db.get(KnowledgeCollection, collection_id)
     if row is None:
         return ApiResponse(data=CollectionDeleteOut(collection_id=collection_id, deleted=False))
     if str(row.user_id) != str(user.id):
+        _audit(
+            "collection_delete", str(user.id), request, collection_id=collection_id,
+            result="forbidden", request_id=_request_id(request),
+        )
         raise ApiError(ERR_AUTH_001, "收藏不属于当前用户", http=403)
     db.delete(row)
     db.commit()
+    _audit(
+        "collection_delete", str(user.id), request, collection_id=collection_id,
+        result="success", request_id=_request_id(request),
+    )
     return ApiResponse(data=CollectionDeleteOut(collection_id=collection_id, deleted=True))
+
+
+# ── exports/ 生命周期（差距 5）────────────────────────────────────────────
+# 导出对象写在 `exports/{uid}/{uuid}-{safe}.md`，签名 URL 15min 失效，但对象本身
+# 目前**永久留存**（fake/fs 落在内存/磁盘，COS 落在桶里）。仓库现有 cleanup_job
+# 只扫描 `uploads/` 孤儿分片，没有对象过期 lifecycle 配置。
+# 运维需二选一（本代码不做自动删除，避免 15min 窗口内提前失效）：
+#   ① COS 控制台配 `exports/` 前缀 1 天过期生命周期规则（推荐，零代码）；
+#   ② cron 每日扫描对象键前缀 `exports/`、mtime > 1 天的对象批量删除。
+# 期间日志审计（本模块 _audit）保留 object_key 供核对，不记正文/完整 URL。

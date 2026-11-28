@@ -90,6 +90,11 @@ class MemoryEntry(Base):
         "KnowledgeCollection",
         secondary="collection_memory_links",
         back_populates="linked_memories",
+        # C1 真实读取：selectin 让关系在查询后一次批量加载，避免 N+1；
+        # passive_deletes 配合 DB 级 ON DELETE CASCADE——删记忆时由数据库清关联行，
+        # ORM 不再逐条 SELECT+DELETE（少一次往返，也避免并发下 phantom delete）。
+        lazy="selectin",
+        passive_deletes=True,
     )
 
     def as_agent_snapshot(self) -> dict[str, Any]:

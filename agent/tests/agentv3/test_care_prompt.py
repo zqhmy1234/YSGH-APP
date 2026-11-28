@@ -7,6 +7,7 @@
 当前这轮适不适用，可能把真实倾诉误判为代发而拒绝落库。`_render_care` 是唯一真源，
 本文件因此同时守两件事：条件段内容齐全 + sp 里不得再出现同义复制。
 """
+
 from __future__ import annotations
 
 import json
@@ -105,7 +106,7 @@ def test_sp_has_no_duplicate_care_rules_and_tools_unchanged():
     """档1 反向断言：care 规矩不得回到 sp 常驻段（否则又变成无触发条件的双写）。"""
     path = _REPO_ROOT / "agent" / "config" / "agent_llm_config.json"
     cfg = json.loads(path.read_text(encoding="utf-8"))
-    assert len(cfg["tools"]) == 15  # D1 find_file 纳入后 14→15
+    assert len(cfg["tools"]) == 16  # D1 find_file 14→15；C2 export_knowledge_collections 15→16
     assert "care_observation=true 时" not in cfg["sp"], (
         "sp 又出现无触发条件的关怀常驻段——唯一真源应是 prompt_layers._render_care"
     )

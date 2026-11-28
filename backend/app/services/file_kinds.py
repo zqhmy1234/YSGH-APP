@@ -43,6 +43,12 @@ _LIMITS_MB: dict[str, int] = {
     KIND_TEXT: 10,
 }
 
+# ── SniffResult 结构化结果码（端点据此判 413/422，不再靠中文子串）──────────
+SNIFF_OK = "OK"
+SNIFF_TOO_LARGE = "TOO_LARGE"
+SNIFF_BAD_MAGIC = "BAD_MAGIC"
+SNIFF_TRUNCATED = "TRUNCATED"
+
 # ── 魔数签名 ──────────────────────────────────────────────────────────────
 _PDF_MAGIC = b"%PDF-"
 _JPEG_MAGIC = b"\xff\xd8\xff"
@@ -51,13 +57,30 @@ _GIF_MAGIC = b"GIF8"
 _WEBP_RIFF = b"RIFF"
 _WEBP_TAG = b"WEBP"
 _HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1", b"avif"}
+_ISO_BMFF_FTYP = b"ftyp"
+# ISO-BMFF major brand：M4A/M4B 是纯音频，其余（isom/mp41/avc1/...）按视频
+_AUDIO_BRANDS = {b"M4A ", b"M4B "}
 _ZIP_MAGIC = b"PK\x03\x04"
-# ZIP 家族里，内部条目路径能区分 Office 与纯压缩包
-_OFFICE_ENTRY_MARKERS = (b"word/", b"xl/", b"ppt/", b"[Content_Types].xml")
+_ZIP_EOCD = b"PK\x05\x06"
+_ZIP_CENTRAL = b"PK\x01\x02"
+_EOCD_MAX_TAIL = 22 + 0xFFFF  # EOCD 固定 22 字节 + 最大 64 KiB ZIP 注释
+_CENTRAL_MAX_BYTES = 4 * 1024 * 1024  # central directory 扫描上限（防 DoS）
+# 真正的 OOXML 主部件；只在 central directory 里认，local header 不作唯一判据
+_OFFICE_MAIN_PARTS = {
+    "word/document.xml",
+    "xl/workbook.xml",
+    "xl/sharedstrings.xml",
+    "ppt/presentation.xml",
+}
 _ID3 = b"ID3"
 _WAV_RIFF = b"RIFF"
 _WAV_TAG = b"WAVE"
-_MP4_FTYP = b"ftyp"
+_FLAC_MAGIC = b"fLaC"
+_AMR_MAGICS = (b"#!AMR-WB\n", b"#!AMR\n", b"#!AMR")
+# 纯文本伪装标记：可 UTF-8/GB18030 解码，但含 HTML/JS 特征的一律拒
+_TEXT_MARKUP_MARKERS = (
+    "<script", "<html", "<!doctype", "<iframe", "javascript:", "onerror=", "onload=",
+)
 
 # 扩展名 → kind（仅作交叉校验线索 + 无魔数时的兜底，如纯文本）
 _EXT_KIND: dict[str, str] = {
@@ -87,53 +110,167 @@ def file_too_large(size_bytes: int, kind: str) -> bool:
     return size_bytes > max_bytes_for(kind)
 
 
+def _zip_entry_names(data: bytes) -> list[str] | None:
+    """从尾部 EOCD 定位 central directory，返回真实条目名；无合法 EOCD → None。
+
+    central directory 在**文件尾部**（不是头部）：local header 里的 `word/` 字样
+    可被任意普通 zip 伪造，不能作为 Office 判据。注释长度自洽校验防止签名
+    出现在注释中被误认。
+    """
+    tail = data[max(0, len(data) - _EOCD_MAX_TAIL):]
+    search_end = len(tail)
+    while True:
+        pos = tail.rfind(_ZIP_EOCD, 0, search_end)
+        if pos < 0:
+            return None
+        candidate = tail[pos:]
+        if len(candidate) >= 22:
+            comment_len = int.from_bytes(candidate[20:22], "little")
+            if comment_len == len(candidate) - 22:
+                break
+        search_end = pos
+
+    directory_offset = int.from_bytes(candidate[16:20], "little")
+    directory_size = int.from_bytes(candidate[12:16], "little")
+    if directory_size == 0 or directory_size > _CENTRAL_MAX_BYTES:
+        return []
+    directory = data[directory_offset:directory_offset + directory_size]
+    names: list[str] = []
+    index = 0
+    while index + 46 <= len(directory):
+        if directory[index:index + 4] != _ZIP_CENTRAL:
+            break
+        name_len = int.from_bytes(directory[index + 28:index + 30], "little")
+        extra_len = int.from_bytes(directory[index + 30:index + 32], "little")
+        entry_comment_len = int.from_bytes(directory[index + 32:index + 34], "little")
+        raw_name = directory[index + 46:index + 46 + name_len]
+        if not raw_name:
+            break
+        try:
+            names.append(raw_name.decode("utf-8"))
+        except UnicodeDecodeError:
+            names.append(raw_name.decode("latin-1", errors="replace"))
+        index += 46 + name_len + extra_len + entry_comment_len
+    return names
+
+
+def _is_office_zip(names: list[str] | None) -> bool:
+    """central directory 中存在真实 OOXML 主部件才算 Office。"""
+    if not names:
+        return False
+    lowered = {name.lower().lstrip("/") for name in names}
+    return bool(lowered & _OFFICE_MAIN_PARTS)
+
+
+def _is_mp3_frame_sync(data: bytes) -> bool:
+    """MPEG 音频帧同步校验：11-bit sync + 合法版本/层/码率字段。"""
+    if len(data) < 4 or data[0] != 0xFF:
+        return False
+    # UTF-16 LE BOM (FF FE) 的字节形状与 MPEG 帧头相似，必须先排除
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return False
+    second, third = data[1], data[2]
+    if (second & 0xE0) != 0xE0:          # 11 位同步头必须全 1
+        return False
+    if ((second >> 3) & 0x03) == 0x01:   # version=01 为保留值
+        return False
+    if ((second >> 1) & 0x03) == 0x00:   # layer=00 为保留值
+        return False
+    if ((third >> 4) & 0x0F) in (0x00, 0x0F):  # 码率索引 0000/1111 非法
+        return False
+    return True
+
+
+def _decode_text(raw: bytes) -> str | None:
+    """与抽取层一致的编码降级链：UTF-8(sig) → GB18030 → UTF-16(BOM)。"""
+    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        try:
+            return raw.decode("utf-16")
+        except UnicodeDecodeError:
+            return None
+    for encoding in ("utf-8-sig", "gb18030"):
+        # 末尾多字节字符可能被截断（尤其头部嗅探只截 4KB）：逐字节回退重试。
+        for end in (len(raw), len(raw) - 1, len(raw) - 2, len(raw) - 3):
+            if end <= 0:
+                break
+            try:
+                return raw[:end].decode(encoding)
+            except UnicodeDecodeError:
+                continue
+    return None
+
+
+def _contains_markup(text: str) -> bool:
+    """HTML/JS 标记检测：输入是**完整**解码文本，不是固定窗口切片。"""
+    lowered = text.lower()
+    return any(marker in lowered for marker in _TEXT_MARKUP_MARKERS)
+
+
+def text_markup_detected(data: bytes) -> bool:
+    """公开守卫：完整字节流里是否藏 HTML/JS 标记（供抽取层二次复扫）。
+
+    不能只看前 N 字节——脚本可垫在窗口之后或跨窗口边界；文本类上限仅 10MB
+    （csv 归 office 50MB），全量解码是线性成本，远小于把脚本喂给模型的危害。
+    """
+    text = _decode_text(data)
+    return text is not None and _contains_markup(text)
+
+
+def _is_plain_text_sample(text: str) -> bool:
+    """GB18030 几乎能解任意字节，需再验可打印比例，防二进制伪装成文本。"""
+    sample = text[:4096]
+    if not sample.strip():
+        return False
+    control = sum(1 for ch in sample if ord(ch) < 32 and ch not in "\r\n\t")
+    return control / len(sample) < 0.02
+
+
 def detect_file_kind(data: bytes, filename: str | None = None) -> str | None:
     """按魔数识别类型；无法识别或伪装（MZ/HTML 等）返回 None。
 
     魔数优先于扩展名：PDF 字节 + .jpg 名 → pdf。
-    ZIP 家族（PK）按内部条目路径细分 office vs zip。
-    纯文本无魔数 → 用扩展名兜底，且校验是合法 UTF-8 可打印文本。
+    ZIP 家族（PK）解析尾部 central directory 细分 office vs zip。
+    纯文本无魔数 → 扩展名命中 + 编码降级链 + 非 HTML/JS 标记才算；
+    m4a/flac/amr 无真实魔数一律拒（零信任，不信扩展名）。
     """
     head = data[:16]
     if head.startswith(_PDF_MAGIC):
         return KIND_PDF
 
-    # ZIP 家族：Office 与 zip 同魔数，靠内部条目区分
     if head.startswith(_ZIP_MAGIC):
-        # 只在合理前缀范围内找（不扫整个大文件），前 4KB 足够命中 central directory
-        probe = data[:4096]
-        if any(marker in probe for marker in _OFFICE_ENTRY_MARKERS):
-            return KIND_OFFICE
-        return KIND_ZIP
+        return KIND_OFFICE if _is_office_zip(_zip_entry_names(data)) else KIND_ZIP
 
     if head.startswith(_JPEG_MAGIC) or head.startswith(_PNG_MAGIC) or head.startswith(_GIF_MAGIC):
         return KIND_IMAGE
     if len(data) >= 12 and head[:4] == _WEBP_RIFF and head[8:12] == _WEBP_TAG:
         return KIND_IMAGE
-    if len(data) >= 12 and head[4:8] == b"ftyp" and head[8:12] in _HEIF_BRANDS:
-        return KIND_IMAGE
-
-    if head.startswith(_ID3):
-        return KIND_AUDIO
-    if head[:4] == _WAV_RIFF and data[8:12] == _WAV_TAG:
-        return KIND_AUDIO
-    # 部分 m4a/flac 魔数不统一，扩展名兜底（但必须先排除伪装）
-    if len(data) >= 8 and data[4:8] == _MP4_FTYP:
+    if len(data) >= 12 and head[4:8] == _ISO_BMFF_FTYP:
+        brand = head[8:12]
+        if brand in _HEIF_BRANDS:
+            return KIND_IMAGE
+        if brand in _AUDIO_BRANDS:
+            return KIND_AUDIO
         return KIND_VIDEO
 
-    # 纯文本：无二进制魔数，扩展名命中 + UTF-8 可解码才算
-    ext = _ext_of(filename or "")
-    if ext in (".txt", ".md", ".csv"):
-        try:
-            data[:4096].decode("utf-8")
-        except UnicodeDecodeError:
-            return None
-        return KIND_TEXT if ext != ".csv" else KIND_OFFICE
-
-    # 音频扩展名兜底（m4a/flac/amr 魔数多样，信扩展名但仅限清单内）
-    if ext in (".m4a", ".flac", ".amr"):
+    if head.startswith(_ID3) or head.startswith(_FLAC_MAGIC):
+        return KIND_AUDIO
+    if any(head.startswith(magic) for magic in _AMR_MAGICS):
+        return KIND_AUDIO
+    if head[:4] == _WAV_RIFF and len(data) >= 12 and data[8:12] == _WAV_TAG:
+        return KIND_AUDIO
+    if _is_mp3_frame_sync(data):
         return KIND_AUDIO
 
+    ext = _ext_of(filename or "")
+    if ext in (".txt", ".md", ".csv"):
+        # 全量解码 + 全量标记扫描：QA 回归的 4KB 后脚本/跨边界标签必须全拒。
+        # 只喂 4KB 头部的 sniff_for_cap 仍走这里，但端点完整读取后会再判一次。
+        text = _decode_text(data)
+        if text is None or not _is_plain_text_sample(text) or _contains_markup(text):
+            return None
+        return KIND_OFFICE if ext == ".csv" else KIND_TEXT
+
+    # 无扩展名兜底：音频/视频等二进制必须有真实魔数。
     return None
 
 
@@ -153,7 +290,8 @@ def ext_kind(filename: str) -> str | None:
 class SniffResult:
     ok: bool
     kind: str | None
-    reason: str = ""          # 失败时可回显给客户端的明确文案
+    reason: str = ""          # 失败时可回显给客户端的明确文案（文案保持不变）
+    code: str = SNIFF_OK      # 结构化结果码：端点据此判 413/422，不再解析中文
 
 
 def _pdf_integrity_reason(data: bytes) -> str:
@@ -193,12 +331,27 @@ def sniff_and_check(data: bytes, filename: str, size_bytes: int | None = None) -
     """
     kind = detect_file_kind(data, filename)
     if kind is None:
-        return SniffResult(False, None, "文件魔数与类型不符或类型不支持")
+        return SniffResult(False, None, "文件魔数与类型不符或类型不支持", SNIFF_BAD_MAGIC)
     if kind == KIND_PDF:
         integrity_reason = _pdf_integrity_reason(data)
         if integrity_reason:
-            return SniffResult(False, KIND_PDF, integrity_reason)
+            return SniffResult(False, KIND_PDF, integrity_reason, SNIFF_TRUNCATED)
     actual_size = size_bytes if size_bytes is not None else len(data)
     if file_too_large(actual_size, kind):
-        return SniffResult(False, kind, f"{kind} 文件超过单类上限 {_LIMITS_MB[kind]}MB")
-    return SniffResult(True, kind)
+        return SniffResult(
+            False, kind, f"{kind} 文件超过单类上限 {_LIMITS_MB[kind]}MB", SNIFF_TOO_LARGE
+        )
+    return SniffResult(True, kind, "", SNIFF_OK)
+
+
+def sniff_for_cap(data: bytes, filename: str) -> SniffResult:
+    """流式收件的头部嗅探：只识别类型，跳过需完整文件的 PDF 完整性校验。
+
+    端点先读 4 KiB 调本函数决定该类读取上限，读完后再用 sniff_and_check 做
+    完整性 + 真实上限复核。ZIP 魔数此时无法区分 Office，调用方取两类上限
+    较大值作为流式读取上限。
+    """
+    kind = detect_file_kind(data, filename)
+    if kind is None:
+        return SniffResult(False, None, "文件魔数与类型不符或类型不支持", SNIFF_BAD_MAGIC)
+    return SniffResult(True, kind, "", SNIFF_OK)

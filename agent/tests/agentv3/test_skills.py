@@ -3,6 +3,7 @@
 承诺：启动时只注入 name/description（渐进披露），模型按需 read_skill 读正文；
 skill 不进 _TOOL_LIST、不计入工具数 parity、不改 sp。
 """
+
 from __future__ import annotations
 
 import ast
@@ -15,8 +16,11 @@ REPO = Path(__file__).resolve().parents[3]
 SKILLS_DIR = REPO / "agent" / "src" / "skills"
 AGENT_PY = REPO / "agent" / "src" / "agents" / "agent.py"
 EXPECTED = (
-    "record-memory", "revise-memory", "record-person",
-    "manage-collection", "review-memory",
+    "record-memory",
+    "revise-memory",
+    "record-person",
+    "manage-collection",
+    "review-memory",
 )
 
 
@@ -54,9 +58,7 @@ def test_read_skill_is_whitelisted_and_path_safe() -> None:
 
 def test_skills_middleware_mounted_but_tools_not_in_parity() -> None:
     tree = ast.parse(AGENT_PY.read_text(encoding="utf-8"))
-    tool_list = next(
-        n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_TOOL_LIST"
-    )
+    tool_list = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_TOOL_LIST")
     tool_src = ast.unparse(tool_list)
     for name in ("read_skill", "inject_skills"):
         assert name not in tool_src, f"{name} 不应进 _TOOL_LIST（不计入 parity）"
@@ -65,4 +67,4 @@ def test_skills_middleware_mounted_but_tools_not_in_parity() -> None:
     assert "inject_skills" in source
     assert "middleware=[handle_tool_errors, inject_turn_context, inject_skills]" in source
     cfg = json.loads((REPO / "agent" / "config" / "agent_llm_config.json").read_text(encoding="utf-8"))
-    assert len(cfg["tools"]) == 15  # skill 不改变工具数
+    assert len(cfg["tools"]) == 16  # skill 不改变工具数（C2 导出纳入后 15→16）

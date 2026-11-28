@@ -6,6 +6,7 @@
   · 签票/原件取回必须 HTTP（agent 进程禁 import COS client）。
   · 三态按态说话：not_found / rejected / unavailable；backend 挂了不给空结果。
 """
+
 from __future__ import annotations
 
 import json
@@ -22,9 +23,11 @@ from clients.backend_client import (
 
 
 def build_collection_markdown(rows: list[dict[str, Any]]) -> str:
-    """C2：按 content_type 分组拼 Markdown（标题 / 来源 / 正文 / 主题）。
+    """C2 历史拼装：按 content_type 分组拼 Markdown（标题 / 来源 / 正文 / 主题）。
 
-    只导收藏域，不含 App 的敏感全量记忆；空列表直接抛错（不给空文件链接）。
+    ⚠️ 2026-11-28 起导出流程已改为 backend 按 user 重查收藏并本地拼装 + 签名
+    （见 `export_knowledge_collections`），agent 侧**不再调用本函数**。保留仅为
+    历史审计/单测追溯其分组格式，勿在新代码里重新接回导出链。
     """
     if not rows:
         raise ValueError("收藏为空，没有可导出的内容")
@@ -58,8 +61,16 @@ def build_collection_markdown(rows: list[dict[str, Any]]) -> str:
 # 不因 backend 是"自己人"就信任它回包的形状。
 _CARD_ITEM_FIELDS: frozenset[str] = frozenset(
     {
-        "content_id", "file_name", "content_type", "file_kind", "mime",
-        "created_at", "size_bytes", "preview_url", "download_url", "download_only",
+        "content_id",
+        "file_name",
+        "content_type",
+        "file_kind",
+        "mime",
+        "created_at",
+        "size_bytes",
+        "preview_url",
+        "download_url",
+        "download_only",
     }
 )
 
@@ -93,12 +104,18 @@ def _card_result(data: Any) -> dict[str, Any]:
     # items 已经过 _project_card_items 过滤（空卡片不入列），bool(items) 安全。
     success = status == "ok" and bool(items)
     reason = str(data.get("reason") or "")
-    message = {
-        "ok": "已找到文件，卡片元数据如下（由客户端渲染，未读取文件正文）",
-        "not_found": reason or "没有找到符合条件的文件（也可能已被删除）",
-        "rejected": reason or "这份文件不属于当前用户，不能提供",
-        "unavailable": reason or "文件服务暂不可用，请稍后重试",
-    }.get(status, reason or "文件服务返回了未知状态")
+    if status == "ok" and not items:
+        # status=ok 但命中项全被卡片白名单过滤空：不能再说"已找到文件"——
+        # success=false 时 message 必须与 not_found/unavailable 同一口径，
+        # 明确告诉模型"没找到可用卡片，不要编造下载链接"。
+        message = "没有找到可用的文件卡片，请如实告知用户，不要编造下载链接"
+    else:
+        message = {
+            "ok": "已找到文件，卡片元数据如下（由客户端渲染，未读取文件正文）",
+            "not_found": reason or "没有找到符合条件的文件（也可能已被删除）",
+            "rejected": reason or "这份文件不属于当前用户，不能提供",
+            "unavailable": reason or "文件服务暂不可用，请稍后重试",
+        }.get(status, reason or "文件服务返回了未知状态")
     return {
         "success": success,
         "status": status,

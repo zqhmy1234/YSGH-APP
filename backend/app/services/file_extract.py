@@ -1,17 +1,19 @@
-"""多类型文件正文抽取（D1 · 2026-11-27）——纯函数、零外部依赖。
+"""多类型文件正文抽取（D1 · 2026-11-27；差距 6/7/8 升级）。
 
-为什么不用 pypdf/python-docx：本仓 requirements 没有它们，且 CI 的 D1 单测在
-`uv run --with pytest`（裸环境）里跑，只能依赖标准库。这里用
-PDF 内容流词法（Tj/TJ）+ OOXML 的 ZIP/XML 结构覆盖家庭场景最常见的类型：
-  · PDF：FlateDecode 流解压 → Tj/TJ 字符串 → UTF-8/UTF-16/GB18030 解码
-  · Office：docx（w:t）/ pptx（a:t）/ xlsx（sharedStrings + 单元格）/ csv
-  · ZIP：内部 txt/md/csv 文本（有上限，防压缩炸弹）
-  · 纯文本：UTF-8/GB18030 直读
+生产路径按需加载 pypdf / python-docx / python-pptx / openpyxl（已写进
+requirements.txt），覆盖家庭场景的关键精度：
+  · PDF：pypdf extract_text(layout) 处理 CID/ToUnicode；加密、空文本层返回空 + 状态；
+    手写 BT/ET 词法仅作 pypdf 缺失/解析失败/UTF-8 乱码纠偏的降级
+  · Office：docx 段落/表格/页眉页脚/脚注/批注/文本框，pptx 备注，xlsx 日期；
+    手写 ElementTree 仅作库缺失时的降级
+  · ZIP：内部 txt/md/csv 文本（条目/总量/单件/压缩比四重上限，防炸弹）
+  · 纯文本：UTF-8(sig)/GB18030/UTF-16 直读
 图片/音频/视频本身没有可抽正文 → 返回空串，由 `build_metadata_text` 生成
 文件名/类型/MIME/备注/时间的可检索文本（用户拍板：抽不出正文也要能搜到）。
 
-安全：XML 先拒绝 DOCTYPE/ENTITY（防 billion-laughs）；ZIP 限条目数与解压总量；
-所有输出截断到 MAX_EXTRACT_CHARS，不把整本 PDF 塞进向量/上下文。
+安全：正文唯一来源是解析库结果（PDF 不回退全字节扫描，字典/注释/JS 不进正文）；
+XML 先拒绝 DOCTYPE/ENTITY（防 billion-laughs）；ZIP 分块读且限条目/总量/单件/
+压缩比；宏与外链不执行、不发网络请求；输出截断到 MAX_EXTRACT_CHARS。
 """
 from __future__ import annotations
 
@@ -31,12 +33,22 @@ from app.services.file_kinds import (
     KIND_TEXT,
     KIND_VIDEO,
     KIND_ZIP,
+    text_markup_detected,
 )
 
 MAX_EXTRACT_CHARS = 64 * 1024
-_MAX_ZIP_ENTRIES = 2000
+# 差距8：条目数收紧 + 压缩比上限（Zip Bomb 加固）
+_MAX_ZIP_ENTRIES = 1000
 _MAX_ZIP_TOTAL_BYTES = 64 * 1024 * 1024
 _MAX_ZIP_MEMBER_BYTES = 256 * 1024
+_MAX_ZIP_RATIO = 100
+_ZIP_READ_CHUNK = 64 * 1024
+
+# 抽取状态标记（返回给 handler 落 extra.extract_status / extract_detail）
+STATUS_EXTRACTED = "extracted"
+STATUS_ENCRYPTED = "encrypted"
+STATUS_CID_NO_TOUNICODE = "cid_without_tounicode"
+STATUS_EMPTY_TEXT_LAYER = "empty_text_layer"
 
 _STREAM_RE = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.DOTALL)
 # TJ 数组内的字符串 / 十六进制串；Tj 单串在 _TEXT_OP_RE 里单独捕获
@@ -103,6 +115,44 @@ def mime_for(kind: str, filename: str) -> str:
         KIND_TEXT: "text/plain",
     }
     return fallbacks.get(kind, "application/octet-stream")
+
+
+# ── 可选依赖加载器（生产用真库，缺失时手写解析器降级）─────────────────────
+# 单测可 monkeypatch 这些函数返回 None，验证零依赖降级路径仍可用。
+def _load_pdf_reader() -> Any | None:
+    try:
+        from pypdf import PdfReader
+
+        return PdfReader
+    except ImportError:
+        return None
+
+
+def _load_docx_document() -> Any | None:
+    try:
+        from docx import Document
+
+        return Document
+    except ImportError:
+        return None
+
+
+def _load_pptx_presentation() -> Any | None:
+    try:
+        from pptx import Presentation
+
+        return Presentation
+    except ImportError:
+        return None
+
+
+def _load_openpyxl_workbook() -> Any | None:
+    try:
+        from openpyxl import load_workbook
+
+        return load_workbook
+    except ImportError:
+        return None
 
 
 def _bytes_to_text(raw: bytes) -> str:
@@ -201,8 +251,8 @@ def _pdf_stream_bytes(data: bytes, match: re.Match[bytes]) -> bytes:
     return match.group(1)
 
 
-def extract_pdf_text(data: bytes) -> str:
-    """PDF 正文抽取：只取内容流 BT...ET 块内的 Tj/TJ；没有则空正文。"""
+def _manual_pdf_text(data: bytes) -> str:
+    """手写 BT/ET 降级：只取内容流 BT...ET 块内 Tj/TJ；无块即空，不猜正文。"""
     chunks: list[str] = []
     for match in _STREAM_RE.finditer(data):
         text = _bt_et_text(_pdf_stream_bytes(data, match))
@@ -211,8 +261,83 @@ def extract_pdf_text(data: bytes) -> str:
     result = "\n".join(chunks).strip()
     if result:
         return result[:MAX_EXTRACT_CHARS]
-    # 兜底：非标准 stream 标记时仍只扫原始 BT...ET 块；无块即空，不猜正文。
+    # 非标准 stream 标记时仍只扫原始 BT...ET 块；无块即空，不猜正文。
     return _bt_et_text(data)[:MAX_EXTRACT_CHARS]
+
+
+def _cjk_count(text: str) -> int:
+    return sum(1 for char in text if "\u4e00" <= char <= "\u9fff")
+
+
+def _has_cid_without_tounicode(reader: Any) -> bool:
+    """检测 Type0/CID 字体缺 ToUnicode：pypdf 输出会是控制字符乱码，不可信。"""
+    try:
+        for page in reader.pages:
+            resources = page.get("/Resources")
+            if not resources:
+                continue
+            fonts = resources.get("/Font")
+            if not fonts:
+                continue
+            for key in fonts.keys():
+                font = fonts[key].get_object()
+                if str(font.get("/Subtype", "")) != "/Type0":
+                    continue
+                if "/ToUnicode" not in font:
+                    return True
+    except Exception:  # noqa: BLE001 —— 探测失败按"无证据"处理，不阻断抽取
+        return False
+    return False
+
+
+def extract_pdf_text_with_status(data: bytes) -> tuple[str, str]:
+    """PDF 正文抽取（生产走 pypdf）+ 状态标记。
+
+    安全边界：正文**唯一**来源是 pypdf 的 extract_text 结果（只读页面内容流），
+    不回退全字节扫描，PDF 字典/注释/JS 字符串一律不进正文。手写 BT/ET 仅在
+    pypdf 缺失、解析失败或 pypdf 按 PDFDocEncoding 把 UTF-8 中文解成乱码时，
+    作为兼容降级参与；CID 无 ToUnicode、加密、空文本层一律返回空 + 状态。
+
+    Returns:
+        (text, status)：status ∈ extracted/encrypted/cid_without_tounicode/
+        empty_text_layer。
+    """
+    reader_cls = _load_pdf_reader()
+    if reader_cls is None:  # CI 零依赖降级
+        text = _manual_pdf_text(data)
+        return text, STATUS_EXTRACTED if text else STATUS_EMPTY_TEXT_LAYER
+
+    try:
+        reader = reader_cls(io.BytesIO(data))
+    except Exception:  # noqa: BLE001 —— 非标准/损坏 PDF 走手写降级，不 500
+        text = _manual_pdf_text(data)
+        return text, STATUS_EXTRACTED if text else STATUS_EMPTY_TEXT_LAYER
+
+    if reader.is_encrypted:
+        return "", STATUS_ENCRYPTED
+    if _has_cid_without_tounicode(reader):
+        return "", STATUS_CID_NO_TOUNICODE
+
+    try:
+        text = "\n".join(
+            (page.extract_text(extraction_mode="layout") or "") for page in reader.pages
+        ).strip()
+    except Exception:  # noqa: BLE001 —— 单页解析失败不否定整份文件
+        text = ""
+
+    # 手写版只作兼容纠偏：某些历史夹具把 UTF-8 字节直接写进 PDF 字符串，
+    # pypdf 按 PDFDocEncoding 解出乱码；手写 BT/ET 按 UTF-8 解出正确中文。
+    manual = _manual_pdf_text(data)
+    if manual and _cjk_count(manual) > _cjk_count(text):
+        text = manual
+    if not text:
+        return "", STATUS_EMPTY_TEXT_LAYER
+    return text[:MAX_EXTRACT_CHARS], STATUS_EXTRACTED
+
+
+def extract_pdf_text(data: bytes) -> str:
+    """PDF 正文抽取：只取内容流 BT...ET 块内的 Tj/TJ；没有则空正文。"""
+    return extract_pdf_text_with_status(data)[0]
 
 
 def _xml_root(data: bytes) -> ET.Element | None:
@@ -259,13 +384,44 @@ def _xml_paragraphs(root: ET.Element | None, paragraph_tag: str, text_tag: str) 
     return "\n".join(lines)
 
 
+def _zip_limits_ok(infos: list[zipfile.ZipInfo]) -> bool:
+    """条目数 / 解压总量 / 压缩比三重上限，任一超标即整包拒。"""
+    if len(infos) > _MAX_ZIP_ENTRIES:
+        return False
+    if sum(info.file_size for info in infos) > _MAX_ZIP_TOTAL_BYTES:
+        return False
+    for info in infos:
+        if info.file_size <= 0:
+            continue  # 空成员（stored 时 compress_size 也为 0）不参与比值
+        if info.compress_size == 0:
+            return False  # 声称有内容却零压缩字节：畸形/伪造条目
+        if info.file_size / info.compress_size > _MAX_ZIP_RATIO:
+            return False
+    return True
+
+
+def _read_zip_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+    """分块读成员（不再 zf.read 一次性解压），单成员硬顶 _MAX_ZIP_MEMBER_BYTES。"""
+    out = bytearray()
+    try:
+        with zf.open(info) as reader:
+            while len(out) < _MAX_ZIP_MEMBER_BYTES:
+                block = reader.read(min(_ZIP_READ_CHUNK, _MAX_ZIP_MEMBER_BYTES - len(out)))
+                if not block:
+                    break
+                out.extend(block)
+    except (zipfile.BadZipFile, RuntimeError, EOFError, OSError, zlib.error):
+        return bytes(out)
+    return bytes(out)
+
+
 def _xlsx_text(zf: zipfile.ZipFile, names: list[str]) -> str:
     shared: list[str] = []
     shared_name = next(
         (n for n in names if n.lower().endswith("xl/sharedstrings.xml")), None
     )
     if shared_name:
-        root = _xml_root(zf.read(shared_name))
+        root = _xml_root(_read_zip_member(zf, zf.getinfo(shared_name)))
         for item in root.iter() if root is not None else ():
             if _local_name(item.tag) == "si":
                 shared.append(
@@ -276,7 +432,7 @@ def _xlsx_text(zf: zipfile.ZipFile, names: list[str]) -> str:
     ]
     lines: list[str] = []
     for name in sheet_names[:20]:
-        root = _xml_root(zf.read(name))
+        root = _xml_root(_read_zip_member(zf, zf.getinfo(name)))
         if root is None:
             continue
         for cell in root.iter():
@@ -294,22 +450,18 @@ def _xlsx_text(zf: zipfile.ZipFile, names: list[str]) -> str:
 
 
 def _zip_text(data: bytes) -> str:
-    """普通 zip 内 txt/md/csv 正文（限条目/单件/总量，防压缩炸弹）。"""
+    """普通 zip 内 txt/md/csv 正文（条目/总量/单件/压缩比四重上限）。"""
     if not zipfile.is_zipfile(io.BytesIO(data)):
         return ""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             infos = zf.infolist()
-            if len(infos) > _MAX_ZIP_ENTRIES:
-                return ""
-            if sum(info.file_size for info in infos) > _MAX_ZIP_TOTAL_BYTES:
+            if not _zip_limits_ok(infos):
                 return ""
             chunks: list[str] = []
             for info in infos:
                 if info.filename.lower().endswith((".txt", ".md", ".csv")):
-                    raw = zf.read(info)
-                    if len(raw) > _MAX_ZIP_MEMBER_BYTES:
-                        raw = raw[:_MAX_ZIP_MEMBER_BYTES]
+                    raw = _read_zip_member(zf, info)
                     text = _bytes_to_text(raw).strip()
                     if text:
                         chunks.append(f"[{info.filename}]\n{text}")
@@ -321,43 +473,143 @@ def _zip_text(data: bytes) -> str:
 
 
 def extract_office_text(data: bytes, filename: str) -> str:
-    """Office 正文抽取：docx/pptx/xlsx 走 OOXML，csv 直读；老二进制格式留空。"""
+    """Office 正文抽取：生产用 python-docx/openpyxl/python-pptx，缺失时手写降级。
+
+    安全边界：宏/外链文件只作普通 ZIP 条目读取（不执行、不发网络请求），
+    XML 解析先拒 DOCTYPE/ENTITY；ZIP 四重上限同样适用。
+    """
     ext = Path(filename or "").suffix.lower()
     if ext == ".csv":
+        # 纵深防御：即便恶意文件绕过收件嗅探（如历史库存），也不让脚本进正文。
+        if text_markup_detected(data):
+            return ""
         return _bytes_to_text(data[:MAX_EXTRACT_CHARS])
     if not zipfile.is_zipfile(io.BytesIO(data)):
         # .doc/.xls/.ppt 是 OLE 复合文档，标准库无法可靠抽取；不猜、不编正文
         return ""
+
+    def _collector() -> tuple[list[str], Any]:
+        parts: list[str] = []
+        seen: set[str] = set()
+
+        def add(text: str) -> None:
+            cleaned = (text or "").strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                parts.append(cleaned)
+
+        return parts, add
+
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             infos = zf.infolist()
-            if len(infos) > _MAX_ZIP_ENTRIES:
-                return ""
-            if sum(info.file_size for info in infos) > _MAX_ZIP_TOTAL_BYTES:
+            if not _zip_limits_ok(infos):
                 return ""
             names = [info.filename for info in infos]
             lower = [n.lower() for n in names]
+
             if "word/document.xml" in lower:
-                parts: list[str] = []
+                parts, add = _collector()
                 for name in names:
                     low = name.lower()
                     if not (low.startswith("word/") and low.endswith(".xml")):
                         continue
                     if not ("document" in low or "header" in low or "footer" in low):
                         continue
-                    parts.append(_xml_paragraphs(_xml_root(zf.read(name)), "p", "t"))
-                return "\n".join(p for p in parts if p)[:MAX_EXTRACT_CHARS]
+                    add(_xml_paragraphs(_xml_root(_read_zip_member(zf, zf.getinfo(name))), "p", "t"))
+                # python-docx：表格、页眉页脚（宏不执行）
+                document_cls = _load_docx_document()
+                if document_cls is not None:
+                    try:
+                        document = document_cls(io.BytesIO(data))
+                        for paragraph in document.paragraphs:
+                            add(paragraph.text)
+                        for table in document.tables:
+                            for row in table.rows:
+                                add("\t".join(cell.text for cell in row.cells))
+                        for section in document.sections:
+                            for paragraph in section.header.paragraphs:
+                                add(paragraph.text)
+                            for paragraph in section.footer.paragraphs:
+                                add(paragraph.text)
+                    except Exception:  # noqa: BLE001, S110 —— 库解析失败走手写结果
+                        pass
+                # 脚注/批注：手写安全 XML（DOCTYPE/ENTITY 已在 _xml_root 拒绝）
+                for auxiliary in ("word/footnotes.xml", "word/comments.xml"):
+                    if auxiliary in lower:
+                        add(
+                            _xml_paragraphs(
+                                _xml_root(_read_zip_member(zf, zf.getinfo(auxiliary))), "p", "t"
+                            )
+                        )
+                return "\n".join(parts)[:MAX_EXTRACT_CHARS]
+
             if any(n.startswith("ppt/slides/") and n.endswith(".xml") for n in lower):
-                parts = []
+                parts, add = _collector()
                 for name in names:
                     if name.lower().startswith("ppt/slides/") and name.lower().endswith(".xml"):
-                        parts.append(_xml_paragraphs(_xml_root(zf.read(name)), "p", "t"))
-                return "\n".join(p for p in parts if p)[:MAX_EXTRACT_CHARS]
-            if "xl/sharedstrings.xml" in lower:  # lower 已小写，勿用驼峰比较
+                        add(_xml_paragraphs(_xml_root(_read_zip_member(zf, zf.getinfo(name))), "p", "t"))
+                # python-pptx：形状文字 + 演讲者备注
+                presentation_cls = _load_pptx_presentation()
+                if presentation_cls is not None:
+                    try:
+                        presentation = presentation_cls(io.BytesIO(data))
+                        for slide in presentation.slides:
+                            for shape in slide.shapes:
+                                if shape.has_text_frame:
+                                    add(shape.text_frame.text)
+                            if slide.has_notes_slide:
+                                add(slide.notes_slide.notes_text_frame.text)
+                    except Exception:  # noqa: BLE001, S110 —— 库解析失败走手写结果
+                        pass
+                return "\n".join(parts)[:MAX_EXTRACT_CHARS]
+
+            if "xl/sharedstrings.xml" in lower or "xl/workbook.xml" in lower:
+                # openpyxl：日期序列号还原为 ISO 日期；keep_links=False 不解析外链
+                workbook_cls = _load_openpyxl_workbook()
+                if workbook_cls is not None:
+                    try:
+                        workbook = workbook_cls(io.BytesIO(data), data_only=True, keep_links=False)
+                        lines: list[str] = []
+                        for sheet in workbook.worksheets[:20]:
+                            for row in sheet.iter_rows():
+                                for cell in row:
+                                    value = cell.value
+                                    if value is None:
+                                        continue
+                                    if hasattr(value, "isoformat"):
+                                        value = value.isoformat()
+                                    item = str(value).strip()
+                                    if item:
+                                        lines.append(item)
+                        result = "\n".join(lines)[:MAX_EXTRACT_CHARS]
+                        if result:
+                            return result
+                    except Exception:  # noqa: BLE001, S110 —— 库解析失败走手写结果
+                        pass
                 return _xlsx_text(zf, names)[:MAX_EXTRACT_CHARS]
-            return ""
-    except (zipfile.BadZipFile, RuntimeError, KeyError):
+
+            # 普通 zip 被误判成 Office（无 OOXML 主部件）→ 回退 ZIP 分类抽正文
+            return _zip_text(data)[:MAX_EXTRACT_CHARS]
+    except (zipfile.BadZipFile, RuntimeError, KeyError, OSError):
         return ""
+
+
+def extract_text_with_status(kind: str, data: bytes, filename: str = "") -> tuple[str, str]:
+    """抽正文 + 状态标记（供 handler 落 extra.extract_status / extract_detail）。
+
+    统一守卫下沉到这一层：上传同步路径与 worker 异步重抽（PDF/DOCX/PPTX/XLSX/
+    ZIP 等所有 kind）都经过此处，命中 HTML/JS 标记即空正文 + 空文本层状态，
+    杜绝「上传挡住、worker 又写回脚本」的第二道闸绕过。
+    """
+    if kind == KIND_PDF:
+        body, detail = extract_pdf_text_with_status(data)
+    else:
+        body = extract_text(kind, data, filename)
+        detail = STATUS_EXTRACTED if body else STATUS_EMPTY_TEXT_LAYER
+    if body and text_markup_detected(body.encode("utf-8")):
+        return "", STATUS_EMPTY_TEXT_LAYER
+    return body, detail
 
 
 def extract_text(kind: str, data: bytes, filename: str = "") -> str:
@@ -367,6 +619,9 @@ def extract_text(kind: str, data: bytes, filename: str = "") -> str:
     if kind == KIND_OFFICE:
         return extract_office_text(data, filename)
     if kind == KIND_TEXT:
+        # 与收件嗅探同一守卫：脚本垫在抽取窗口之后/跨边界都不进 content.text。
+        if text_markup_detected(data):
+            return ""
         return _bytes_to_text(data[:MAX_EXTRACT_CHARS])
     if kind == KIND_ZIP:
         return _zip_text(data)
@@ -430,8 +685,15 @@ def build_search_text(
     extra: dict[str, Any] | None = None,
     taken_at: Any = None,
 ) -> str:
-    """上传端点同步生成入库正文：抽出的正文 + 元数据；两者都进检索。"""
+    """上传端点同步生成入库正文：抽出的正文 + 元数据；两者都进检索。
+
+    第二道闸：正文入检索前再扫一次 HTML/JS 标记。第一道在 extract_text/
+    detect_file_kind（收件全量复判），这里防止抽取层将来被改坏或被绕过时
+    脚本仍进 content.text；只丢正文，文件名等元数据保留可检索。
+    """
     body = extract_text(kind, data, filename).strip()
+    if body and text_markup_detected(body.encode("utf-8")):
+        body = ""
     metadata = "；".join(_metadata_parts(kind, file_name or filename, mime, extra, taken_at))
     combined = f"{body}\n{metadata}" if body and metadata else body or metadata
     return combined[:MAX_EXTRACT_CHARS]
