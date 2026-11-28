@@ -24,7 +24,15 @@ from app.services.file_kinds import (
 
 
 # ── 真实魔数样本（前 16 字节足够）─────────────────────────────────────────
-PDF = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog"
+# 完整 PDF 夹具：文件头 + 对象 + xref + startxref(偏移 9) + %%EOF。
+# 必须是结构完整的真 PDF —— sniff_and_check 按行业标准校验 EOF/xref，
+# 残缺夹具会被正确拒收，不该让它测"正常收件"的用例。
+PDF = (
+    b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"
+    b"xref\n0 1\n0000000000 65535 f \n"
+    b"trailer\n<< /Root 1 0 R /Size 1 >>\n"
+    b"startxref\n9\n%%EOF\n"
+)
 DOCX = b"PK\x03\x04" + b"\x00" * 2 + b"word/document.xml" + b"\x00" * 20
 XLSX = b"PK\x03\x04" + b"\x00" * 2 + b"xl/workbook.xml" + b"\x00" * 20
 PPTX = b"PK\x03\x04" + b"\x00" * 2 + b"ppt/presentation.xml" + b"\x00" * 20

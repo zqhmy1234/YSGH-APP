@@ -261,3 +261,33 @@ class TestMemoryIdInput:
             )
         )
         assert out["success"] is True
+
+
+class TestAllDirtyCardMustNotClaimSuccess:
+    """success 必须由有效卡片决定，不能用 bool([{}])==True 的 truthy 陷阱。"""
+
+    def test_all_dirty_items_yield_success_false(self) -> None:
+        data = {
+            "status": "ok",
+            "items": [
+                {"text": "secret body", "raw": "secret"},
+                {"content": "another secret", "bytes": b"xx"},
+            ],
+        }
+        out = ft._card_result(data)
+        assert out["success"] is False
+        assert out["items"] == []
+
+    def test_mixed_dirty_and_valid_card_keeps_success(self) -> None:
+        """有一张有效卡片时 success 仍为 True，脏卡片被丢弃。"""
+        data = {
+            "status": "ok",
+            "items": [
+                {"text": "secret", "file_name": None},
+                {"content_id": "c1", "file_name": "体检报告.pdf"},
+            ],
+        }
+        out = ft._card_result(data)
+        assert out["success"] is True
+        assert len(out["items"]) == 1
+        assert out["items"][0]["file_name"] == "体检报告.pdf"

@@ -156,24 +156,48 @@ class SniffResult:
     reason: str = ""          # 失败时可回显给客户端的明确文案
 
 
-def _is_header_only_pdf(data: bytes) -> bool:
-    """仅含 %PDF-x.y 版本行的截断文件：没有任何对象/trailer，正文必为空。"""
-    return bool(re.fullmatch(rb"%PDF-\d+(?:\.\d+)?[ \t\r\n]*", data))
+def _pdf_integrity_reason(data: bytes) -> str:
+    """PDF 结构完整性轻量校验（行业标准三层，纯字节、不解析 DOM）。
+
+    来源：Adobe Acrobat / mutool / qpdf 的截断判定口径——
+      1. 文件头 %PDF-x.y（detect_file_kind 已验魔数，这里查完整性）
+      2. 文件尾必须存在 %%EOF（缺 = 传输截断）
+      3. startxref 后的偏移必须落在文件长度内（越界 = xref 表截断）
+
+    只做"进解析器前的第一道门"，不做全量对象遍历——工业界共识是轻量
+    预判 + 需要时才深度解析，避免对大文件加载完整 DOM。
+    """
+    # 第 1 层：仅文件头，没有任何对象/trailer
+    if re.fullmatch(rb"%PDF-\d+(?:\.\d+)?[ \t\r\n]*", data):
+        return "PDF 文件不完整（仅含文件头），可能被截断或损坏"
+    # 第 2 层：文件尾标记（允许 %%EOF 后有空白，不允许大量残余）
+    tail = data.rstrip(b" \t\r\n\x00")
+    if not tail.endswith(b"%%EOF"):
+        return "PDF 文件不完整（缺少结束标记 %%EOF），可能被截断或损坏"
+    # 第 3 层：startxref 偏移必须指向文件内
+    match = re.search(rb"startxref\s+(\d+)\s*%%EOF\s*$", tail)
+    if match is not None:
+        offset = int(match.group(1))
+        if offset >= len(data):
+            return "PDF 文件不完整（startxref 指向文件之外），可能被截断或损坏"
+    return ""
 
 
 def sniff_and_check(data: bytes, filename: str, size_bytes: int | None = None) -> SniffResult:
     """聚合入口：魔数识别 + 完整性 + 上限检查一次做完（收件端点调用它）。
 
     - 识别失败 → ok=False，reason 含"魔数"（客户端显示"文件类型不支持/与内容不符"）
-    - 截断（只有 PDF 文件头）→ ok=False，reason 含"不完整"，端点回显明确提示
+    - 截断（仅文件头 / 缺 %%EOF / startxref 越界）→ ok=False，reason 含"不完整"，端点回显明确提示
     - 超限 → ok=False，reason 含"上限"（客户端显示明确的体积提示）
     - 成功 → ok=True + kind
     """
     kind = detect_file_kind(data, filename)
     if kind is None:
         return SniffResult(False, None, "文件魔数与类型不符或类型不支持")
-    if kind == KIND_PDF and _is_header_only_pdf(data):
-        return SniffResult(False, KIND_PDF, "PDF 文件不完整（仅含文件头），可能被截断或损坏")
+    if kind == KIND_PDF:
+        integrity_reason = _pdf_integrity_reason(data)
+        if integrity_reason:
+            return SniffResult(False, KIND_PDF, integrity_reason)
     actual_size = size_bytes if size_bytes is not None else len(data)
     if file_too_large(actual_size, kind):
         return SniffResult(False, kind, f"{kind} 文件超过单类上限 {_LIMITS_MB[kind]}MB")

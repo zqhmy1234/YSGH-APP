@@ -43,7 +43,15 @@ from app.services.file_kinds import (
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 UPLOAD_MODULE = BACKEND_ROOT / "app" / "api" / "contents" / "file_upload.py"
 
-PDF_HEAD = b"%PDF-1.7\n"
+PDF_HEAD = b"%PDF-1.7\n"  # 故意残缺：用于"截断 PDF 必须拒收"的用例
+# 完整 PDF（有 %%EOF + 合法 startxref）：用于"测别的事却需要正常收件"的用例，
+# 例如路径穿越文件名、空文件名、谎报体积——这些不该被完整性校验误伤。
+PDF_COMPLETE = (
+    b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"
+    b"xref\n0 1\n0000000000 65535 f \n"
+    b"trailer\n<< /Root 1 0 R /Size 1 >>\n"
+    b"startxref\n9\n%%EOF\n"
+)
 
 
 def _pdf_with_body_and_js(js_payload: str, body: str = "normal report text") -> bytes:
@@ -82,7 +90,7 @@ class TestPathTraversal:
         ],
     )
     def test_path_traversal_filename_cannot_poison_storage_key(self, evil_name: str) -> None:
-        verdict = sniff_and_check(PDF_HEAD + b"1 0 obj", evil_name, 10)
+        verdict = sniff_and_check(PDF_COMPLETE, evil_name, 10)
         assert verdict.ok is True  # 内容确为 PDF，按魔数收件
         ext = _cos_key_ext(evil_name)
         # 存储键由 uuid + 清洗后扩展名构成，绝不携带穿越片段
@@ -100,7 +108,7 @@ class TestPathTraversal:
 
     def test_empty_filename_uses_safe_fallback(self) -> None:
         assert _cos_key_ext("") == "pdf"
-        assert sniff_and_check(PDF_HEAD + b"x", "", 10).ok is True
+        assert sniff_and_check(PDF_COMPLETE, "", 10).ok is True
 
     def test_overlong_filename_is_bounded_in_storage_key(self) -> None:
         evil = "a" * 500 + ".pdf"
@@ -267,7 +275,8 @@ class TestDeclaredSize:
     """谎报 size_bytes：函数信任入参，但端点必须传实际读取字节数。"""
 
     def test_sniff_trusts_declared_size_but_endpoint_must_use_actual(self) -> None:
-        data = b"%PDF-1.7\n" + b"0" * 200
+        # 尾部追加空白（PDF 规范允许 %%EOF 后有空白），保持文件完整
+        data = PDF_COMPLETE + b" " * 200
         # 函数层面：信任调用方传入的 size（设计如此）
         assert sniff_and_check(data, "x.pdf", 1).ok is True
         assert sniff_and_check(data, "x.pdf", len(data)).ok is True
@@ -350,3 +359,46 @@ class TestPdfInducementOutsideTextBlocks:
             b"endstream\nendobj\n%%EOF\n"
         )
         assert "normal body after slash op" in extract_pdf_text(pdf)
+
+
+class TestPdfStructuralIntegrity:
+    """PDF 完整性三层校验（行业标准）：文件头 → %%EOF → startxref 偏移。
+
+    网模范实践（Adobe/mutool/qpdf 口径）：缺 EOF 或 startxref 越界 = 截断，
+    必须在进入解析器前拦掉，不能静默当正常文件收件。
+    """
+
+    def test_missing_eof_must_be_rejected(self) -> None:
+        """文件头+对象体但无 %%EOF → 截断，必须拒。"""
+        from app.services.file_kinds import sniff_and_check
+
+        pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"  # 无 %%EOF
+        verdict = sniff_and_check(pdf, "残缺报告.pdf")
+        assert verdict.ok is False
+        assert "不完整" in verdict.reason
+
+    def test_startxref_beyond_file_length_must_be_rejected(self) -> None:
+        """startxref 指向文件外 → xref 表截断，必须拒（工业界轻量校验第二层）。"""
+        from app.services.file_kinds import sniff_and_check
+
+        pdf = (
+            b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"
+            b"startxref\n999999\n%%EOF\n"
+        )
+        verdict = sniff_and_check(pdf, "坏偏移.pdf")
+        assert verdict.ok is False
+        assert "不完整" in verdict.reason
+
+    def test_complete_pdf_still_accepted(self) -> None:
+        """合法结构（有 %%EOF、startxref=0 在文件内）必须照常收件，不误杀。"""
+        from app.services.file_kinds import sniff_and_check
+
+        pdf = (
+            b"%PDF-1.4\n1 0 obj\n<< >>\nendobj\n"
+            b"xref\n0 1\n0000000000 65535 f \n"
+            b"trailer\n<< /Root 1 0 R /Size 1 >>\n"
+            b"startxref\n9\n%%EOF\n"
+        )
+        verdict = sniff_and_check(pdf, "正常报告.pdf")
+        assert verdict.ok is True
+        assert verdict.kind == "pdf"

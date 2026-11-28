@@ -72,7 +72,10 @@ def _project_card_items(raw_items: Any) -> list[dict[str, Any]]:
     for raw in raw_items:
         if not isinstance(raw, dict):
             continue
-        items.append({key: value for key, value in raw.items() if key in _CARD_ITEM_FIELDS})
+        projected = {key: value for key, value in raw.items() if key in _CARD_ITEM_FIELDS}
+        # 投影后一个有效字段都没有的条目 = 脏数据，不编造空卡片条目。
+        if any(value not in (None, "") for value in projected.values()):
+            items.append(projected)
     return items
 
 
@@ -87,6 +90,7 @@ def _card_result(data: Any) -> dict[str, Any]:
         }
     status = str(data.get("status") or "unavailable")
     items = _project_card_items(data.get("items"))
+    # items 已经过 _project_card_items 过滤（空卡片不入列），bool(items) 安全。
     success = status == "ok" and bool(items)
     reason = str(data.get("reason") or "")
     message = {
