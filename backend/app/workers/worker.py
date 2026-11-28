@@ -29,6 +29,20 @@ def get_worker_class():
         from rq.worker import SimpleWorker
 
         return SimpleWorker
+    if platform.system() == "Darwin":
+        # 2026-11-29 实测（队列吞吐排查）：RQ 3 的 Worker.execute_job 是
+        # `fork_work_horse`（每 job fork 一个子进程）。macOS 上 fork 会撞
+        # Objective-C/CoreFoundation 运行时：
+        #   objc[pid]: +[NSCharacterSet initialize] may have been in progress in
+        #   another thread when fork() was called. ... Crashing instead.
+        #   Work-horse terminated unexpectedly; waitpid returned 6 (signal 6)
+        # ⇒ 每条任务都在子进程里 SIGABRT，再按 Retry(10/30/90s) 反复重投，
+        # 队列只增不减、内容永远停在 processing。
+        # SimpleWorker 在本进程内执行（不 fork），既绕开该崩溃，也让
+        # BGE-M3 的 lru_cache 真正生效（否则每 job 重载模型 ≈5~12s）。
+        from rq.worker import SimpleWorker
+
+        return SimpleWorker
     from rq import Worker
 
     return Worker
@@ -91,9 +105,29 @@ def _sweep_orphan_contents() -> None:
     threading.Thread(target=_loop, name="orphan-sweeper", daemon=True).start()
 
 
+def _configure_logging() -> None:
+    """让 app 侧 INFO 日志真正可见（2026-11-29 队列吞吐排查）。
+
+    此前 worker 进程没有配置根 logger，默认 WARNING 级 ⇒ `app.services.pipeline`
+    的 JOB_START/JOB_END、`app.infra.embedding` 的模型加载耗时等埋点**全被吞掉**，
+    排查队列问题时只能靠 RQ 自身日志猜。级别可用 `YISHU_LOG_LEVEL` 覆盖。
+    """
+    import os
+
+    level = (os.environ.get("YISHU_LOG_LEVEL") or "INFO").upper()
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    logging.getLogger("yishu").setLevel(level)
+
+
 def main() -> None:
     """启动 RQ worker（python -m app.workers.worker [queue...]）"""
+    import os
     import sys
+
+    _configure_logging()
 
     from app.core.queue import QUEUE_HIGH, QUEUE_LOW, get_queue, redis
 
@@ -114,11 +148,25 @@ def main() -> None:
             "AI chips 打标与照片 AI 描述将跳过（配置缺失路径，主内容 done 不受影响）"
         )
 
-    worker = get_worker_class()(
+    worker_cls = get_worker_class()
+    worker = worker_cls(
         [get_queue(q) for q in queues],
         connection=redis,
     )
-    logger.info("RQ worker 启动，监听队列: %s", queues)
+    # 2026-11-29 埋点：启动即声明关键运行时事实，排查吞吐/积压时第一眼就能判断
+    # 「是不是 fork 版 + 没有共享 embedding 服务」这两件事导致的模型重复加载。
+    from app.core.config import settings as _settings
+
+    logger.info(
+        "RQ worker 启动：class=%s pid=%s 队列=%s | EMBEDDING_SERVICE_URL=%s "
+        "EMBEDDING_FALLBACK_LOCAL=%s | redis=%s",
+        worker_cls.__name__,
+        os.getpid(),
+        queues,
+        getattr(_settings, "embedding_service_url", "") or "<未配置>",
+        getattr(_settings, "embedding_fallback_local", None),
+        str(getattr(_settings, "redis_url", "")),
+    )
     # 2026-10-31：启动即巡检孤儿内容（+ 每 3 小时一次），见 _sweep_orphan_contents docstring。
     # 放在 work() 之前：确保「库里写着 processing 但队列里根本没 job」的残骸不会又堆两个月。
     _sweep_orphan_contents()

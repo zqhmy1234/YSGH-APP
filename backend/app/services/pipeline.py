@@ -450,9 +450,29 @@ def process_content(content_id: str, _inner=None) -> dict:
     timeout_s = settings.pipeline_hard_timeout_s
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pc-guard")
     try:
+        # 2026-11-29 埋点（队列吞吐排查）：把每个 job 的 pid 与总耗时打进日志。
+        # RQ 3 每 job fork 一个 work horse ⇒ 同一 worker 名下的 pid 会逐条变化，
+        # 且新 pid 里 BGE-M3 的 lru_cache 是空的（见 app/infra/embedding.get_model）。
+        # 这条日志与 embedding 的"加载完成 pid=… 耗时=…"配对，即可量化
+        # 「每条任务有多少时间是纯模型加载」。
+        import os as _os
+        import time as _time
+
+        _t0 = _time.perf_counter()
+        logger.info(
+            "JOB_START content=%s pid=%s timeout=%ss", content_id, _os.getpid(), timeout_s
+        )
         future = executor.submit(impl, content_id)
         try:
-            return future.result(timeout=timeout_s)
+            result = future.result(timeout=timeout_s)
+            logger.info(
+                "JOB_END content=%s pid=%s 耗时=%.2fs status=%s",
+                content_id,
+                _os.getpid(),
+                _time.perf_counter() - _t0,
+                (result or {}).get("status") if isinstance(result, dict) else "?",
+            )
+            return result
         except FuturesTimeoutError:
             logger.error(
                 "process_content %s 硬超时（%ss）——job 置 failed + retryable，"

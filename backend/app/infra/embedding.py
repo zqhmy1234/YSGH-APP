@@ -51,11 +51,32 @@ def get_model() -> SentenceTransformer:
     模型来源二选一（按`MODEL_NAME` 自动判定，无需改配置）：
       · 本地目录 `backend/models/bge-m3/config.json` 存在 → 用它（离线，推荐）
       · 否则回退 HF repo id `BAAI/bge-m3`（需HF_HUB_OFFLINE=0 且网络可达）
+
+    ⚠️ 2026-11-29 埋点（队列吞吐排查）：**本函数的单例缓存只在同进程内有效**。
+    RQ 3 的 `Worker.execute_job()` 是 `fork_work_horse`（每 job fork 一个子进程），
+    子进程继承的是**未加载模型**的父进程内存 ⇒ 每条任务都会重新走一遍这里，
+    模型加载成本（实测 5~12s）被摊到每条任务上，是吞吐塌陷的直接原因。
+    进程 id 一并打出来，便于在 worker 日志里肉眼确认"同一 worker 内 pid 却在变"。
     """
-    logger.info("加载 BGE-M3 模型: %s（device=%s）", MODEL_NAME, EMBED_DEVICE)
-    return SentenceTransformer(
+    import os
+    import time
+
+    t0 = time.perf_counter()
+    logger.info(
+        "加载 BGE-M3 模型: %s（device=%s, pid=%s）——进程内首次加载，之后的同进程调用走 lru_cache",
+        MODEL_NAME,
+        EMBED_DEVICE,
+        os.getpid(),
+    )
+    model = SentenceTransformer(
         MODEL_NAME, device=EMBED_DEVICE, model_kwargs={"torch_dtype": torch.float16}
     )
+    logger.info(
+        "BGE-M3 加载完成 pid=%s 耗时=%.2fs（该耗时会计入本进程处理的第一条任务）",
+        os.getpid(),
+        time.perf_counter() - t0,
+    )
+    return model
 
 
 def _remote_base() -> str:
