@@ -260,7 +260,8 @@ def _reset_test_collection() -> None:
     删除失败不阻断冒烟（Qdrant 不可达等），由主流程继续。
     """
     try:
-        from app.services.vector_store import cleanup_test_collections
+        # SearchPort/Vault 切片后 vector_store 已迁入 L0：app.services.vector_store 不存在
+        from app.infra.vector_store import cleanup_test_collections
 
         removed = cleanup_test_collections()
         if removed:
