@@ -39,6 +39,9 @@ pyarrow<26               # 上限必须钉（2026-10-10 CI 实测）：pyarrow 2
 funasr-onnx>=0.4.2       # SenseVoiceSmall 本地 CPU 情绪识别
 modelscope>=1.20         # SenseVoiceSmall-ONNX 模型下载与缓存
 imageio-ffmpeg>=0.6      # M4A/MP3/AAC 等统一解码为 16kHz 单声道
+# D1 §314 PDF 首页缩略图（Pymupdf）；pypi.org 拉 64MB wheel 会超时，
+# 装不上时须换镜像源：pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
+PyMuPDF>=1.24             # PDF 首页渲染 PNG；未装时降级为浏览器原生 PDF 预览
 
 # --- 可观测（决策 #12：Sentry 云版）---
 sentry-sdk[fastapi]>=2.13

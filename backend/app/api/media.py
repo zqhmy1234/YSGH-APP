@@ -29,8 +29,9 @@
 **不再经过本端点**（客户端零改动）——本端点仅服务 fs/minio/fake 后端。
 """
 import logging
+import re
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -43,6 +44,9 @@ from app.db.session import get_db
 from app.services.external.media_url import content_type_for, verify_media
 from app.services.external.storage import StorageError, get_storage_backend
 from app.services.storage_keys import is_media_key_allowed
+
+# HTTP 字节范围（§D1:313 承诺：PDF 可分片加载，浏览器 PDF.js 要 206 + Content-Range）
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 logger = logging.getLogger("yishu.media")
 
@@ -111,8 +115,49 @@ def get_content_audio(
     )
 
 
+def _parse_byte_range(header: str | None, size: int) -> tuple[int, int] | None:
+    """解析 `bytes=start-end`；无效/越界返回 None（走完整 200）。
+
+    - `bytes=100-`   → 100 到末尾
+    - `bytes=-500`   → 末尾 500 字节
+    - `bytes=0-99`   → 前 100 字节
+    多段范围（`bytes=0-9,20-29`）不支持，返回 None 让浏览器回退整段。
+    """
+    if not header or size <= 0:
+        return None
+    match = _RANGE_RE.match(header.strip())
+    if not match:
+        return None
+    raw_start, raw_end = match.groups()
+    if not raw_start and not raw_end:
+        return None
+    try:
+        if raw_start:
+            start = int(raw_start)
+            end = int(raw_end) if raw_end else size - 1
+        else:  # 后缀范围
+            suffix = int(raw_end)
+            if suffix <= 0:
+                return None
+            start = max(0, size - suffix)
+            end = size - 1
+    except ValueError:
+        return None
+    start = min(start, size - 1)
+    end = min(end, size - 1)
+    if start > end:
+        return None
+    return start, end
+
+
 @router.get("/{key:path}")
-def get_media(key: str, exp: int | None = None, uid: str | None = None, sig: str | None = None):
+def get_media(
+    key: str,
+    request: Request,
+    exp: int | None = None,
+    uid: str | None = None,
+    sig: str | None = None,
+):
     """按票据下发媒体字节（无 Bearer；票据自证）
 
     失败一律 401 MEDIA_001（不区分"过期"还是"签名错"——避免给攻击者反馈
@@ -144,14 +189,25 @@ def get_media(key: str, exp: int | None = None, uid: str | None = None, sig: str
 
     # private：URL 含票据，不应进共享缓存/CDN；max-age 取票据剩余秒数
     remaining = max((exp or 0) - _now(), 0)
-    return Response(
-        content=data,
-        media_type=content_type_for(key),
-        headers={
-            "Cache-Control": f"private, max-age={remaining}",
-            "Accept-Ranges": "none",
-        },
-    )
+    ctype = content_type_for(key)
+    headers = {
+        "Cache-Control": f"private, max-age={remaining}",
+        "Accept-Ranges": "bytes",
+    }
+    # §D1:313 PDF 可分片加载：浏览器 PDF.js 发 Range 头，返回 206 切片而非整段。
+    # 全类型统一支持（图片/音视频也受益），不支持的多段 Range 自动回退 200。
+    byte_range = _parse_byte_range(request.headers.get("range"), len(data))
+    if byte_range is not None:
+        start, end = byte_range
+        headers["Content-Range"] = f"bytes {start}-{end}/{len(data)}"
+        headers["Content-Length"] = str(end - start + 1)
+        return Response(
+            content=data[start : end + 1],
+            status_code=206,
+            media_type=ctype,
+            headers=headers,
+        )
+    return Response(content=data, media_type=ctype, headers=headers)
 
 
 def _now() -> int:

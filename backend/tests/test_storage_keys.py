@@ -222,3 +222,23 @@ def test_no_hardcoded_namespace_literals_remain():
     # 唯一来源自身必须同时含上传与服务端命名空间
     assert "wechat" in sk.SERVER_NAMESPACES
     assert set(sk.MEDIA_NAMESPACES) == set(sk.UPLOAD_NAMESPACES) | set(sk.SERVER_NAMESPACES)
+
+
+# ── §D1:313 PDF 分片：HTTP Range 解析（真分片返回 206）────────────────────
+def test_byte_range_parsing_for_pdf_partial_load():
+    from app.api.media import _parse_byte_range
+
+    # 正常范围
+    assert _parse_byte_range("bytes=0-99", 1000) == (0, 99)
+    assert _parse_byte_range("bytes=100-", 1000) == (100, 999)
+    assert _parse_byte_range("bytes=-500", 1000) == (500, 999)
+    # 越界收敛、不抛
+    assert _parse_byte_range("bytes=900-2000", 1000) == (900, 999)
+    assert _parse_byte_range("bytes=5000-", 1000) == (999, 999)
+    # 无效 / 多段范围 → None（回退 200 整段）
+    assert _parse_byte_range(None, 1000) is None
+    assert _parse_byte_range("bytes=", 1000) is None
+    assert _parse_byte_range("bytes=0-9,20-29", 1000) is None
+    assert _parse_byte_range("bytes=a-b", 1000) is None
+    assert _parse_byte_range("bytes=-0", 1000) is None
+    assert _parse_byte_range("bytes=0-99", 0) is None

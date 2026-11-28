@@ -56,6 +56,7 @@ PREVIEW_PREFIX = "previews/"             # 派生产物规范命名空间（§31
 ARTIFACT_PDF = "pdf"
 ARTIFACT_HTML = "preview.html"
 ARTIFACT_FIRSTFRAME = "firstframe.jpg"
+ARTIFACT_THUMB = "thumb.png"
 
 # 转换引擎默认参数（不执行宏、不弹窗、不复用锁/profile）
 SOFFICE_FLAGS = ("--headless", "--norestore", "--nodefault", "--nolockcheck")
@@ -94,7 +95,7 @@ def preview_key_prefix(sha256_hex: str) -> str:
 
 def artifact_key(sha256_hex: str, kind: str) -> str:
     """`previews/<sha256前16>/<kind>`；kind 白名单防路径穿越。"""
-    allowed = {ARTIFACT_PDF, ARTIFACT_HTML, ARTIFACT_FIRSTFRAME}
+    allowed = {ARTIFACT_PDF, ARTIFACT_HTML, ARTIFACT_FIRSTFRAME, ARTIFACT_THUMB}
     if kind not in allowed:
         raise ValueError(f"非法派生产物类型: {kind!r}")
     return f"{preview_key_prefix(sha256_hex)}/{kind}"
@@ -332,6 +333,42 @@ def extract_video_first_frame(video_bytes: bytes) -> bytes | None:
         return data if data.startswith(b"\xff\xd8\xff") else None
 
 
+# ── PDF 首页缩略图 ──────────────────────────────────────────────────────────
+_PDF_THUMB_MAX_PX = 1024
+
+
+def render_pdf_first_page(pdf_bytes: bytes, max_px: int = _PDF_THUMB_MAX_PX) -> bytes | None:
+    """PDF 首页渲染为 PNG（§314 预览派生件）。
+
+    PyMuPDF 装不上是误判：pypi.org 官方源拉 64MB wheel 超时（curl exit 28 →
+    上层 SIGTERM 137）；换清华镜像 45ms 装好，真实中文 PDF 渲染已实测。
+    这里延迟 import，未装该依赖时降级为原生 PDF 预览（不阻塞主链路）。
+    """
+    if not pdf_bytes or not pdf_bytes.startswith(b"%PDF"):
+        return None
+    try:
+        import pymupdf  # type: ignore[import-not-found]
+    except ImportError:
+        logger.debug("PyMuPDF 不可用，PDF 首页缩略图降级为原生预览")
+        return None
+    doc = None
+    try:
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+        if doc.page_count == 0:
+            return None
+        page = doc[0]
+        zoom = min(1.0, max_px / max(page.rect.width, page.rect.height, 1))
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+        data = pix.tobytes("png")
+        return data if data.startswith(b"\x89PNG\r\n\x1a\n") else None
+    except Exception as exc:  # noqa: BLE001 —— 派生层失败一律降级
+        logger.warning("PDF 首页渲染失败: %s", exc)
+        return None
+    finally:
+        if doc is not None:
+            doc.close()
+
+
 # ── Office 转换 ─────────────────────────────────────────────────────────────
 _SAFE_EXT_ALLOWED = frozenset(
     {"doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "odt", "ods", "odp"}
@@ -495,8 +532,32 @@ def derive_preview(
     backend = backend or get_storage_backend()
     digest = str(sha256_hex or hashlib.sha256(source_key.encode("utf-8")).hexdigest())
 
-    if kind in (KIND_IMAGE, KIND_AUDIO, KIND_PDF):
-        # PDF 本体走浏览器原生 PDF 预览 + presigned 分片；首页缩略图未实现（裁定降级）。
+    if kind == KIND_PDF:
+        # 卡片预览仍指原件（浏览器原生 PDF + presigned 分片，支持翻页/缩放），
+        # 首页缩略图是附加派生件，供列表卡片用；渲染失败不影响原件预览。
+        thumb_key = artifact_key(digest, ARTIFACT_THUMB)
+        artifacts: dict[str, str] = {}
+        if not backend.object_exists(thumb_key):
+            try:
+                pdf_bytes = backend.get_object(source_key)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("PDF 原件读取失败，跳过缩略图: %s", exc)
+                pdf_bytes = b""
+            thumb = render_pdf_first_page(pdf_bytes)
+            if thumb:
+                try:
+                    artifacts = _store_artifacts(backend, {thumb_key: thumb})
+                except PreviewConversionError as exc:
+                    # 缩略图是附加派生件：写失败只降级，不影响 PDF 原生预览本体。
+                    logger.warning("PDF 首页缩略图写入失败，保留原生预览: %s", exc)
+        else:
+            artifacts = {ARTIFACT_THUMB: thumb_key}
+        return DerivedPreview(
+            preview_key=source_key, artifacts=artifacts, cached=bool(artifacts),
+            engine="pymupdf" if artifacts else "native",
+        )
+
+    if kind in (KIND_IMAGE, KIND_AUDIO):
         return DerivedPreview(preview_key=source_key, artifacts={}, cached=True, engine="native")
 
     if kind == KIND_OFFICE:

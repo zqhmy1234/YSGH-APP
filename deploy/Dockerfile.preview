@@ -76,7 +76,9 @@ WORKDIR /app
 # 转换 worker 属于 backend 代码基线（设计稿：backend 转换 worker 异步执行），
 # 故与 Dockerfile.backend 同构地安装依赖并拷入源码；不烘模型（无需模型卷）。
 COPY backend/requirements.txt ./requirements.txt
-RUN pip install -r requirements.txt
+# pypi.org 官方源拉 PyMuPDF(~64MB wheel) 在本环境会超时（curl exit 28 → SIGTERM 137），
+# 与依赖本身无关；构建时用清华镜像，装不上时预览层会降级为原生 PDF（不阻断构建）。
+RUN pip install --index-url https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
 COPY backend/ ./
 
 # 画像枚举集（与 Dockerfile.backend:55-56 同口径，避免 import config 后首次读取缺文件）

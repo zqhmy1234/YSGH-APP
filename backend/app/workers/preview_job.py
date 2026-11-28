@@ -102,7 +102,19 @@ def preview_worker(content_id: str) -> dict[str, Any]:
         )
 
         if not is_preview_object_key(result.preview_key):
-            summary["status"] = "native"  # 图片/音频/PDF 本体：原生票，不写 extra
+            # 图片/音频/PDF 本体：预览票指原件（原生可看），不写 preview_key。
+            # 但 PDF 可能附带首页缩略图派生件，要记进 extra 供卡片/列表用。
+            if result.artifacts:
+                extra = dict(getattr(row, "extra", None) or {})
+                extra["preview_artifacts"] = dict(result.artifacts)
+                db.execute(
+                    update(Content)
+                    .where(Content.id == row.id)
+                    .values(extra=extra, updated_at=Content.updated_at)
+                )
+                db.commit()
+                summary["artifacts"] = dict(result.artifacts)
+            summary["status"] = "native"
             return summary
 
         extra = dict(getattr(row, "extra", None) or {})

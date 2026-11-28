@@ -181,22 +181,52 @@ docker compose -f deploy/docker-compose.yml --profile app run --rm --no-deps \
 
 ---
 
-## 6. 本机未实测项 & 上机回填清单
+## 6. 实测状态 & 上机回填清单
 
-本机环境无 docker、无 soffice、磁盘 21Gi，**以下均未实测**，仅做了静态校验：
+更正（2026-11-28）：此前"本机无 docker/无 PG"是误判——本机 Docker 正常（8 个业务容器在跑），
+PG 在 `yishu-v3-postgres` 容器里且映射到宿主 `127.0.0.1:55432`，只有 soffice 原本没装。
+PyMuPDF 装不上也是误判：pypi.org 官方源拉 64MB wheel 超时（curl exit 28 → 上层 SIGTERM 137），
+换清华镜像 45ms 装好。
 
-| # | 未实测项 | 上机验证方式 | 判据 |
+**已实测（2026-11-28，真机非 mock）**：
+
+| # | 项 | 实测方式 | 结果 |
 |---|---|---|---|
-| 1 | `apt-get install` 三件套 + CJK 字体能否在 `python:3.11-slim`（Debian bookworm）上成功 | `docker compose ... build preview` | 构建退出码 0 |
-| 2 | `soffice --version` 输出串（缓存 key 的引擎版本来源） | §4.1 | 非空版本号 |
-| 3 | 中文文档转换不乱码 | §4.2 | PDF 中文可读 |
-| 4 | `read_only: true` + `cap_drop: ALL` 下 soffice 是否正常 | §4.2（不挂卷时转换到 `/tmp` 再拷出） | 无 EROFS / EPERM |
-| 5 | `/tmp` 512m tmpfs 对 50MB 上限文档是否够用 | 传一份 50MB docx 转换 | 不达 tmpfs 上限 |
-| 6 | 队列连通与 RQ 消费 | §4.3 + 观察 `docker compose logs preview` | `True` 且任务被消费 |
-| 7 | `deploy.resources.limits` 在目标 Compose v2 版本是否生效 | `docker stats preview` | MEM 上限显示 2GiB |
-| 8 | 转换 worker 常驻入口与队列接线 | 核对 `preview_job.py` 的 `__main__` 块 + `docker compose logs preview` | 进程常驻不退出，且仅消费 `preview` 队列 |
+| 1 | apt 装 LibreOffice + CJK 字体 | `debian:12-slim` 容器里 `apt-get install libreoffice-writer fonts-noto-cjk` | ✅ exit 0，`/usr/bin/soffice` 存在 |
+| 2 | 中文 docx → PDF 真转换 | 用生产同款参数（`--headless --norestore --nodefault --nolockcheck -env:UserInstallation=file:///tmp/lo_*`）转换含"体检报告/血压 138/86"的 docx | ✅ 14KB PDF，pymupdf 提取中文正确 |
+| 3 | PDF 首页缩略图（PyMuPDF） | 真生成中文 PDF → `render_pdf_first_page()` | ✅ 输出 PNG，中文正常 |
+| 4 | PG 真库可达 | `docker exec yishu-v3-postgres psql` + 宿主 55432 直连 | ✅ 48 张表，测试可连 |
+| 5 | 测试环境换源 | `UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple` | ✅ pypdf/docx/pptx/qdrant/pymupdf 全装上 |
+
+**仍需上机验证**（本机无法覆盖的部分）：
+
+| # | 未实测项 | 验证方式 | 判据 |
+|---|---|---|---|
+| 6 | `read_only: true` + `cap_drop: ALL` 下 soffice 是否正常 | compose 起 preview 服务后转换一份文档 | 无 EROFS / EPERM |
+| 7 | `/tmp` 512m tmpfs 对 50MB 上限文档是否够用 | 传 50MB docx 转换 | 不达 tmpfs 上限 |
+| 8 | 队列连通与 RQ 消费 | `docker compose logs preview` | 任务被消费、extra 回写 |
+| 9 | `deploy.resources.limits` 在目标 Compose v2 生效 | `docker stats preview` | MEM 上限 2GiB |
+| 10 | COS 生产后端 presigned（非 /media 代理路径）的 Content-Disposition 与分片 | 上 COS 后签票实测 | PDF.js 可翻页 |
 
 > 回填后同步 `docs/服务器规格核算_20260921.md` §7 校验表与 `docs/决策台账.md`。
+
+### 6.1 派生对象的生命周期（exports/ 与 previews/）
+
+对象存储不会自动回收 15 分钟过期的票据 URL 背后的对象——`exports/` 与 `previews/`
+前缀下的对象永久留存，必须配生命周期规则。二选一：
+
+**COS（推荐）**：在存储桶控制台配 lifecycle rule，按前缀设过期：
+
+| 前缀 | 过期天数 | 依据 |
+|---|---|---|
+| `exports/` | 1 天 | 导出票 15 分钟，1 天足够宽限 |
+| `previews/` | 30 天 | 缓存命中靠对象存在性；30 天后重转一次，成本可接受 |
+
+**MinIO**：`mc ilm rule add ALIAS/BUCKET --prefix exports/ --expire-days 1`，
+再对 `previews/` 加 `--expire-days 30`。
+
+fs/fake 后端仅开发/测试用，不需生命周期规则。当前无 list_objects 接口，
+故不用 Python job 扫前缀（COS/minio 全量列举成本高）；生命周期规则是对象存储的原生能力。
 
 ---
 
@@ -213,8 +243,10 @@ docker compose -f deploy/docker-compose.yml --profile app run --rm --no-deps \
   覆写成服务名无害，保留。
 - **临时文件**：全部走 `tempfile` 落 `/tmp`（对应 compose 的 512m tmpfs）；LibO profile 为
   `/tmp/lo_<sha8>`，finally 中 `rmtree` 清理。50MB 文档中间产物可控制在 512m 内。
-- **范围裁定**：PDF 首页缩略图取消（PyMuPDF 装不上），**不引入 fitz 依赖**；转换引擎仅
-  LibreOffice + imageio-ffmpeg（后者 requirements 已有）。本镜像未装任何额外 PDF 库。
+- **范围裁定（2026-11-28 更正）**：PDF 首页缩略图**已恢复**——PyMuPDF 装不上是 pypi.org
+  官方源超时误判，换镜像源后装上且真实中文 PDF 渲染实测通过。转换引擎为 LibreOffice
+  + imageio-ffmpeg + PyMuPDF（PDF 首页 PNG）；requirements.txt 已声明 PyMuPDF>=1.24，
+  镜像构建须用国内镜像源（见 §4 与 backend/requirements.txt 注释）。
 
 - **上线前守门**：`python -m app.workers.preview_job` 要求该文件末尾存在
   `if __name__ == "__main__":` 常驻 RQ Worker 入口并只监听 `preview` 队列。若缺 main 块，

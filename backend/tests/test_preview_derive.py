@@ -238,7 +238,8 @@ def test_extract_video_first_frame_returns_none_on_bad_bytes(monkeypatch):
 
 
 # ── 必测 6：PDF 缩略图按裁定未实现，PDF 走原生票 ──────────────────────────────
-def test_pdf_thumbnail_not_implemented_uses_native_ticket(monkeypatch):
+def test_pdf_uses_native_ticket_and_never_calls_external_converter(monkeypatch):
+    """PDF 卡片预览始终指原件（原生 + 分片）；首页缩略图是可选附加派生件。"""
     def forbidden_run(cmd, **kwargs):
         raise AssertionError(f"PDF 不应调用外部转换: {cmd}")
 
@@ -249,12 +250,9 @@ def test_pdf_thumbnail_not_implemented_uses_native_ticket(monkeypatch):
         sha256_hex="9" * 64,
         backend=get_storage_backend(),
     )
-    assert result.preview_key == "files/u1/manual.pdf"
-    assert result.artifacts == {}
+    assert result.preview_key == "files/u1/manual.pdf"  # 原生票，不是派生键
+    assert result.artifacts == {}  # 假后端里无 PDF 原件 → 跳过缩略图
     assert result.engine == "native"
-    assert not any(
-        k.startswith(PREVIEW_PREFIX) for k in get_storage_backend()._store  # noqa: SLF001
-    )
 
 
 # ── 必测 7：图片/音频原生，不触发转换 ────────────────────────────────────────
@@ -271,9 +269,9 @@ def test_native_kinds_do_not_convert(monkeypatch, kind):
         sha256_hex="1" * 64,
         backend=backend,
     )
-    assert result.preview_key == "files/u1/orig.bin"
-    assert result.artifacts.get("pdf") is None  # 原生类型不派生 PDF
-    assert result.cached is True
+    assert result.preview_key == "files/u1/orig.bin"  # 原生票，不指派生键
+    assert result.artifacts.get("pdf") is None  # 原生类型不派生 Office PDF
+    # PDF 允许有附加首页缩略图（PyMuPDF 真实渲染），但绝不能调外部转换（上面 forbidden_run 已守）
 
 
 # ── 必测 8：卡片降级 —— 无派生件则 download_only，不编造 preview_url ───────────
@@ -588,3 +586,32 @@ def test_real_signer_preview_ttl_is_300_seconds(monkeypatch):
     # 原生 PDF 同样是 300
     preview("files/user-a/体检报告.pdf", 300)
     assert captured["ttl"] == 300
+
+
+# ── PDF 首页缩略图：真实 PyMuPDF 渲染（非 mock）────────────────────────────
+def test_pdf_thumbnail_real_render_with_pymupdf():
+    """PyMuPDF 装不上是误判（pypi 源超时，换镜像即可）；这里真实渲染中文 PDF。"""
+    pymupdf = pytest.importorskip("pymupdf")
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "体检报告 Physical Exam", fontname="china-s", fontsize=16)
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    assert pdf_bytes.startswith(b"%PDF")
+
+    from app.services.preview_derive import ARTIFACT_THUMB, render_pdf_first_page
+
+    thumb = render_pdf_first_page(pdf_bytes)
+    assert thumb and thumb.startswith(b"\x89PNG\r\n\x1a\n"), "真实渲染应产出 PNG"
+
+    # 走完整 derive_preview：原件指回自身，缩略图进 artifacts
+    backend = get_storage_backend()
+    backend.put_object("files/u1/体检报告.pdf", pdf_bytes)
+    result = derive_preview(
+        source_key="files/u1/体检报告.pdf", kind=KIND_PDF,
+        sha256_hex=hashlib.sha256(pdf_bytes).hexdigest(), backend=backend,
+    )
+    assert result.preview_key == "files/u1/体检报告.pdf"
+    assert ARTIFACT_THUMB in result.artifacts
+    assert result.engine == "pymupdf"
+    assert backend.object_exists(result.artifacts[ARTIFACT_THUMB])

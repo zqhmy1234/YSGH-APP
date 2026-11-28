@@ -72,8 +72,12 @@ from app.services.file_cards import (
     validate_link_input,
     validate_markdown,
 )
-from app.services.file_kinds import KIND_OFFICE, KIND_VIDEO
-from app.services.preview_derive import is_preview_object_key, resolve_card_preview_key
+from app.services.file_kinds import KIND_OFFICE, KIND_PDF, KIND_VIDEO
+from app.services.preview_derive import (
+    ARTIFACT_THUMB,
+    is_preview_object_key,
+    resolve_card_preview_key,
+)
 from app.workers.preview_job import enqueue_preview
 
 _logger = logging.getLogger("yishu.agent_file")
@@ -234,9 +238,15 @@ def agent_find_file(
     if getattr(settings, "preview_enabled", True):
         for row in rows:
             kind = str(row.file_kind or row.content_type or "").lower()
-            if kind not in _DERIVED_KINDS:
-                continue
-            if not is_preview_object_key((row.extra or {}).get("preview_key")):
+            extra = row.extra or {}
+            needs_derive = (
+                kind in _DERIVED_KINDS
+                and not is_preview_object_key(extra.get("preview_key"))
+            ) or (
+                kind == KIND_PDF
+                and ARTIFACT_THUMB not in (extra.get("preview_artifacts") or {})
+            )
+            if needs_derive:
                 enqueue_preview(str(row.id))
 
     if not cards:
