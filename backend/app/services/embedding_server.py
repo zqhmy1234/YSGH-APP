@@ -34,8 +34,15 @@
 ```
 cd backend
 $env:PYTHONPATH='.'
-python -m app.infra.embedding_server --port 8020
+python -m app.services.embedding_server --port 8020
 ```
+
+> 2026-11-29 更正：本段原写 `python -m app.infra.embedding_server`，**模块不存在**
+> （实现在 `app/services/embedding_server.py`），照抄必然 ModuleNotFoundError——
+> 这也是本服务长期没被真正用起来的原因之一。compose 里已补 `embedding` 服务。
+>
+> ⚠️ 本进程的环境里 **不能** 有非空的 `EMBEDDING_SERVICE_URL`：`encode_dense` /
+> `encode_sparse` 会据它决定"走远端还是本地"，非空则服务会调用自己（递归）。
 """
 
 from __future__ import annotations

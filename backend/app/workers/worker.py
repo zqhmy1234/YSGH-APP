@@ -21,28 +21,72 @@ import logging
 logger = logging.getLogger("yishu.worker")
 
 
+#: worker 执行模型：`auto`（按平台）/ `simple`（进程内，不 fork）/ `spawn`（posix_spawn）/
+#: `fork`（RQ 默认，每 job fork 一个 work horse）。见 get_worker_class 的取舍说明。
+WORKER_CLASS_CHOICES = ("auto", "simple", "spawn", "fork")
+
+
 def get_worker_class():
-    """Windows 用 SimpleWorker（无 fork），Linux 用默认 Worker"""
+    """选择 RQ worker 类。
+
+    ## 为什么需要这个开关（2026-11-29 队列吞吐排查，日志实证）
+
+    RQ 3 的 `Worker.execute_job()` 就是 `fork_work_horse`——**每 job fork 一个子进程**。
+    这带来两个独立的问题：
+
+    1. **崩溃（macOS 必现）**：Apple 自 High Sierra 起禁止多线程进程 fork 后继续使用
+       系统框架，子进程直接自杀：
+         objc[pid]: +[NSCharacterSet initialize] may have been in progress in
+         another thread when fork() was called. ... Crashing instead.
+         Work-horse terminated unexpectedly; waitpid returned 6 (signal 6)
+       ⇒ 每条任务 SIGABRT → Retry(10/30/90s) 反复重投 → 队列只增不减、内容永远 processing。
+       RQ 官方为这类平台提供 `SpawnWorker`（os.posix_spawn，2.2.0 起）：
+         "SpawnWorker uses os.posix_spawn() to avoid unsafe forking on
+          platforms such as macOS."
+
+    2. **慢（所有平台都中）**：fork/spawn 出来的子进程内存是全新的 ⇒
+       `app/infra/embedding.get_model()` 与 `app/services/classifier._load()` 的
+       `lru_cache` **在子进程里永远是空的**。实测：嵌入服务化之后，单条任务仍有
+       ≈24s 花在重载 SetFit 分类器底座（`Loading SentenceTransformer from
+       models/setfit-classifier`）。只有「进程常驻」才能让这两处缓存真正生效，
+       即 `SimpleWorker`（进程内执行）。
+
+    ## 结论（默认值按平台）
+      · `YISHU_WORKER_CLASS` 显式指定时优先（simple/spawn/fork）。
+      · Windows / macOS → `simple`：Windows 无 posix_spawn；macOS fork 必崩，
+        而 dev 机上「进程常驻换缓存命中」的收益远大于隔离性损失。
+      · Linux 容器 → 仍默认 `fork`（现网行为不变）；但**重模型部署建议显式设为
+        `simple`**，否则每条任务都要重付一次模型加载。compose 的 worker 服务
+        已显式设置，见 deploy/docker-compose.yml。
+
+    ## SimpleWorker 的已知代价（官方原话）
+      "not recommended for production use unless you fully understand these
+       limitations"：无周期心跳（监控上长任务看起来像卡住）、改代码不热载、
+      job 崩溃会带走 worker 进程本身（靠 restart policy 兜底）。
+    """
+    import os
     import platform
 
-    if platform.system() == "Windows":
+    choice = (os.environ.get("YISHU_WORKER_CLASS") or "auto").strip().lower()
+    if choice not in WORKER_CLASS_CHOICES:
+        logger.warning(
+            "YISHU_WORKER_CLASS=%r 非法（可选 %s），回落 auto",
+            choice,
+            "/".join(WORKER_CLASS_CHOICES),
+        )
+        choice = "auto"
+
+    if choice == "auto":
+        choice = "fork" if platform.system() == "Linux" else "simple"
+
+    if choice == "simple":
         from rq.worker import SimpleWorker
 
         return SimpleWorker
-    if platform.system() == "Darwin":
-        # 2026-11-29 实测（队列吞吐排查）：RQ 3 的 Worker.execute_job 是
-        # `fork_work_horse`（每 job fork 一个子进程）。macOS 上 fork 会撞
-        # Objective-C/CoreFoundation 运行时：
-        #   objc[pid]: +[NSCharacterSet initialize] may have been in progress in
-        #   another thread when fork() was called. ... Crashing instead.
-        #   Work-horse terminated unexpectedly; waitpid returned 6 (signal 6)
-        # ⇒ 每条任务都在子进程里 SIGABRT，再按 Retry(10/30/90s) 反复重投，
-        # 队列只增不减、内容永远停在 processing。
-        # SimpleWorker 在本进程内执行（不 fork），既绕开该崩溃，也让
-        # BGE-M3 的 lru_cache 真正生效（否则每 job 重载模型 ≈5~12s）。
-        from rq.worker import SimpleWorker
+    if choice == "spawn":
+        from rq.worker import SpawnWorker
 
-        return SimpleWorker
+        return SpawnWorker
     from rq import Worker
 
     return Worker
