@@ -505,6 +505,26 @@ def test_upload_endpoint_and_search_memories_for_sensitive_file() -> None:
         assert "李桂芳" in (body["text"] or "")
 
         # 敏感文件照常可搜（不旁路、不进保险箱）
+        #
+        # 2026-11-29 修复竞态：上传端点只入队，真正的 process_content 由 RQ worker
+        # 异步执行（本机实测每条约 30s）。原用例上传后**立刻**搜索，能否命中取决于
+        # worker 恰好处理完——队列一积压就必红（实测队列 70+142 时稳定失败），
+        # 且队列空闲时会"侥幸通过"，是假绿。现改为先等状态落定再断言。
+        import time
+
+        deadline = time.monotonic() + 180
+        status = ""
+        while time.monotonic() < deadline:
+            polled = client.get(
+                f"/api/v1/contents/{body['id']}", headers=auth
+            )
+            if polled.status_code == 200:
+                status = (polled.json().get("data") or {}).get("status") or ""
+                if status in ("done", "failed"):
+                    break
+            time.sleep(2)
+        assert status == "done", f"内容未在 180s 内处理完成（status={status}）——队列积压或 worker 未消费"
+
         found = client.post(
             "/api/v1/search",
             json={"q": "李桂芳 体检报告 焦虑", "intent": "text", "limit": 10},
