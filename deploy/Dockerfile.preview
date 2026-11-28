@@ -1,0 +1,99 @@
+# ============================================================================
+# 忆述光华 · D1 预览派生层镜像（Office → PDF/HTML 转换 worker）
+#
+# 构建上下文 = **仓库根**（compose 里 context: ..），与 deploy/Dockerfile.backend 同口径。
+# 手工构建：
+#   docker build -f deploy/Dockerfile.preview -t yishu-preview:local .
+#
+# 【职责】为 D1 文件卡片把用户上传的 Office 文档（doc/docx/xls/xlsx/ppt/pptx/csv）
+#   异步转成可预览的 PDF/HTML。它共用 backend/worker 的 Redis 实例，但**只消费独立的
+#   `preview` 队列**（不碰 high/low，避免抢走面摊任务）；且**不加载** BGE-M3/SetFit/
+#   SenseVoice（故不需要 backend 那种模型只读卷）。
+#
+# 【安全边界 —— 三层，缺一不可；任一层的参数漂移都可能把用户文档变成 RCE 入口】
+#
+#   A. 容器层（本 Dockerfile 负责）
+#      - 非 root（uid 10001，与 backend/agent 保持一致，避免卷属主打架）；
+#      - HOME=/tmp：LibreOffice 首次启动必须写 user profile，/home/appuser 不在运行时
+#        可写面内，指向 /tmp 既能写又随容器销毁（compose 里 /tmp 是限容 tmpfs）；
+#      - SAL_USE_VCLPLUGIN=gen：无 DISPLAY 的 generic VCL 后端，避免 soffice 尝试连
+#        X11 而挂起；
+#      - 只装 Writer/Calc/Impress 三件套，不装 libreoffice 全套（少带 Base/Draw/Math
+#        与一堆语言包，体积与攻击面同时收缩）。
+#
+#   B. 进程层（转换代码负责，见 backend 侧 D1 实现；本镜像只提供运行环境）
+#      - 每次转换独占 profile：`-env:UserInstallation=file:///tmp/lo_<sha8>`，
+#        杜绝共享 profile 的锁竞争与跨文档状态残留；转换结束在 finally 中 rmtree 清理；
+#      - `--headless --norestore --nodefault --nolockcheck`：禁会话自动恢复、禁默认
+#        模板加载、禁锁文件检查（配合独占 profile），避免挂起与污染；
+#      - **禁宏**：LibreOffice 默认不执行 VBA（vnd.sun.star.script.* 不启用），且转换
+#        代码不得开启 `--accept` / socket UNO 监听，宏没有外联通道；
+#      - **OLE 静态渲染**：文档内嵌对象按静态图元渲染，不激活 OLE 服务器、不执行
+#        嵌入脚本；
+#      - **外链由代码剥离**：转换前由 backend 代码清除文档中的外部链接 / 远程模板
+#        引用 —— LibO 自身不保证不联网，容器网络出口也不可信赖。
+#
+#   C. 编排层（deploy/docker-compose.yml 负责）
+#      - 不 publish 任何端口（容器内无 HTTP 服务、无鉴权层，对外入口只有 nginx→backend）；
+#      - CPU/内存 limits + 日志轮转，防止转换峰值挤爆 backend/worker 的模型推理内存；
+#      - tmpfs 挂 /tmp 限容，转换产生的临时文件不落宿主盘。
+#
+#   产物按 `sha256(内容 + LibreOffice 版本)` 命名后上传对象存储（同一份内容不会重复转换）；
+#   转换失败**降级为"仅下载"**卡片，绝不返回半成品/空 URL。HTML 产物须经 DOMPurify
+#   后才可下发。Agent 不把文件字节读进模型上下文。
+# ============================================================================
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONPATH=/app
+
+# 国内构建加速：与 deploy/Dockerfile.agent:29-43 同口径，可用 --build-arg 覆盖。
+ARG DEBIAN_MIRROR=mirrors.aliyun.com
+RUN set -eux; \
+    if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+      sed -i "s|deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
+    elif [ -f /etc/apt/sources.list ]; then \
+      sed -i "s|deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list; \
+    fi
+
+# 三件套 + CJK 字体 + fontconfig。缺字体时中文文档预览会整片方框。
+# fc-cache 在构建期生成字体缓存，运行期（只读根文件系统）无需再扫盘。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libreoffice-writer \
+        libreoffice-calc \
+        libreoffice-impress \
+        fonts-noto-cjk \
+        fontconfig \
+    && fc-cache -fv \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# 转换 worker 属于 backend 代码基线（设计稿：backend 转换 worker 异步执行），
+# 故与 Dockerfile.backend 同构地安装依赖并拷入源码；不烘模型（无需模型卷）。
+COPY backend/requirements.txt ./requirements.txt
+RUN pip install -r requirements.txt
+COPY backend/ ./
+
+# 画像枚举集（与 Dockerfile.backend:55-56 同口径，避免 import config 后首次读取缺文件）
+COPY docs/画像维度枚举集_l0.json docs/画像维度枚举集_l1_骨架.json /app/profile_enums/
+ENV PROFILE_ENUM_DIR=/app/profile_enums
+
+# 🔴 运行期环境：必须放在所有 RUN 之后，避免影响构建期的 apt/pip 的 HOME 解析。
+#    HOME=/tmp  + SAL_USE_VCLPLUGIN=gen 的理由见文件头 A 层。
+ENV HOME=/tmp \
+    SAL_USE_VCLPLUGIN=gen
+
+# 非 root，uid 与 backend/agent 一致（10001）。
+RUN useradd -r -u 10001 -m appuser \
+    && mkdir -p /app/models \
+    && chown -R appuser:appuser /app
+USER appuser
+
+# 刻意不写 EXPOSE：转换 worker 只消费 Redis 队列，不监听任何端口。
+# 入口命令以 compose 的 command 为准；Dockerfile 给一个可独立运行的默认值。
+CMD ["python", "-m", "app.workers.preview_job"]

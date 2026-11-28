@@ -168,6 +168,25 @@ class Settings(BaseSettings):
     # 双 TTL（对齐业界成熟做法）：缩略图长时效配合客户端缓存秒开；原图短时效防泄露。
     media_thumb_ttl: int = 86400        # 缩略图 24h
     media_original_ttl: int = 900       # 原图 15m
+
+    # ── D1 预览派生层（承诺稿 §314 · 2026-11-28）──────────────────────────────
+    # 总开关：False = 完全不派生，卡片按原生/仅下载口径出票。
+    preview_enabled: bool = True
+    # LibreOffice 可执行文件绝对路径；留空 = 自动探测 PATH / 常见安装位置。
+    # 配置错（不存在或不可执行）时**不静默回退系统 soffice**，直接降级仅下载。
+    preview_soffice_path: str = ""
+    # 外部转换超时（秒）：LibreOffice 每次 convert-to、ffmpeg 抽首帧各一次。
+    # 不取 RQ 默认 300s：预览是低优附加层，超时应尽快降级，不拖住 worker。
+    preview_convert_timeout_s: int = 120
+    preview_ffmpeg_timeout_s: int = 60
+    preview_job_timeout_s: int = 180    # RQ preview 队列 job_timeout
+    # 派生产物保留目标（秒）：当前实现以对象存在性为缓存命中判据，
+    # TTL 供运维生命周期策略/后续元数据校验使用，不是对象自动过期开关。
+    preview_cache_ttl_s: int = 604800
+    # 缓存键 `previews/<sha16>/<kind>` 已纳入 storage_keys.SERVER_NAMESPACES，
+    # 票据归属由 media_url.key_belongs_to_user 的 previews/ 显式分支放行
+    # （内容寻址键不含 uid 段，真正归属由票据 HMAC 绑定的 uid 保证）。
+
     minio_endpoint: str = "localhost:9000"
     minio_access_key: str = "minioadmin"
     minio_secret_key: str = "minioadmin"

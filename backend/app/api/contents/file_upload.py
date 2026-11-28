@@ -285,4 +285,12 @@ def upload_file(
     except Exception as exc:  # noqa: BLE001 —— 入队失败留痕，requeue_job 扫超龄 processing 重投
         _mark_enqueue_failed(db, record, exc)
         logger.warning("文件上传后入队失败，等待 requeue_job 补偿 content=%s: %s", record.id, exc)
+
+    # D1 §314：上传成功后立即预转预览（与主入库解耦，失败只记日志）
+    try:
+        from app.workers.preview_job import enqueue_preview
+
+        enqueue_preview(str(record.id))
+    except Exception:  # noqa: BLE001 —— 预览是附加层，失败绝不否定上传成功
+        logger.warning("预览预转入队失败 content=%s", record.id, exc_info=True)
     return ApiResponse(data=_to_out(record))

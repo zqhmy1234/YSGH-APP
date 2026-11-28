@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from app.api.contents.serializers import router
 from app.api.deps import agent_service_user
+from app.core.config import settings
 from app.core.errors import ERR_AUTH_001, ERR_CONTENT_005, ERR_CONTENT_010, ERR_FILE_001, ApiError
 from app.db.models import CollectionMemoryLink, Content, KnowledgeCollection, MemoryEntry, User
 from app.db.session import get_db
@@ -71,8 +72,14 @@ from app.services.file_cards import (
     validate_link_input,
     validate_markdown,
 )
+from app.services.file_kinds import KIND_OFFICE, KIND_VIDEO
+from app.services.preview_derive import is_preview_object_key, resolve_card_preview_key
+from app.workers.preview_job import enqueue_preview
 
 _logger = logging.getLogger("yishu.agent_file")
+
+# 需要异步派生预览、失败时必须"仅下载"的类型（其余走原生 presigned）
+_DERIVED_KINDS = frozenset({KIND_OFFICE, KIND_VIDEO})
 
 
 def _audit(action: str, user_id: str, request: Request | None, **fields) -> None:
@@ -95,8 +102,14 @@ def _request_id(request: Request | None) -> str:
 
 
 def _row_projection(row: Content) -> dict:
-    """ORM → 纯 dict（卡片投影不依赖 sqlalchemy 类型）。"""
-    return {
+    """ORM → 纯 dict（卡片投影不依赖 sqlalchemy 类型）。
+
+    D1 §314：把 extra.preview_key 归一为卡片真正可签的键——
+      · PDF/图片/音频 → 原件 cos_key（原生 presigned 可看）；
+      · Office/视频 → 仅当 extra 里已有派生产物键时保留，否则置 None，
+        build_card 据此给 download_only=True / preview_url=None（不编造）。
+    """
+    projection = {
         "id": str(row.id),
         "file_name": row.file_name,
         "content_type": row.content_type,
@@ -106,8 +119,10 @@ def _row_projection(row: Content) -> dict:
         "size_bytes": row.size_bytes,
         "cos_key": row.cos_key,
         "thumbnail_key": row.thumbnail_key,
-        "extra": row.extra or {},
+        "extra": dict(row.extra or {}),
     }
+    projection["extra"]["preview_key"] = resolve_card_preview_key(projection)
+    return projection
 
 
 def _collection_projection(row: KnowledgeCollection) -> dict:
@@ -132,6 +147,8 @@ def _signers(user_id: str) -> tuple[Callable[[str, int], str | None], Callable[[
     现签现发（不落库）；后端存储故障抛错由 build_card 转 unavailable。
     """
     def preview(key: str, ttl: int) -> str | None:
+        # §D1:313 承诺：预览票短 TTL（5 分钟）。派生产物内容寻址也不得私自延长——
+        # 24h 票据把泄露窗口从 5 分钟放大到一天，是安全退化，不能用"配合缓存"覆盖承诺。
         return get_storage_backend().get_download_url(
             key, user_id=user_id, ttl=ttl, content_disposition="inline"
         )
@@ -197,12 +214,31 @@ def agent_find_file(
     cards = []
     skipped = 0
     for row in rows:
-        card, ok = build_card(_row_projection(row), sign_preview=sign_preview, sign_download=sign_download)
+        projection = _row_projection(row)
+        card, ok = build_card(projection, sign_preview=sign_preview, sign_download=sign_download)
         if not ok:
             # 逐卡降级（可选差距 10）：一张签票失败不再拖垮整批，跳过该卡继续。
             skipped += 1
             continue
+        kind = str(row.file_kind or row.content_type or "").lower()
+        preview_key = projection["extra"].get("preview_key")
+        if kind in _DERIVED_KINDS and not is_preview_object_key(preview_key):
+            # Office/视频派生失败或尚未产出：video 的 build_card 会回退签原件，
+            # 这里强制收回到"仅下载"，绝不把原件当假预览下发。
+            card["preview_url"] = None
+            card["download_only"] = True
         cards.append(card)
+
+    # D1 §314 懒预转：首次读到尚无派生件的 Office/视频时投低优 job。
+    # enqueue_preview 内部吞掉 Redis/RQ 故障，不影响本次卡片响应。
+    if getattr(settings, "preview_enabled", True):
+        for row in rows:
+            kind = str(row.file_kind or row.content_type or "").lower()
+            if kind not in _DERIVED_KINDS:
+                continue
+            if not is_preview_object_key((row.extra or {}).get("preview_key")):
+                enqueue_preview(str(row.id))
+
     if not cards:
         return ApiResponse(
             data=result(RESULT_UNAVAILABLE, reason="文件存储暂不可用，请稍后再试").as_dict()

@@ -155,12 +155,22 @@ def key_belongs_to_user(key: str, user_id: str) -> bool:
       - `photos/{user_id}/{yyyymm}/{filename}` —— 照片/缩略图（完整 uid 段）
       - `voice/{uid前6位}/{yyyymm}/demo.wav` —— 语音（短前缀段）
       - `thumbnails/{user_id}/{yyyymm}/{filename}`
+      - `previews/<sha256前16>/<kind>` —— D1 派生预览件（**内容寻址，无用户段**）
 
     判定：第二段 == uid，或 uid 以第二段开头（覆盖 6 位短前缀）。
     形态无法判定的历史 key（无用户段）→ 放行但记 debug 日志：
     安全性已由「票据必须服务端签发」保证，本校验是第二道防线，
     不该因为历史数据形态不一而误杀正常下发。
+
+    D1 §314 的 `previews/` 键是**显式放行**，不是靠下面 `len(parts) < 3`
+    的隐式跳过：它是 3 段，`seg=sha16`（十六进制）既不等于带连字符的 uid、
+    uid 也不会以它开头，走通用分支必判 forbidden。内容寻址键本身不携带
+    用户段，归属由票据 `_sign(key, exp, uid)` 的 HMAC 绑定——B 用户拿 A 的
+    票据验签即 bad_sig（见 test_preview_derive 的跨用户票据测试）。
     """
+    if (key or "").startswith("previews/"):
+        logger.debug("派生产物为内容寻址键，归属由票据 uid 保证 key=%s", key)
+        return True
     parts = [p for p in (key or "").split("/") if p]
     if len(parts) < 3:
         logger.debug("媒体 key 无用户段，跳过归属强校验（仅票据保护）key=%s", key)
@@ -170,8 +180,24 @@ def key_belongs_to_user(key: str, user_id: str) -> bool:
 
 
 def content_type_for(key: str) -> str:
-    """按扩展名推断 Content-Type（未知回落 image/jpeg —— 本项目图片以 JPEG 为主）"""
+    """按扩展名推断 Content-Type（未知回落 image/jpeg —— 本项目图片以 JPEG 为主）
+
+    D1 派生产物走内容寻址键 `previews/<sha16>/<kind>`，末段是无点扩展名
+    （`pdf` / `preview.html` / `thumb.png` / `firstframe.jpg`），不能走后缀匹配，
+    否则 PDF/HTML 被当成 image/jpeg 下发、浏览器渲染失败（QA 2026-11-28 实证）。
+    只对 `previews/` 前缀做末段 kind 判据，不误伤其它命名空间。
+    """
     lowered = (key or "").lower()
+    if lowered.startswith("previews/"):
+        kind = lowered.rsplit("/", 1)[-1]
+        _DERIVED_CT = {
+            "pdf": "application/pdf",
+            "preview.html": "text/html; charset=utf-8",
+            "thumb.png": "image/png",
+            "firstframe.jpg": "image/jpeg",
+        }
+        if kind in _DERIVED_CT:
+            return _DERIVED_CT[kind]
     for ext, ctype in _CONTENT_TYPES.items():
         if lowered.endswith(ext):
             return ctype

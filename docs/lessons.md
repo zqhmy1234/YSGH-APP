@@ -9,6 +9,15 @@
 
 ---
 
+### 2026-11-28 16:00 · commit 6412a26 · ts=1795852812
+- **错误**：D1 预览派生层首轮实现被 QA 抓出 4 个实锤问题：①预览票 TTL 被 preview_url_ttl=86400 覆盖，违反承诺 5 分钟（放大泄露窗口 288 倍），且既有测试用自建 lambda signer 绕过真实 _signers 导致假绿；②派生键 previews/<sha16>/pdf 无点扩展名，content_type_for 只匹配后缀返回 image/jpeg，PDF/HTML 渲染失败；③HTML 脱敏器 handle_startendtag 对自闭合危险标签递增 drop_depth 却无 endtag 递减，后续正文全丢、整篇预览空白；④新增 8 个 PREVIEW_* 配置未进 env 模板，门禁 env_template 阻断。
+- **根因**：①工程师用'内容寻址不会变、配合客户端缓存'的业务理由私自覆盖承诺写死的安全参数（TTL）——承诺里的安全参数是硬约束，不是可优化的默认值；测试用自建 signer 绕过了被测代码路径，验了个寂寞。②内容寻址键的 kind 段无点号，复用了按文件后缀匹配的旧函数，没想过新 key 形态不兼容。③自闭合标签与配对标签的差异没进测试设计，只测了常规恶意标签。④写完 config 没跑 env 模板对齐脚本。
+- **修复**：①承诺里写死的安全参数（TTL/超时/权限）不许用'有道理'覆盖，要改必须走用户拍板；测试必须走真实代码路径，自建 signer/stub 绕过被测函数是典型假绿。②新增 key 形态时逐一核对下游消费函数（content_type_for/白名单/归属校验）的假设，QA 造变体覆盖。③HTML 解析器测试必须含自闭合标签、配对标签、嵌套三种形态。④每次改 config.py 必跑 deploy/scripts/check_env_template.py，改完必跑 review_agent.py 全部门禁。
+- **相关文件**：backend/app/api/contents/agent_file.py
+- **教训**：承诺写死的安全参数不许用业务理由覆盖；测试必须走真实代码路径，自建stub绕过被测函数就是假绿；新增key形态要核对所有下游消费函数；改config必跑env模板对齐
+
+---
+
 ### 2026-11-28 13:24 · commit a1bcb56 · ts=1795843445
 - **错误**：Agent 工具集差距闭合轮：QA 三轮抓出工程师两轮'测试转绿但仍是假修'——①4KB 文本标记扫描盲区（HTML 脚本垫 4KB 后改名 .txt 进检索），②worker 异步重抽路径绕过上传侧第二道闸（PDF/DOCX/ZIP 的 <script> 在 worker 跑完后写回 content.text）。另外我自己查到 lru_cache 引入的跨测试缓存污染（单跑绿、全目录红）。
 - **根因**：工程师修复只针对 QA 报的那一个攻击样本/那一条路径（同步上传路径），没有沿着数据流找公共汇合点；守卫分散挂在多个分支而非统一出口，导致换路径/换位置就绕过。缓存污染是加 lru_cache 时没考虑测试会 monkeypatch SKILL.md 目录。

@@ -264,3 +264,62 @@ services:
         condition: service_healthy
     # agent 是薄 API 层（无本地模型、无 torch），内存需求远低于 backend/worker
     mem_limit: ${AGENT_MEM_LIMIT:-768m}
+
+  # ---------------------------------------------------------------------------
+  # D1 预览派生层 · 转换 worker（2026-11-28 新增）—— 拓扑 A（profile=app）下启用
+  #
+  #   职责：共用 Redis 实例但只消费**独立 `preview` 队列**（不碰 high/low，避免抢走
+  #   面摊任务），把 Office 文档异步转成 PDF/HTML 派生件（产物按 sha256(内容+LibO 版本)
+  #   命名落对象存储）；失败降级"仅下载"。
+  #   镜像见 deploy/Dockerfile.preview；安全边界三层分工见 deploy/PREVIEW_DEPLOY.md。
+  #
+  #   🔴 三条部署铁律：
+  #   1. **不 publish 端口**：容器内没有 HTTP 服务与鉴权层，对外入口只有宿主
+  #      nginx → backend；Open 文档转换是高危面，任何直连都是越权。
+  #   2. **不挂模型卷**：转换 worker 不加载 BGE-M3/SetFit/SenseVoice，挂了纯浪费。
+  #   3. **不复用 *app-volumes**：那份 HuggingFace 缓存对 soffice 无意义。
+  #
+  #   env 结构**刻意照抄 worker**：preview 进程 import 同一份 backend 代码基线，
+  #   若某个 URL 不覆写就会拿 .env 的宿主形态 127.0.0.1 去连，而容器内 127.0.0.1
+  #   就是它自己 ⇒ 与 backend/agent 完全同类的"静默连不上"坑。故整段用 *app-env。
+  # ---------------------------------------------------------------------------
+  preview:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.preview
+    image: yishu-preview:local
+    container_name: yishu-preview
+    restart: unless-stopped
+    logging: *default-logging
+    env_file: *app-envfile
+    environment: *app-env
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    # 只读根 + 限容 tmpfs：LibO 把 user profile 写到 HOME=/tmp，随容器销毁；
+    # 转换临时文件也只落在 tmpfs，不写宿主盘（核算书 §4：60G 系统盘余量须保留）。
+    # 超过 512m 即转换失败 → 按设计降级"仅下载"，不会拖垮系统盘。
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    # 纵深防御：进程内不可提权、丢掉全部 Linux capability。
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # limits 是**护栏上限**不是预占：核算书 §2 常驻模型账 9–11G、§7 判据 used<12G；
+    # 既有容器护栏合计约 12.7g，故给转换层 2G 硬顶 + 2 核封顶 —— soffice 一旦失控
+    # 由 cgroup 掐断，绝不能抢走 backend/worker 的模型推理内存（16G 机器曾实测 OOM）。
+    # 用 deploy.resources.limits（Compose v2 会转成 cgroup 限制），不与 mem_limit 混用。
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+        reservations:
+          cpus: "0.25"
+          memory: 512M
+    command: ["python", "-m", "app.workers.preview_job"]
