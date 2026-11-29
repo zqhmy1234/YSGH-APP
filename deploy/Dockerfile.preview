@@ -61,6 +61,14 @@ RUN set -eux; \
 
 # 三件套 + CJK 字体 + fontconfig。缺字体时中文文档预览会整片方框。
 # fc-cache 在构建期生成字体缓存，运行期（只读根文件系统）无需再扫盘。
+#
+# ⚠️ 2026-11-29 实测（真转换验证）：Debian 13 的 `libreoffice-core` **只带
+#   `libvclplug_genlo.so`（X11 插件）**，没有无头的 svp 插件 ⇒ 仅靠
+#   `SAL_USE_VCLPLUGIN=gen + --headless` 必然失败：
+#     "Set DISPLAY environment variable, use -display option ..."
+#   （转换返回非零、无产物，worker 降级为"仅下载"，生产上预览永远出不来。）
+#   故装 xvfb + xauth，并提供 soffice-headless 包装脚本，由它拉起虚拟显示后
+#   再调 soffice。实测同一 docx 经此包装可产出 13KB 合法 PDF（%PDF- 头）。
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         libreoffice-writer \
@@ -68,8 +76,20 @@ RUN apt-get update \
         libreoffice-impress \
         fonts-noto-cjk \
         fontconfig \
+        xvfb \
+        xauth \
     && fc-cache -fv \
+    && printf '%s\n' \
+        '#!/bin/sh' \
+        '# 无头转换包装：Debian 无 svp 插件，必须借助 Xvfb 虚拟显示。' \
+        'exec xvfb-run -a --server-args="-screen 0 1024x768x24" \' \
+        '     /usr/lib/libreoffice/program/soffice "$@"' \
+        > /usr/local/bin/soffice-headless \
+    && chmod 0755 /usr/local/bin/soffice-headless \
     && rm -rf /var/lib/apt/lists/*
+
+# 让 app/infra 的 find_soffice() 直接取这个包装（config: preview_soffice_path）
+ENV PREVIEW_SOFFICE_PATH=/usr/local/bin/soffice-headless
 
 WORKDIR /app
 

@@ -41,6 +41,32 @@ _ACK_PHRASES = (
 )
 _EMOTION_WORDS = ("难过", "生气", "委屈", "开心", "担心", "害怕", "累", "焦虑", "伤心", "沮丧")
 
+# 纯指令识别（2026-11-29 修复）：name / acknowledge 两轴只适用于**有情绪的叙述**。
+# 此前 `_ack_applicable` 的注释已写明"纯指令（记一下）不进入本轴判定"，但实现用的是
+# "≥6 个汉字"这一代理判据，于是「帮我记住：今天读完一本书」被当成叙事，要求回复必须
+# 承认感受；同时 name 轴**完全没有适用性闸门**，对「✅ 已保存」这类确认型回复也强求
+# 点名。结果：任务型回复被 CHAT_004 拦死（7 条对话/回响用例因此长期红）。
+# 判据：无情绪词 + 以典型指令动词开头 ⇒ 任务型，两轴不适用（禁语扫描照旧生效）。
+_INSTRUCTION_PREFIXES = (
+    "帮我", "给我", "替我", "记一下", "记住", "记下", "保存", "存一下",
+    "查一下", "查查", "找一下", "搜一下", "看一下", "整理", "删除", "删掉",
+    "提醒我", "列出", "统计", "打开", "关闭",
+)
+
+
+def _is_pure_instruction(user_text: str) -> bool:
+    """任务型指令（无情绪词 + 指令开头）⇒ name/ack 两轴不适用。
+
+    刻意保守：只要出现任一情绪词就不算纯指令，共情要求照旧生效
+    （"帮我记住，我今天很难过" 仍会被要求承认感受）。
+    """
+    t = (user_text or "").strip()
+    if not t:
+        return False
+    if any(w in t for w in _EMOTION_WORDS):
+        return False
+    return t.startswith(_INSTRUCTION_PREFIXES)
+
 
 @dataclass(frozen=True)
 class EmpathyViolation:
@@ -91,13 +117,17 @@ def _has_addressee(user_text: str, reply_text: str) -> bool:
     return False
 
 
-def _ack_applicable(user_text: str) -> bool:
-    """acknowledge 轴适用性：用户原话有情绪词或足够事件内容才适用。
+def _empathy_axes_applicable(user_text: str) -> bool:
+    """name / acknowledge 两轴的共同适用性闸门：有情绪的叙述才适用。
 
-    纯问候/纯指令（"在吗""记一下"）没有需要被承认的感受或事件，
-    不进入本轴判定，避免把正常寒暄误报成共情缺失。
+    纯问候/纯短句（"在吗""第一问"）既没有被承认的感受，也没有可点名的人或事，
+    两轴都不应参与判定——否则任何短回复都会被判"没点名"而拦死。
+
+    2026-11-29：原实现只给 acknowledge 轴加了闸门（且用 >=6 汉字当代理判据），
+    name 轴**完全没有闸门**，于是「第一问 → 第一答」这类正常回合被
+    `name:no_addressee` 判缺失 → CHAT_004。现两轴共用本闸门。
     """
-    if any(w in user_text for w in _EMOTION_WORDS):
+    if any(w in (user_text or "") for w in _EMOTION_WORDS):
         return True
     # 事件内容：>=6 个汉字视为有可引用的经历片段
     return len(re.findall(r"[\u4e00-\u9fff]", user_text or "")) >= 6
@@ -125,16 +155,23 @@ def check_empathy(
     try:
         violations = _scan(reply_text, taboo)
         # name / acknowledge 为要求型缺失检测；危机固定话术跳过（已人工审过）
-        if not (crisis or minor):
-            if (user_text or "").strip() and (reply_text or "").strip():
-                if not _has_addressee(user_text, reply_text):
-                    violations.append(EmpathyViolation(
-                        code="name:no_addressee", quote=reply_text[:40], axis="name",
-                    ))
-                if _ack_applicable(user_text) and not _has_acknowledgement(user_text, reply_text):
-                    violations.append(EmpathyViolation(
-                        code="acknowledge:no_ack", quote=reply_text[:40], axis="acknowledge",
-                    ))
+        # 纯指令（"帮我记住…"）也不适用：任务型回复不需要点名/承认感受（见
+        # `_is_pure_instruction`）。禁语扫描（_scan）对指令型同样生效。
+        axes_apply = (
+            (user_text or "").strip()
+            and (reply_text or "").strip()
+            and not (crisis or minor or _is_pure_instruction(user_text))
+            and _empathy_axes_applicable(user_text)
+        )
+        if axes_apply:
+            if not _has_addressee(user_text, reply_text):
+                violations.append(EmpathyViolation(
+                    code="name:no_addressee", quote=reply_text[:40], axis="name",
+                ))
+            if not _has_acknowledgement(user_text, reply_text):
+                violations.append(EmpathyViolation(
+                    code="acknowledge:no_ack", quote=reply_text[:40], axis="acknowledge",
+                ))
     except Exception as exc:  # noqa: BLE001 —— 普通对话 fail-open；三类 fail-closed
         if private_without_citation or crisis or minor:
             return EmpathyVerdict(status="reject", details=(f"checker_error:{type(exc).__name__}",))
