@@ -108,6 +108,9 @@ def batch_hash_for(req: Any, user_id: str) -> str:
                     "text": e.text,
                     "summary": e.summary,
                     "evidence": sorted(str(x.get("id") or "") for x in e.evidence if isinstance(x, dict)),
+                    "category": e.category or "",
+                    "mood": e.mood or "",
+                    "topics": sorted(str(t) for t in (e.topics or [])),
                 }
                 for e in req.entries
             ],

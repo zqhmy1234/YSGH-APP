@@ -16,7 +16,6 @@ from typing import Any
 from langchain.tools import tool
 
 from clients.backend_client import BackendError, BackendUnavailable, get_backend_client
-from tools.receipt import render_collection_receipt, render_memory_receipt
 from tools.tag_rules import coerce_str_list, validate_collection_tags, validate_memory_tags
 from yishu import degradation
 from yishu.context import new_context, request_context
@@ -873,6 +872,9 @@ def save_memory(
         "recorded_at": recorded_at,
         "summary": content[:120],
         "story_arc": "",
+        "category": validated["category"],
+        "mood": validated["mood"],
+        "topics": topics,
         "confidence": 0.6,
         "sensitivity": "normal",
         "operation_id": f"save:{entry_id}",
@@ -949,18 +951,10 @@ def save_memory(
             "topics": topics or [],
             "people": people,
             "location": location,
-            "receipt": render_memory_receipt(
-                content=content,
-                category=validated["category"],
-                mood=validated["mood"],
-                topics=topics,
-                people=people,
-                location=location,
-            ),
             "related_memories": related,
             "_hint": (
-                "把 receipt 字段原样附在回复最后一行；不要自己拼字段、不要改顺序、"
-                "不要输出 entry_id 或 content_format。有 related_memories 就自然提一句，最多一条。"
+                "回复里只说已经记好；不要输出 entry_id、content_format 或回执模板。"
+                "有 related_memories 就自然提一句，最多一条。"
             ),
         },
         ensure_ascii=False,
@@ -979,7 +973,7 @@ def search_memories(
     怎么用：把对方的说法改成一句 query，再把口语里的线索放进 alternates。
 
     Args:
-        query: 一句自然语言查询，必填。
+        query: 一句自然语言查询；可选。不给时按 category/mood/topics 或最近记忆搜。
         category: 只参与查询改写（猜对方可能指哪一类），不是硬过滤。
         mood: 同上。对方没提情绪就不传。
         topics: 主题词，参与改写，不是硬过滤。
@@ -1171,12 +1165,13 @@ def get_recent_memories(days: int = 7, limit: int = 20) -> str:
 
 @tool
 def get_memory_stats() -> str:
-    """看账本计数：总条数、各层计数、最早与最近时间。
+    """看账本计数：总条数、各层计数、最早与最近时间，以及分类/情绪/主题汇总。
+
     Returns:
-        JSON。有值的只有 total_memories 与 stats 里的 total_entries、
-        active_entries、narrative_count、earliest_valid_from、latest_recorded_at。
-        categories / mood_distribution / topic_distribution 恒为空占位，
-        不代表「没有数据」——不能说「暂无情绪分布」，那是假状态。
+        JSON。总数看 total_memories；分类计数在 category_counts，
+        情绪分布看 mood_distribution，主题分布看 topic_distribution。
+        空标签归「未分类 / 未标注」，分类计数之和等于 active_entries。
+        只给汇总数字，不返回单条正文、摘要或标签。
 
     用途：对方问「我存了多少」，或检索太模糊时先看一眼规模。
     """
@@ -1211,9 +1206,9 @@ def get_memory_stats() -> str:
         "success": True,
         "status": status,
         "total_memories": stats.get("total_entries", 0),
-        "categories": [],
-        "mood_distribution": {},
-        "topic_distribution": {},
+        "category_counts": stats.get("category_counts") or {},
+        "mood_distribution": stats.get("mood_distribution") or {},
+        "topic_distribution": stats.get("topic_distribution") or {},
     }
     result.update(stats)
     result["total_memories"] = stats.get("total_entries", 0)
@@ -1502,18 +1497,10 @@ def save_knowledge_collection(
                     "title": title,
                     "topics": validated["topics"],
                     "mood": validated["mood"],
-                    "receipt": render_collection_receipt(
-                        title=title,
-                        content=content,
-                        content_type=validated["content_type"],
-                        topics=validated["topics"],
-                        mood=validated["mood"],
-                    ),
                     "related_collections": related_cols,
                     "related_memories": related_mems,
                     "_hint": (
-                        "把 receipt 字段原样附在回复最后一行；不要自己拼字段、不要改顺序、"
-                        "不要输出 collection_id 或 content_format。"
+                        "回复里只说已存好，不报 collection_id、content_format 或回执模板；"
                         "有 related_memories 或 related_collections 就自然提一句，最多一条。"
                     ),
                 },

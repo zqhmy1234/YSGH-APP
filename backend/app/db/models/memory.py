@@ -74,6 +74,10 @@ class MemoryEntry(Base):
     text: Mapped[str] = mapped_column(Text)
     summary: Mapped[str] = mapped_column(Text, default="", server_default=sa_text("''"))
     story_arc: Mapped[str] = mapped_column(Text, default="", server_default=sa_text("''"))
+    # 2026-11-30：统计概览需要的入库标签；canonical 表不再依赖 App 镜像。
+    category: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    mood: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    topics: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default=sa_text("'[]'::jsonb"))
     valid_from: Mapped[date] = mapped_column(Date)
     valid_to: Mapped[date | None] = mapped_column(Date, nullable=True)
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

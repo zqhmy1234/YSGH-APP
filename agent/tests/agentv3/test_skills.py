@@ -56,7 +56,7 @@ def test_read_skill_is_whitelisted_and_path_safe() -> None:
             read_skill_body(bad)
 
 
-def test_skills_middleware_mounted_but_tools_not_in_parity() -> None:
+def test_skills_enter_assembler_but_tools_not_in_parity() -> None:
     tree = ast.parse(AGENT_PY.read_text(encoding="utf-8"))
     tool_list = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_TOOL_LIST")
     tool_src = ast.unparse(tool_list)
@@ -64,7 +64,21 @@ def test_skills_middleware_mounted_but_tools_not_in_parity() -> None:
         assert name not in tool_src, f"{name} 不应进 _TOOL_LIST（不计入 parity）"
 
     source = AGENT_PY.read_text(encoding="utf-8")
-    assert "inject_skills" in source
-    assert "middleware=[handle_tool_errors, inject_turn_context, inject_skills]" in source
+    # 技能目录改由 PromptAssembler 的 skill_catalog 层注入，不再挂 middleware。
+    assert "inject_skills" not in source
+    assert 'skill_catalog=ctx.get("skill_catalog")' in source
     cfg = json.loads((REPO / "agent" / "config" / "agent_llm_config.json").read_text(encoding="utf-8"))
     assert len(cfg["tools"]) == 16  # skill 不改变工具数（C2 导出纳入后 15→16）
+
+
+
+def test_skill_catalog_payload_feeds_assembler_skill_layer() -> None:
+    from agents.prompt_layers import PromptAssembler
+    from agents.skills import skill_catalog_payload
+
+    payload = skill_catalog_payload()
+    assert len(payload["skills"]) == 5
+    rendered = PromptAssembler().assemble("base", skill_catalog=payload)
+    assert "【本轮技能清单】" in rendered
+    assert "record-person" in rendered
+    assert "把技能目录追加" not in rendered

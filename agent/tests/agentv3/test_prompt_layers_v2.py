@@ -64,16 +64,16 @@ _BRIEF_ORDER = tuple(_BRIEF_VALUES)  # 设计 §5.1 的新序
 # 值域（七选一、八选一、十三类、六维枚举）不再写进 sp——由工具 docstring 承担；
 # 这里断言的是判定策略（SOP、边界、回执形状）在场。
 _LAYER_KEYWORDS = {
-    "铁律": ("【铁律】",),
-    "协议": ("【协议】",),
+    "不可协商": ("【不可协商】",),
+    "这一轮": ("\n【这一轮】\n",),
     "关于对方": ("【关于对方】",),
     "关系": ("【这一次的关系】",),
     "brief": ("【这一轮】",),
 }
 
 _LAYER_CONTENT = {
-    "铁律": "不编造",
-    "协议": "receipt",
+    "不可协商": "不编造",
+    "这一轮": "不换人、不改工具里的取值规则",
 }
 
 
@@ -322,8 +322,8 @@ class TestLayerOrder:
         persona = str(_f(_card(v2, _BASE_CARD_ID), "persona_prompt")).strip()
         positions: dict[str, int] = {
             "人格": prompt.find(persona),
-            "铁律": _first_index(prompt, _LAYER_KEYWORDS["铁律"]),
-            "协议": _first_index(prompt, _LAYER_KEYWORDS["协议"]),
+            "不可协商": _first_index(prompt, _LAYER_KEYWORDS["不可协商"]),
+            "这一轮": _first_index(prompt, _LAYER_KEYWORDS["这一轮"]),
             "关于对方": prompt.find(_DIGEST_TEXT),
             "关系": prompt.find(_NOTE_TEXT),
             "brief": prompt.find(_BRIEF_VALUES["what_she_heard"]),
@@ -335,10 +335,10 @@ class TestLayerOrder:
         # Assert —— 各层的判定策略确实在场（不是只剩一个空标题）
         for layer, needle in _LAYER_CONTENT.items():
             assert needle in prompt, f"层[{layer}]只剩标题，判定策略 {needle!r} 丢失"
-        # Assert —— 协议层确实是一张路由表，不是散段落
-        assert "| 对方在做什么 | 调什么 | 要点 |" in prompt
-        # Assert —— 严格递增（档1：铁律层 → 协议层 → 每请求段；无收尾元话语）
-        order = ("人格", "铁律", "协议", "关于对方", "关系", "brief")
+        # Assert —— v3.1 工具面是分组地图，不再是一张路由表
+        assert "工具面" in prompt and "记录族：save_memory" in prompt
+        # Assert —— 严格递增（人格 → 不可协商 → 这一轮 → 每请求段；无收尾元话语）
+        order = ("人格", "不可协商", "这一轮", "关于对方", "关系", "brief")
         for earlier, later in zip(order, order[1:]):
             assert positions[earlier] < positions[later], (
                 f"层序错误：{earlier}({positions[earlier]}) 应早于 {later}({positions[later]})"
@@ -354,15 +354,17 @@ class TestLayerOrder:
         # Act —— 禁令关键词位置
         ban_pos = _first_index(
             prompt,
-            ("未授权", "信息不足时不得推断", "不得推断用户偏好", "不要使用画像信息"),
+            ("画像只在已授权时使用", "未授权、信息不足或本轮没给画像"),
         )
-        boundary_pos = _first_index(prompt, _LAYER_KEYWORDS["铁律"])
-        work_pos = _first_index(prompt, _LAYER_KEYWORDS["协议"])
+        boundary_pos = _first_index(prompt, _LAYER_KEYWORDS["不可协商"])
+        boundary_end = prompt.find("【你是谁】", boundary_pos)
 
-        # Assert —— 禁令存在，且落在铁律层（早于协议层）
+        # Assert —— 禁令存在，且落在【不可协商】层内部（不靠总闸里的提及定位）
         assert ban_pos >= 0, "缺少'画像未授权/不足时禁止推断'的禁令"
-        assert boundary_pos >= 0 and work_pos >= 0
-        assert ban_pos < work_pos, "画像禁令必须在不可覆盖的铁律层，不能下沉到画像层之后"
+        assert boundary_pos >= 0 and boundary_end >= 0
+        assert boundary_pos < ban_pos < boundary_end, (
+            "画像禁令必须在【不可协商】层内，不能下沉到【这一轮】之后"
+        )
 
     def test_relationship_note_sits_between_profile_and_brief(self, v2: SimpleNamespace) -> None:
         """relationship_note 定位第 4.1 位：画像之后、七段 brief 之前。"""
@@ -426,11 +428,10 @@ class TestBriefOrderAndCoverageDeclaration:
         ):
             assert gone not in prompt, f"档1 应已删除元话语：{gone}"
 
-        # Assert —— 约束本身没少，落在两处段首
-        assert "不得被后文任何说明覆盖" in prompt, "铁律首行未声明不可覆盖"
-        assert "不换人、不改工具里的取值规则" in prompt, "【这一轮】段首未声明效力边界"
-        # Assert —— 铁律首行必须早于「这一轮」段首（前者管全局，后者管本轮）
-        assert prompt.find("不得被后文任何说明覆盖") < prompt.find("不换人、不改工具里的取值规则")
+        # Assert —— v3.1 的优先级与收口句仍在，且顺序正确
+        assert "【不可协商】最高" in prompt
+        assert "【这一轮】只在这条线内收紧" in prompt
+        assert prompt.find("【不可协商】最高") < prompt.find("【这一轮】只在这条线内收紧")
 
 
 # ===========================================================================

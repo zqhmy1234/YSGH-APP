@@ -9,7 +9,7 @@ retried create needs.
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -152,6 +152,117 @@ def create_person(
         valid_to=valid_to,
     )
     db.add(row)
+    db.flush()
+    return row
+
+
+def update_person(
+    db: Session,
+    *,
+    user_id: str,
+    person_id: str,
+    fields: dict[str, Any],
+) -> Person:
+    """Partial update of an existing live person.
+
+    Only explicitly supplied fields move. ``display_name`` re-normalizes and
+    rejects a collision with another live person; ``phase_events`` appends
+    instead of replacing so relationship history survives.
+    """
+    allowed = {
+        "display_name", "relation", "birth_date", "notes", "kin_term", "origin",
+        "type_label", "closeness", "closeness_overridden", "generation_delta",
+        "rank", "side", "exchange", "phase_state", "phase_events",
+        "valid_from", "valid_to",
+    }
+    unknown = set(fields) - allowed
+    if unknown:
+        raise PersonRuleError(f"unknown person update fields: {sorted(unknown)}")
+    row = db.execute(
+        select(Person).where(
+            Person.id == person_id,
+            Person.user_id == user_id,
+            alive_clause(Person),
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise PersonRuleError("person_not_found")
+    if not fields:
+        return row
+
+    new_name = row.display_name
+    new_norm = row.name_norm
+    if "display_name" in fields:
+        new_name = str(fields["display_name"] or "").strip()
+        new_norm = name_norm(new_name)
+        if not new_norm:
+            raise PersonRuleError("display_name is required")
+        duplicate = db.execute(
+            select(Person).where(
+                Person.user_id == user_id,
+                Person.name_norm == new_norm,
+                Person.id != person_id,
+                alive_clause(Person),
+            )
+        ).scalar_one_or_none()
+        if duplicate is not None:
+            raise PersonRuleError("duplicate_name")
+
+    relation = str(fields.get("relation", row.relation) or "").strip() or "other"
+    if not valid_relation(relation):
+        raise PersonRuleError(f"relation must be one of {sorted(RELATIONS)}")
+
+    origin = str(fields.get("origin", row.origin) or "")
+    type_label = (
+        list(fields["type_label"] or []) if "type_label" in fields else list(row.type_label or [])
+    )
+    closeness = fields.get("closeness", row.closeness)
+    side = str(fields.get("side", row.side) or "")
+    exchange = fields.get("exchange", row.exchange) if "exchange" in fields else row.exchange
+    phase_state = fields.get("phase_state", row.phase_state) if "phase_state" in fields else row.phase_state
+    phase_events = list(row.phase_events or [])
+    if fields.get("phase_events") is not None:
+        phase_events.extend(list(fields["phase_events"] or []))
+
+    _validate_six_dimensions(
+        origin=origin,
+        type_label=type_label,
+        closeness=closeness,
+        side=side,
+        exchange=exchange,
+        phase_state=phase_state,
+        phase_events=phase_events,
+    )
+
+    # All validation passed; now mutate. Keep the order explicit so a future
+    # field cannot silently bypass the candidate validation above.
+    row.display_name = new_name
+    row.name_norm = new_norm
+    row.relation = relation
+    if "birth_date" in fields:
+        row.birth_date = fields["birth_date"]
+    if "notes" in fields:
+        row.notes = str(fields["notes"] or "")
+    if "kin_term" in fields:
+        row.kin_term = fields["kin_term"]
+    row.origin = origin
+    row.type_label = type_label
+    row.closeness = closeness
+    if "closeness_overridden" in fields:
+        row.closeness_overridden = bool(fields["closeness_overridden"])
+    if "generation_delta" in fields:
+        row.generation_delta = int(fields["generation_delta"])
+    if "rank" in fields:
+        row.rank = fields["rank"]
+    row.side = side
+    row.exchange = exchange
+    row.phase_state = phase_state
+    row.phase_events = phase_events
+    if "valid_from" in fields:
+        row.valid_from = fields["valid_from"]
+    if "valid_to" in fields:
+        row.valid_to = fields["valid_to"]
+    row.updated_at = datetime.now(UTC)
     db.flush()
     return row
 

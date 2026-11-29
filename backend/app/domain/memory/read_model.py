@@ -8,9 +8,10 @@ is reserved for a store failure (the API catches exceptions and returns it).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
+from collections import Counter
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -34,6 +35,8 @@ class MemoryStats:
 
     与 narrative snapshot 同源同事务，避免"列表说有 5 条、统计说 0 条"的口径
     分裂。``status='unavailable'`` 是显式失败态，绝不退化成全 0 的假空账本。
+    ``active_entries`` 与三类标签分布都排除 ``sensitivity='forbidden'``：
+    统计只给可用行，不把禁写内容的存在感泄露到概览里。
     """
 
     status: str = "ok"
@@ -45,6 +48,9 @@ class MemoryStats:
     assets: int = 0
     earliest_valid_from: str = ""
     latest_recorded_at: str = ""
+    category_counts: dict[str, int] = field(default_factory=dict)
+    mood_distribution: dict[str, int] = field(default_factory=dict)
+    topic_distribution: dict[str, int] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {
@@ -57,6 +63,9 @@ class MemoryStats:
             "assets": self.assets,
             "earliest_valid_from": self.earliest_valid_from,
             "latest_recorded_at": self.latest_recorded_at,
+            "category_counts": self.category_counts,
+            "mood_distribution": self.mood_distribution,
+            "topic_distribution": self.topic_distribution,
         }
 
 
@@ -233,6 +242,42 @@ def compute_stats(db: Session | None, user_id: str) -> MemoryStats:
                 MemoryEntry.user_id == user_id, MemoryEntry.layer == "narrative"
             )
         ).scalar_one()
+        active = db.execute(
+            select(func.count()).select_from(MemoryEntry).where(
+                MemoryEntry.user_id == user_id,
+                MemoryEntry.valid_to.is_(None),
+                MemoryEntry.superseded_by.is_(None),
+                MemoryEntry.sensitivity != "forbidden",
+            )
+        ).scalar_one()
+        category_rows = db.execute(
+            select(MemoryEntry.category, func.count())
+            .where(
+                MemoryEntry.user_id == user_id,
+                MemoryEntry.valid_to.is_(None),
+                MemoryEntry.superseded_by.is_(None),
+                MemoryEntry.sensitivity != "forbidden",
+            )
+            .group_by(MemoryEntry.category)
+        ).all()
+        mood_rows = db.execute(
+            select(MemoryEntry.mood, func.count())
+            .where(
+                MemoryEntry.user_id == user_id,
+                MemoryEntry.valid_to.is_(None),
+                MemoryEntry.superseded_by.is_(None),
+                MemoryEntry.sensitivity != "forbidden",
+            )
+            .group_by(MemoryEntry.mood)
+        ).all()
+        topic_rows = db.execute(
+            select(MemoryEntry.topics).where(
+                MemoryEntry.user_id == user_id,
+                MemoryEntry.valid_to.is_(None),
+                MemoryEntry.superseded_by.is_(None),
+                MemoryEntry.sensitivity != "forbidden",
+            )
+        ).scalars().all()
         claims = db.execute(
             select(func.count()).select_from(MemoryFactClaim).where(
                 MemoryFactClaim.user_id == user_id
@@ -252,11 +297,24 @@ def compute_stats(db: Session | None, user_id: str) -> MemoryStats:
         return MemoryStats(status="unavailable")
 
     total = int(entry_rows.total or 0)
-    closed = int(entry_rows.closed or 0) if hasattr(entry_rows, "closed") else 0
+    category_counts: dict[str, int] = {}
+    for category, count in category_rows:
+        key = str(category or "未分类")
+        category_counts[key] = category_counts.get(key, 0) + int(count or 0)
+    mood_distribution: dict[str, int] = {}
+    for mood, count in mood_rows:
+        key = str(mood or "未标注")
+        mood_distribution[key] = mood_distribution.get(key, 0) + int(count or 0)
+    topic_counts: Counter[str] = Counter()
+    for topics in topic_rows:
+        for topic in topics or []:
+            text = str(topic).strip()
+            if text:
+                topic_counts[text] += 1
     return MemoryStats(
         status="ok",
         total_entries=total,
-        active_entries=max(0, total - closed),
+        active_entries=int(active or 0),
         narrative_count=int(narrative or 0),
         fact_claim_count=int(claims or 0),
         corrections=int(corrections or 0),
@@ -267,6 +325,9 @@ def compute_stats(db: Session | None, user_id: str) -> MemoryStats:
         latest_recorded_at=(
             entry_rows.latest.isoformat() if isinstance(entry_rows.latest, datetime) else ""
         ),
+        category_counts=category_counts,
+        mood_distribution=mood_distribution,
+        topic_distribution=dict(topic_counts),
     )
 
 

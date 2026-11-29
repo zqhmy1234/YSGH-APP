@@ -42,6 +42,7 @@ class AgentDigestOut(_Strict):
 class PersonAgentCreate(_Strict):
     idempotency_key: str = Field(min_length=8, max_length=64)
     display_name: str = Field(min_length=1, max_length=80)
+    confirmed_real_person: bool = False
     relation: str = Field(default="other", max_length=32)
     birth_date: date | None = None
     notes: str = Field(default="", max_length=2000)
@@ -82,6 +83,32 @@ class PersonAgentOut(_Strict):
     valid_from: date | None = None
     valid_to: date | None = None
     effective_state: str = UNEVALUATED
+
+
+class PersonAgentUpdate(_Strict):
+    """Partial update; absent fields stay untouched.
+
+    ``exclude_unset`` is enforced by the endpoint; ``None`` clears nullable
+    fields only where the domain allows it.
+    """
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=80)
+    relation: str | None = Field(default=None, max_length=32)
+    birth_date: date | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+    kin_term: str | None = Field(default=None, max_length=80)
+    origin: str | None = Field(default=None, max_length=24)
+    type_label: list[str] | None = Field(default=None, max_length=MAX_TYPE_LABEL)
+    closeness: int | None = Field(default=None, ge=CLOSENESS_MIN, le=CLOSENESS_MAX)
+    closeness_overridden: bool | None = None
+    generation_delta: int | None = None
+    rank: str | None = Field(default=None, max_length=16)
+    side: str | None = Field(default=None, max_length=16)
+    exchange: dict | None = None
+    phase_state: dict | None = None
+    phase_events: list[dict] | None = Field(default=None, max_length=MAX_PHASE_EVENTS)
+    valid_from: date | None = None
+    valid_to: date | None = None
 
 
 class EchoAgentRequest(_Strict):
@@ -127,6 +154,9 @@ class MemoryWriteIn(_Strict):
     story_arc: str = Field(default="", max_length=200)
     confidence: float = Field(default=0.6, ge=0.0, le=1.0)
     sensitivity: Literal["normal", "sensitive", "forbidden"] = "normal"
+    category: Literal["情绪", "事件", "想法", "灵感", "人物", "地点", "待分类"] | None = None
+    mood: str | None = Field(default=None, max_length=20)
+    topics: list[str] = Field(default_factory=list, max_length=10)
 
 
 class MemoryWriteOut(_Strict):

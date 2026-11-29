@@ -18,19 +18,44 @@ from tools import person_tools as pt
 class _FakeClient:
     """工具层假出口：记录调用参数，按预设返回或抛错。"""
 
-    def __init__(self, *, response=None, error=None) -> None:
+    def __init__(
+        self,
+        *,
+        response=None,
+        error=None,
+        record_error=None,
+        list_response=None,
+        list_error=None,
+    ) -> None:
         self.response = response
         self.error = error
+        self.record_error = record_error
+        if list_response is None and isinstance(response, bc.BackendResponse) and isinstance(response.data, list):
+            list_response = response
+        self.list_response = list_response if list_response is not None else bc.BackendResponse(200, [])
+        self.list_error = list_error
         self.calls: list[tuple[str, object]] = []
 
     def list_persons(self, limit: int = 50) -> bc.BackendResponse:
         self.calls.append(("list", limit))
+        if self.list_error is not None:
+            raise self.list_error
+        if self.error is not None:
+            raise self.error
+        return self.list_response
+
+    def record_person(self, payload: dict) -> bc.BackendResponse:
+        self.calls.append(("record", payload))
+        if self.record_error is not None:
+            raise self.record_error
         if self.error is not None:
             raise self.error
         return self.response
 
-    def record_person(self, payload: dict) -> bc.BackendResponse:
-        self.calls.append(("record", payload))
+    def update_person(self, person_id: str, payload: dict) -> bc.BackendResponse:
+        self.calls.append(("update", person_id, payload))
+        if self.record_error is not None:
+            raise self.record_error
         if self.error is not None:
             raise self.error
         return self.response
@@ -136,7 +161,15 @@ def test_record_tool_403_gives_rejected_and_hint(monkeypatch):
 
 
 def test_record_tool_422_gives_invalid_hint(monkeypatch):
-    monkeypatch.setattr(pt, "get_backend_client", lambda: _FakeClient(error=bc.BackendContractError("contract_422")))
+    monkeypatch.setattr(
+        pt,
+        "get_backend_client",
+        lambda: _FakeClient(
+            response=None,
+            record_error=bc.BackendContractError("contract_422"),
+            list_response=bc.BackendResponse(200, []),
+        ),
+    )
     out = _invoke(pt.record_person, {"display_name": "三舅", "closeness": 99})
     assert out["status"] == "rejected"
     assert out["reason"] == "参数不合法"
@@ -167,7 +200,7 @@ def test_record_tool_maps_six_dimensions_and_generates_key(monkeypatch):
         },
     )
     assert out == {"status": "ok", "person_id": "p-2", "effective_state": "在世但疏远", "reason": ""}
-    payload = fake.calls[0][1]
+    payload = [call[1] for call in fake.calls if call[0] == "record"][0]
     assert payload["display_name"] == "三舅"
     assert payload["origin"] == "血缘"
     assert payload["side"] == "外"
@@ -183,7 +216,8 @@ def test_record_tool_uses_supplied_key_when_given(monkeypatch):
     fake = _FakeClient(response=bc.BackendResponse(200, {"person_id": "p-3", "effective_state": "未评估"}))
     monkeypatch.setattr(pt, "get_backend_client", lambda: fake)
     _invoke(pt.record_person, {"display_name": "老乡", "idempotency_key": "manual-key-0001"})
-    assert fake.calls[0][1]["idempotency_key"] == "manual-key-0001"
+    payload = [call[1] for call in fake.calls if call[0] == "record"][0]
+    assert payload["idempotency_key"] == "manual-key-0001"
 
 
 def test_record_tool_empty_name_is_rejected_before_http(monkeypatch):
@@ -193,6 +227,25 @@ def test_record_tool_empty_name_is_rejected_before_http(monkeypatch):
     assert out["status"] == "rejected"
     assert out["reason"] == "参数不合法"
     assert fake.calls == []
+
+
+def test_record_tool_create_returns_exists_without_second_write(monkeypatch):
+    fake = _FakeClient(
+        list_response=bc.BackendResponse(200, [{"person_id": "p-1", "display_name": "三舅"}]),
+    )
+    monkeypatch.setattr(pt, "get_backend_client", lambda: fake)
+    out = _invoke(pt.record_person, {"display_name": "三舅"})
+    assert out["status"] == "exists"
+    assert out["person_id"] == "p-1"
+    assert [c[0] for c in fake.calls] == ["list"]
+
+
+def test_record_tool_update_sends_only_explicit_fields(monkeypatch):
+    fake = _FakeClient(response=bc.BackendResponse(200, {"person_id": "p-1", "effective_state": "在世但疏远"}))
+    monkeypatch.setattr(pt, "get_backend_client", lambda: fake)
+    out = _invoke(pt.record_person, {"mode": "update", "person_id": "p-1", "kin_term": "三舅"})
+    assert out["status"] == "ok"
+    assert fake.calls == [("update", "p-1", {"kin_term": "三舅"})]
 
 
 # ── 取值域镜像与注册 ────────────────────────────────────────────────────────
