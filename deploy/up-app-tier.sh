@@ -89,7 +89,13 @@ docker run -d --name yishu-v3-agent --network "$NET" \
   -v "$REPO/deploy/data/agent-v3/agent:/data" \
   "$AG_IMG" /app/.venv/bin/uvicorn main:app --app-dir src --host 0.0.0.0 --port 8300 >/dev/null
 
-echo "[4/4] 等健康检查"
+echo "[4/4] 起 worker（注意：镜像里只有 python3，没有 python）"
+docker rm -f yishu-v3-worker >/dev/null 2>&1 || true
+docker run -d --name yishu-v3-worker --network "$NET" --env-file /tmp/be.env \
+  -v "$REPO/backend/models:/app/models:ro" \
+  "$BE_IMG" python3 -m app.workers.worker high low >/dev/null
+
+echo "[5/5] 等健康检查"
 for i in $(seq 1 30); do
   sleep 2
   be=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:8010/healthz || true)
