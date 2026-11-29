@@ -17,6 +17,8 @@ ScheduledJobRegistry，只有 RQ Scheduler 会把到期任务搬回队列；不�
 from __future__ import annotations
 
 import logging
+import os
+import sys
 
 logger = logging.getLogger("yishu.worker")
 
@@ -24,6 +26,39 @@ logger = logging.getLogger("yishu.worker")
 #: worker 执行模型：`auto`（按平台）/ `simple`（进程内，不 fork）/ `spawn`（posix_spawn）/
 #: `fork`（RQ 默认，每 job fork 一个 work horse）。见 get_worker_class 的取舍说明。
 WORKER_CLASS_CHOICES = ("auto", "simple", "spawn", "fork")
+
+
+def get_concurrency() -> int:
+    """并发消费者数（`YISHU_WORKER_CONCURRENCY`，默认 1）。
+
+    2026-11-29 吞吐实测：整条管线约 0.5s/条，其中嵌入只占 126ms——剩下 ~370ms
+    是文本抽取/写 PG/写 Qdrant 的**串行往返**，不是算力。所以提速杠杆是并发，
+    不是批量（批量实测在本机反而更慢：8 条 146ms/条、16 条 156ms/条）。
+
+    ## 为什么用多进程而不是线程池
+    RQ 3.0.1 的 `Worker.work()` 会**无条件**调用 `signal.signal(...)`
+    （`rq/worker/base.py:603-606`），在非主线程里直接抛
+    `ValueError: signal only works in main thread`。故并发只能靠多进程：
+    每个子进程一个独立 Worker + 独立 Redis 连接。
+
+    ## 为什么多进程现在很便宜
+    嵌入已外置到常驻服务（`EMBEDDING_SERVICE_URL`），worker 子进程**不再持有
+    BGE-M3/SetFit 权重** ⇒ 每个子进程只占几十 MB，不像以前那样一份模型几 GB。
+    """
+    raw = (os.environ.get("YISHU_WORKER_CONCURRENCY") or "1").strip()
+    try:
+        n = int(raw)
+    except ValueError:
+        logger.warning("YISHU_WORKER_CONCURRENCY=%r 非法，回落 1", raw)
+        return 1
+    if n < 1:
+        logger.warning("YISHU_WORKER_CONCURRENCY=%r < 1，回落 1", raw)
+        return 1
+    # 上限保守：单机再高也压不出线性收益，反而放大 DB/Redis 连接数与抖动
+    if n > 16:
+        logger.warning("YISHU_WORKER_CONCURRENCY=%r 超过上限 16，按 16 处理", raw)
+        return 16
+    return n
 
 
 def get_worker_class():
@@ -166,23 +201,57 @@ def _configure_logging() -> None:
     logging.getLogger("yishu").setLevel(level)
 
 
+def _run_single(
+    queues: list[str], *, run_sweep: bool, run_scheduler: bool, index: int
+) -> None:
+    """跑一个 RQ worker 直到退出。并发消费者 = 本函数的多个进程实例。
+
+    `queues` 传队列**名**而不是 Queue 对象：spawn 子进程要 pickle 参数，
+    传名字让子进程自己 `get_queue()` 重建绑定，避免序列化 Redis 连接。
+    """
+    _configure_logging()
+
+    from app.core.config import settings as _settings
+    from app.core.queue import get_queue, redis
+
+    worker_cls = get_worker_class()
+    worker = worker_cls([get_queue(q) for q in queues], connection=redis)
+    logger.info(
+        "RQ worker 启动：class=%s pid=%s 实例=%s 队列=%s 巡检=%s 调度器=%s | "
+        "EMBEDDING_SERVICE_URL=%s redis=%s",
+        worker_cls.__name__,
+        os.getpid(),
+        index,
+        queues,
+        "on" if run_sweep else "off",
+        "on" if run_scheduler else "off",
+        getattr(_settings, "embedding_service_url", "") or "<未配置>",
+        str(getattr(_settings, "redis_url", "")),
+    )
+    # 巡检只在其中一个实例里跑（并发时由父进程跑一次，见 main），避免 N 份重复扫描。
+    if run_sweep:
+        _sweep_orphan_contents()
+    # 调度器同理只留一个：多个 scheduler 会重复把 Retry 任务搬回队列。
+    worker.work(with_scheduler=run_scheduler)
+
+
 def main() -> None:
-    """启动 RQ worker（python -m app.workers.worker [queue...]）"""
-    import os
-    import sys
+    """启动 RQ worker（python -m app.workers.worker [queue...]）
+
+    并发由 `YISHU_WORKER_CONCURRENCY` 控制（默认 1 = 老行为，逐字不变）。
+    """
+    import multiprocessing
+    import signal
+    import time
 
     _configure_logging()
 
-    from app.core.queue import QUEUE_HIGH, QUEUE_LOW, get_queue, redis
+    from app.core.queue import QUEUE_HIGH, QUEUE_LOW
 
     queues = sys.argv[1:] or [QUEUE_HIGH, QUEUE_LOW]
     # 预导入任务函数（RQ 从模块路径反序列化，确保可导入）
     from app.services import pipeline  # noqa: F401  —— 注册 process_content
     from app.services.events import run_user_aggregation  # noqa: F401  —— 注册聚合任务（F3）
-
-    # BA3（AI 链批）：LLM Key 未配置时启动期警告——chips 打标/照片描述走「配置缺失」
-    # 显式路径（AiTaggingError.LLM_NOT_CONFIGURED，log 可查），不 crash 主流程。
-    # 开发环境可能没有 Key（Key 走 Infisical，仅真实环境注入）。
     from app.services.llm_ops.base import llm_available
     from app.services.pipeline import tag_content  # noqa: F401  —— 注册 BA3 AI 打标任务（low 队列）
 
@@ -192,31 +261,64 @@ def main() -> None:
             "AI chips 打标与照片 AI 描述将跳过（配置缺失路径，主内容 done 不受影响）"
         )
 
-    worker_cls = get_worker_class()
-    worker = worker_cls(
-        [get_queue(q) for q in queues],
-        connection=redis,
-    )
-    # 2026-11-29 埋点：启动即声明关键运行时事实，排查吞吐/积压时第一眼就能判断
-    # 「是不是 fork 版 + 没有共享 embedding 服务」这两件事导致的模型重复加载。
-    from app.core.config import settings as _settings
+    concurrency = get_concurrency()
+    if concurrency == 1:
+        _run_single(queues, run_sweep=True, run_scheduler=True, index=0)
+        return
 
-    logger.info(
-        "RQ worker 启动：class=%s pid=%s 队列=%s | EMBEDDING_SERVICE_URL=%s "
-        "EMBEDDING_FALLBACK_LOCAL=%s | redis=%s",
-        worker_cls.__name__,
-        os.getpid(),
-        queues,
-        getattr(_settings, "embedding_service_url", "") or "<未配置>",
-        getattr(_settings, "embedding_fallback_local", None),
-        str(getattr(_settings, "redis_url", "")),
-    )
-    # 2026-10-31：启动即巡检孤儿内容（+ 每 3 小时一次），见 _sweep_orphan_contents docstring。
-    # 放在 work() 之前：确保「库里写着 processing 但队列里根本没 job」的残骸不会又堆两个月。
+    # ── 多进程并发 ───────────────────────────────────────────────────
+    # 父进程不消费，只做：一次性孤儿巡检 + 起 N 个子 worker + 信号转发/监督。
     _sweep_orphan_contents()
-    # A2（P0-2）：with_scheduler=True —— Retry 重投任务先进 ScheduledJobRegistry，
-    # 需 RQ Scheduler 搬回队列才真正重投（此前吞异常 + 无 scheduler = 双重失效）。
-    worker.work(with_scheduler=True)
+    ctx = multiprocessing.get_context("spawn")  # 显式 spawn：macOS fork 必崩，Linux 也避免继承已加载的 torch
+    children: list[multiprocessing.Process] = []
+    for i in range(concurrency):
+        proc = ctx.Process(
+            target=_run_single,
+            kwargs={
+                "queues": queues,
+                "run_sweep": False,          # 父进程已巡检过
+                "run_scheduler": i == 0,     # 只留一个 scheduler
+                "index": i,
+            },
+            name=f"yishu-worker-{i}",
+        )
+        proc.start()
+        children.append(proc)
+    logger.info(
+        "已启动 %d 个并发消费者（父 pid=%s，队列=%s）", concurrency, os.getpid(), queues
+    )
+
+    stopping = {"now": False}
+
+    def _stop_all(*_args: object) -> None:
+        stopping["now"] = True
+        for p in children:
+            if p.is_alive():
+                p.terminate()
+
+    signal.signal(signal.SIGTERM, _stop_all)
+    signal.signal(signal.SIGINT, _stop_all)
+
+    exit_code = 0
+    try:
+        while not stopping["now"]:
+            for p in children:
+                if not p.is_alive() and p.exitcode not in (0, None) and not stopping["now"]:
+                    logger.error(
+                        "子 worker pid=%s 异常退出（code=%s）⇒ 收停全部实例", p.pid, p.exitcode
+                    )
+                    exit_code = p.exitcode or 1
+                    _stop_all()
+                    break
+            time.sleep(1)
+    finally:
+        for p in children:
+            p.join(timeout=15)
+            if p.is_alive():
+                p.kill()
+        logger.info("并发 worker 已全部退出")
+    if exit_code:
+        raise SystemExit(exit_code)
 
 
 if __name__ == "__main__":

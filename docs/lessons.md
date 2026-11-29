@@ -9,6 +9,15 @@
 
 ---
 
+### 2026-11-29 13:47 · commit afcf58b · ts=1795931246
+- **错误**：想给 RQ worker 加并发，第一反应是开线程池，结果 Worker.work() 直接抛 ValueError: signal only works in main thread
+- **根因**：RQ 3.0.1 的 rq/worker/base.py:603-606 里 _install_signal_handlers() 无条件调用 signal.signal()，只能在主线程执行；RQ 本身不支持单进程多线程消费
+- **修复**：改用多进程：父进程只做一次性孤儿巡检 + 起 N 个子进程（显式 spawn，避开 macOS fork 崩溃与继承已加载的 torch），scheduler 只在实例 0 上开，任一子进程异常退出则收停全部
+- **相关文件**：backend/app/workers/worker.py
+- **教训**：并发方案要先看框架的执行模型：RQ 的并发单位是进程不是线程；而"多进程很便宜"的前提是模型已外置成常驻服务，否则每进程一份权重反而更慢
+
+---
+
 ### 2026-11-29 12:27 · commit a9c8e60 · ts=1795926469
 - **错误**：预览派生在部署镜像里永远转不出 PDF（worker 静默降级为仅下载），本机却一直「验证通过」
 - **根因**：deploy/Dockerfile.preview 装的是 Debian 13 的 libreoffice-writer/calc/impress，其 libreoffice-core 只带 libvclplug_genlo.so（X11 插件），没有无头 svp 插件；仅靠 SAL_USE_VCLPLUGIN=gen 加 --headless 会报 Set DISPLAY environment variable 且非零退出。单测全部 monkeypatch subprocess，所以从未暴露
