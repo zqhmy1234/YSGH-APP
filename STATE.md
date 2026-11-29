@@ -93,11 +93,16 @@
 **行为验证抓到的真问题（已修）**：技能教模型回"记好了"，与 sp"存完不在话里报"冲突，
 且撞共情守卫 `CHAT_004 acknowledge:no_ack`。已改为"先接住他刚说的事，再停"。
 
-**虚拟 key（未启用）**：LiteLLM 虚拟 key 依赖 DB 模式。已建 `litellm` 库、表已由 Prisma 建出，
-但启动时 `ModuleNotFoundError: prisma.builder` —— LiteLLM 与 Python Prisma 客户端版本不兼容，
-`litellm[extra_proxy]` 装了也缺。当前网关退回**无库模式**（只有 master key）。
-彻底解法：用官方 `ghcr.io/berriai/litellm-database` 镜像（但被上面那个代理挡住），
-或把 prisma-client-py 降到与 litellm 匹配的版本。
+**虚拟 key（已启用）**：网关改为官方 `ghcr.io/berriai/litellm-database:main-latest` 容器，
+数据落 Postgres `litellm` 库；`/key/generate` 可签发带模型白名单/预算/有效期的虚拟 key，
+上游真 key 只在网关侧。已验证：虚拟 key → 后端 → agent → 工具循环 → 落库，HTTP 200。
+细节与两个坑（本地 pip 版开库模式会缺 `prisma.builder`；官方镜像会丢 DeepSeek 的
+`reasoning_content`）见 `deploy/litellm-gateway/README.virtual-keys.md`。
+当前 agent 走 `qwen3.8-flash` + `AGENT_ENABLE_THINKING=false`。
+
+**Docker 代理（已修）**：守护进程原带一个失效代理 `192.168.5.2:54843`，任何 `FROM python:...`
+的干净构建都失败。已用无代理环境重启 colima（`env -u HTTP_PROXY ... colima start`），
+现在 `docker pull` 正常。
 
 **本轮固化的修复**：`deploy/up-app-tier.sh`（一键起 backend/agent/worker，固化
 `AGENT_BACKEND_BASE_URL`、`AGENT_SERVICE_TOKEN`、`--add-host`、双别名 agent/agent-v3）；

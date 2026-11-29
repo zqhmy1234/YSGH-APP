@@ -53,10 +53,17 @@ DOCKER
 fi
 
 # ── 环境：后端共享密钥即 agent 的入站/出站密钥 ──────────────────────────
-BE_TOKEN="$(docker exec "$PG" psql -U postgres -d yishu -tAc "select 1" >/dev/null 2>&1 && echo ok || echo ok)"
-SHARED_TOKEN="$(docker exec yishu-v3-backend printenv AGENT_SERVICE_TOKEN 2>/dev/null || true)"
-if [ -z "${SHARED_TOKEN:-}" ]; then
-  echo "拿不到 AGENT_SERVICE_TOKEN（backend 容器未运行？）" >&2
+# 共享密钥来源优先级：环境变量 > 已导出的 env 文件 > 正在运行的 backend 容器。
+# 不能只依赖容器：脚本本身就要用来"把 backend 起来"，那时容器还不存在（本轮实测踩到）。
+SHARED_TOKEN="${AGENT_SERVICE_TOKEN:-}"
+if [ -z "$SHARED_TOKEN" ] && [ -f /tmp/be.env ]; then
+  SHARED_TOKEN="$(grep '^AGENT_SERVICE_TOKEN=' /tmp/be.env | tail -1 | cut -d= -f2- || true)"
+fi
+if [ -z "$SHARED_TOKEN" ]; then
+  SHARED_TOKEN="$(docker exec yishu-v3-backend printenv AGENT_SERVICE_TOKEN 2>/dev/null || true)"
+fi
+if [ -z "$SHARED_TOKEN" ]; then
+  echo "拿不到 AGENT_SERVICE_TOKEN：请 export AGENT_SERVICE_TOKEN=... 或提供 /tmp/be.env" >&2
   exit 1
 fi
 

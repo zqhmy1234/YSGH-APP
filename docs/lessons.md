@@ -9,6 +9,15 @@
 
 ---
 
+### 2026-11-30 01:47 · commit b1bad12 · ts=1795974440
+- **错误**：给 LiteLLM 开数据库模式启用虚拟 key，本地 pip 版连续报 prisma 缺失、装完后报 prisma.builder 不存在
+- **根因**：本地 litellm 1.89.7 与 prisma-client-py 0.15 的生成布局不匹配（缺 builder 模块）；官方 litellm-database 镜像自带可用 prisma，但它的新版本会在多轮工具循环中丢弃 DeepSeek 的 reasoning_content，导致 400
+- **修复**：DB 模式直接上官方镜像 ghcr.io/berriai/litellm-database；agent 侧改用无思考约束的 qwen3.8-flash 并设 AGENT_ENABLE_THINKING=false（注意该变量默认 true 且覆盖 JSON 配置）
+- **相关文件**：deploy/litellm-gateway/README.virtual-keys.md,deploy/up-app-tier.sh
+- **教训**：两个"都对"的组件叠在一起也可能不可用：选型时要连"版本行为差异"一起验，不能只验接口通
+
+---
+
 ### 2026-11-30 01:39 · commit 40cb451 · ts=1795973940
 - **错误**：重建容器后 agent 所有记忆/人物工具都报 degraded: network，但后端 /healthz 是通的
 - **根因**：客户端读 AGENT_BACKEND_BASE_URL，容器里只有旧名 BACKEND_BASE_URL ⇒ 回落默认值 127.0.0.1:8010，在容器内指向自己；另外还叠了三个同类问题：AGENT_SERVICE_TOKEN 未设（401）、缺 --add-host（连不上网关）、缺 --network-alias agent-v3（后端按旧服务名解析不到）
