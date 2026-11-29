@@ -118,17 +118,15 @@ class TestPersonaIsTheFirstParagraph:
 class TestLayerOrderAndBriefSequence:
     """断言 B：层序与 brief 组内新序（heard→sure→sees→need→avoids→begins→how_much）。
 
-    档1 层序：人格 →【铁律】→【协议】
-    →【关于对方】→【这一次的关系】→【这一轮】（七行合成一段）。
-    值域与判定都进工具 docstring；sp 只留铁律与协议（路由表/失败/回执）。
+    v3.1 层序：人格 → `# 忆述` 静态基座 →【关于对方】→【这一次的关系】→【这一轮】。
+    值域与判定进工具 docstring；基座不再有旧 `【铁律】/【协议】` 两段。
     """
 
     def test_declared_layer_order(self) -> None:
         prompt = _prompt("quiet-listener")
         positions = [
             prompt.index(CARD_BY_ID["quiet-listener"].persona_prompt.strip()),
-            prompt.index("【铁律】"),
-            prompt.index("【协议】"),
+            prompt.index("# 忆述"),
             prompt.index("【关于对方】"),
             prompt.index("【这一次的关系】"),
             prompt.index(BRIEF_HEADER),
@@ -148,8 +146,8 @@ class TestLayerOrderAndBriefSequence:
         prompt = _prompt("quiet-listener")
         positions = [prompt.index(f"{label}：") for _, label in BRIEF_FIELDS]
         assert positions == sorted(positions), "brief 七段顺序不符"
-        # 档1：七段收在同一段内，且不再有收尾的元话语声明（优先级由结构承担）。
-        assert prompt.count("【这一轮】") == 1
+        # v3.1 基座自己也有【这一轮】段；只锁本轮说明的标题出现一次，不误伤基座。
+        assert prompt.count(BRIEF_HEADER) == 1
         assert "【本轮说明的适用边界】" not in prompt
         assert "完全不可推翻" not in prompt
 
@@ -240,19 +238,19 @@ class TestEvidenceAnchorNeverLeaks:
 
     def test_zero_injection_renders_no_per_turn_content(self) -> None:
         prompt = ASSEMBLER.assemble(BASE, None, None, None, None)
-        assert prompt.startswith("【铁律】")
+        assert prompt.startswith("# 忆述")
         assert "【关于对方】" not in prompt
         assert "【这一次的关系】" not in prompt
-        assert "【这一轮】" not in prompt
-        # 档1：静态基座以【协议】收尾；没有 317 字的「本轮说明的适用边界」元话语。
+        assert BRIEF_HEADER not in prompt
+        # v3.1 基座自己以【这一轮】收尾；没有 317 字的「本轮说明的适用边界」元话语。
         # 不逐字断言末句——那是把文案当契约，改一句就红，没有守护价值。
         heads = [
             ln.split("】")[0] + "】"
             for ln in prompt.splitlines()
             if ln.startswith("【")
         ]
-        assert heads[0] == "【铁律】"
-        assert heads[-1] == "【协议】"
+        assert heads[0] == "【情境】"
+        assert heads[-1] == "【这一轮】"
         assert "本轮说明的适用边界" not in prompt
 
 
