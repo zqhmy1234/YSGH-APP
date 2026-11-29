@@ -65,7 +65,7 @@ import app.services.pipeline as pipeline_mod
 import app.workers.capsule_scan as capsule_scan_mod
 import pytest
 from app.api.rules.echo import get_today_echo
-from app.db.models import Capsule, Content, EchoHistory, Event, EventItem, Message
+from app.db.models import Capsule, Content, EchoHistory, EchoPreference, Event, EventItem, Message
 from app.db.session import SessionLocal
 from app.services.events import aggregate_user
 from app.services.external.storage import get_storage_backend
@@ -839,13 +839,48 @@ class TestS4AuthzMatrix:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture()
+def echo_clock_noon(monkeypatch):
+    """把回响域「当前本地时刻」钉在当天 12:00，抹掉「跑测试的真实钟点」这个变量。
+
+    回响域的时间源在 L0（app/infra/echo.py::_local_now）；L3 规则层与造数辅助
+    _last_year_taken_at() 都经**模块属性**读取，故把 patch 打在 infra 模块上对
+    「闸门判定」与「造数」同时生效，且必须在造数之前生效（taken_at 要落在当日
+    [day_start, day_end) 窗口内）。钉在正午而不是默认 22:00–08:00 静默窗口内，
+    是为了让「今天」这一自然日在整条用例内恒定，不会在 23:5x 起跑时跨日翻车。
+    静默窗口本身另由 _disable_quiet_hours 置空（本组不测静默闸）。
+    先例：tests/test_echo_delivery_gate.py::_freeze。
+    """
+    real = echo_svc._local_now()
+    pinned = datetime.combine(real.date(), time(12, 0), tzinfo=real.tzinfo)
+    monkeypatch.setattr(echo_svc, "_local_now", lambda: pinned)
+    return pinned
+
+
+def _disable_quiet_hours(db, user_id: str) -> None:
+    """关闭该用户的免打扰窗口（``quiet_start == quiet_end`` ⇒ 产品明示「不设静默」）。
+
+    本组用例断言的是回响**数据链**（命中 → 建发历史 + 消息 → 出参契约），
+    不是闸2 静默判定；静默语义由 tests/test_echo_delivery_gate.py 与
+    tests/test_echo.py 专门覆盖。落一行偏好把窗口置空，本组用例才与
+    「跑测试时的钟点」以及「钉住的钟点」双双解耦（否则 22:00–08:00 必红）。
+    """
+    db.add(EchoPreference(user_id=str(user_id), quiet_start="00:00", quiet_end="00:00"))
+    db.commit()
+
+
 class TestS5EchoChain:
     """S5 场景：去年今天写过一段话 → 今天打开 App 看到回响 → 消息中心可查"""
 
     @pytest.fixture()
-    def chain(self, auth_headers, db):
-        """用户 + DB 直插去年今日内容（text/正常/done，先例 _last_year_content 同款）"""
+    def chain(self, auth_headers, db, echo_clock_noon):
+        """用户 + DB 直插去年今日内容（text/正常/done，先例 _last_year_content 同款）
+
+        依赖 echo_clock_noon：时钟先冻结、再造数，保证 taken_at 落在回响当日窗口内；
+        另置空免打扰窗口（本组不测静默闸，见 _disable_quiet_hours）。
+        """
         user_id, headers = auth_headers("s5")
+        _disable_quiet_hours(db, user_id)
         c = Content(
             id=str(uuid.uuid4()),
             user_id=user_id,

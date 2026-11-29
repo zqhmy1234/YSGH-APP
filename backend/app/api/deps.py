@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 import jwt
 from fastapi import Depends, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import Integer, Uuid, select
 from sqlalchemy.orm import Session
 
 from app.core.config import resolve_agent_inbound_token, settings
@@ -262,6 +262,24 @@ def get_carescheduler_user(
 # ---------------------------------------------------------------------------
 
 
+def _pk_kind(model) -> str:
+    """模型主键形态：``"uuid"`` / ``"int"`` / ``"other"``。
+
+    用途：``load_owned_entity`` 的「畸形 ID 预校验」必须按主键**真实形态**选口径，
+    不能无条件按 UUID 校验（见该函数 docstring 的 2026-11-29 修复说明）。
+    复合主键 / 非单列主键一律 ``"other"``（不做预校验，交给查询本身）。
+    """
+    columns = list(model.__table__.primary_key.columns)
+    if len(columns) != 1:
+        return "other"
+    column_type = columns[0].type
+    if isinstance(column_type, Uuid):  # postgresql.UUID 亦继承自 sqlalchemy.Uuid
+        return "uuid"
+    if isinstance(column_type, Integer):  # BigInteger 亦继承自 Integer
+        return "int"
+    return "other"
+
+
 def load_owned_entity(
     db: Session,
     model,
@@ -282,14 +300,26 @@ def load_owned_entity(
     **不区分「不存在」与「非本人」**（IDOR 防护：不泄露存在性）。
 
     错误码与文案由调用方逐字传入 —— 各域既有可观测语义（错误码/文案/HTTP）零变化。
+
+    2026-11-29 修复（回归）：畸形 ID 预校验原先**无条件**按 UUID 解析，而
+    ``messages.id`` 是 BIGINT 自增主键 ⇒ 任何合法消息 id 都被判成「畸形」直接
+    404 MSG_002（``POST /api/v1/messages/{id}/read`` 恒 404，已读功能整域不可用）。
+    现按主键形态分派：UUID 主键照旧解析 UUID，整型主键改为试转 ``int``，
+    其余形态不做预校验。语义仍是「格式非法 ≡ 不存在」→ 同一 404，不泄露存在性。
     """
-    # 畸形 ID 视同不存在（404），不让 PG 的 UUID 转换异常升级成 500（审判 P1）。
+    # 畸形 ID 视同不存在（404），不让 PG 的类型转换异常升级成 500（审判 P1）。
     # 不区分「格式非法」与「不存在」——保持 IDOR 防护的存在性不可探测语义。
-    import uuid as _uuid
-    try:
-        _uuid.UUID(str(entity_id))
-    except (ValueError, AttributeError, TypeError) as exc:
-        raise ApiError(error_code, message, http=http) from exc
+    pk_kind = _pk_kind(model)
+    if pk_kind == "uuid":
+        try:
+            uuid.UUID(str(entity_id))
+        except (ValueError, AttributeError, TypeError) as exc:
+            raise ApiError(error_code, message, http=http) from exc
+    elif pk_kind == "int":
+        try:
+            int(entity_id)
+        except (ValueError, TypeError) as exc:
+            raise ApiError(error_code, message, http=http) from exc
     conditions = [model.id == entity_id, model.user_id == user_id]
     if alive:
         conditions.append(model.deleted_at.is_(None))

@@ -9,6 +9,33 @@
 
 ---
 
+### 2026-11-29 12:27 · commit a9c8e60 · ts=1795926469
+- **错误**：预览派生在部署镜像里永远转不出 PDF（worker 静默降级为仅下载），本机却一直「验证通过」
+- **根因**：deploy/Dockerfile.preview 装的是 Debian 13 的 libreoffice-writer/calc/impress，其 libreoffice-core 只带 libvclplug_genlo.so（X11 插件），没有无头 svp 插件；仅靠 SAL_USE_VCLPLUGIN=gen 加 --headless 会报 Set DISPLAY environment variable 且非零退出。单测全部 monkeypatch subprocess，所以从未暴露
+- **修复**：镜像装 xvfb 与 xauth，生成 /usr/local/bin/soffice-headless（xvfb-run 转 soffice），并用 ENV PREVIEW_SOFFICE_PATH 指过去；实测 docx 转出 17441 字节合法 PDF，中文可提取
+- **相关文件**：deploy/Dockerfile.preview
+- **教训**：凡是「调用外部二进制」的能力，必须有一条不 mock subprocess 的真转换用例；否则镜像缺件会以「降级」形式静默通过全部测试
+
+---
+
+### 2026-11-29 12:27 · commit a9c8e60 · ts=1795926452
+- **错误**：共情守卫把任务型回复判成缺共情，后端抛 CHAT_004「AI 回复未通过温度检查」，6~9 条对话/回响用例长期红
+- **根因**：app/domain/guard/empathy.py 实现与自身注释矛盾：_ack_applicable 注释写「纯指令不进入本轴判定」却用「≥6 汉字」当代理判据；name 轴完全没有适用性闸门。且该守卫此前零测试覆盖，没人发现
+- **修复**：抽出 _empathy_axes_applicable 两轴共用闸门（有情绪词 或 ≥6 汉字事件内容才适用）+ _is_pure_instruction（带情绪词的指令不豁免）；补 tests/test_empathy_guard.py 9 条用例
+- **相关文件**：backend/app/domain/guard/empathy.py,backend/tests/test_empathy_guard.py
+- **教训**：「要求型」规则必须显式声明适用条件；用文本长度当语义代理判据迟早误伤，且规则模块没有测试等于没有约束
+
+---
+
+### 2026-11-29 12:27 · commit a9c8e60 · ts=1795926446
+- **错误**：macOS 上 RQ 每条任务都 SIGABRT（waitpid returned 6），队列只增不减、内容永远 processing；且即使不崩，单条任务也要 30~40s
+- **根因**：RQ 3 的 Worker.execute_job 每 job fork 一个 work horse：① macOS 自 High Sierra 起禁止多线程进程 fork 后继续用系统框架 ⇒ 子进程自杀（objc: +[NSCharacterSet initialize] ... Crashing instead）；② 子进程内存全新 ⇒ get_model()/_load() 的 lru_cache 永远为空，每条任务重载 BGE-M3 与 SetFit 底座
+- **修复**：新增 YISHU_WORKER_CLASS（auto|simple|spawn|fork）；macOS/Windows 默认 simple、Linux 默认 fork；同时把嵌入搬到常驻服务（EMBEDDING_SERVICE_URL），worker 不再持有模型
+- **相关文件**：backend/app/workers/worker.py,backend/app/workers/preview_job.py
+- **教训**：热模型不能靠进程内缓存跨任务复用——执行模型（fork/spawn/常驻）与模型驻留方式必须一起设计，否则缓存写多少遍都白写
+
+---
+
 ### 2026-11-29 04:51 · commit 55baf26 · ts=1795899075
 - **错误**：pre-commit structure 轴阻断：backend/app/api/chat.py 620 行 > 600 阈值（新增超阈）
 - **根因**：该文件已在棘轮阈值附近（615 行），本次动态提示层又在里面加了 21 行接线；chat_dynamic.py 的 docstring 虽已写明「chat.py 已到阈值所以把投影拆出去」，但接线仍留在宿主模块，一步之差越线

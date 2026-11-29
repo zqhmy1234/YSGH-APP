@@ -133,6 +133,26 @@ def _empathy_axes_applicable(user_text: str) -> bool:
     return len(re.findall(r"[\u4e00-\u9fff]", user_text or "")) >= 6
 
 
+#: 提到「人」的线索词。name 轴的本质是「该点名的人有没有点到」，
+#: 所以只要用户话里出现了具体的人，**无论句子多短、有没有情绪词**，都该适用。
+#: 反例（2026-11-29 由既有测试 tests/guard/test_empathy.py:82 暴露）：
+#: 「我妈住院了」只有 5 个汉字且不含情绪词，若只按长度/情绪判定就会被漏掉，
+#: 而那正是最该点名的一句。
+_PERSON_HINTS = (
+    "妈", "爸", "爷爷", "奶奶", "外婆", "外公", "老伴", "爱人", "老公", "老婆",
+    "孩子", "儿子", "女儿", "孙", "家人", "亲戚", "老师", "朋友", "同事", "同学",
+)
+
+
+def _mentions_person(user_text: str) -> bool:
+    return any(w in (user_text or "") for w in _PERSON_HINTS)
+
+
+def _name_axis_applicable(user_text: str) -> bool:
+    """name 轴适用性：有情绪/有事件内容，**或提到了具体的人**。"""
+    return _empathy_axes_applicable(user_text) or _mentions_person(user_text)
+
+
 def _has_acknowledgement(user_text: str, reply_text: str) -> bool:
     """acknowledge 轴：感受复述 / 意义承认 / 经历引用，任一命中即通过。"""
     if any(w in user_text and w in reply_text for w in _EMOTION_WORDS):
@@ -157,21 +177,21 @@ def check_empathy(
         # name / acknowledge 为要求型缺失检测；危机固定话术跳过（已人工审过）
         # 纯指令（"帮我记住…"）也不适用：任务型回复不需要点名/承认感受（见
         # `_is_pure_instruction`）。禁语扫描（_scan）对指令型同样生效。
-        axes_apply = (
+        gated = (
             (user_text or "").strip()
             and (reply_text or "").strip()
             and not (crisis or minor or _is_pure_instruction(user_text))
-            and _empathy_axes_applicable(user_text)
         )
-        if axes_apply:
-            if not _has_addressee(user_text, reply_text):
-                violations.append(EmpathyViolation(
-                    code="name:no_addressee", quote=reply_text[:40], axis="name",
-                ))
-            if not _has_acknowledgement(user_text, reply_text):
-                violations.append(EmpathyViolation(
-                    code="acknowledge:no_ack", quote=reply_text[:40], axis="acknowledge",
-                ))
+        if gated and _name_axis_applicable(user_text) and not _has_addressee(user_text, reply_text):
+            violations.append(EmpathyViolation(
+                code="name:no_addressee", quote=reply_text[:40], axis="name",
+            ))
+        if gated and _empathy_axes_applicable(user_text) and not _has_acknowledgement(
+            user_text, reply_text
+        ):
+            violations.append(EmpathyViolation(
+                code="acknowledge:no_ack", quote=reply_text[:40], axis="acknowledge",
+            ))
     except Exception as exc:  # noqa: BLE001 —— 普通对话 fail-open；三类 fail-closed
         if private_without_citation or crisis or minor:
             return EmpathyVerdict(status="reject", details=(f"checker_error:{type(exc).__name__}",))
