@@ -87,11 +87,18 @@ def _verify_plaintext_matches(connection) -> None:
 
 
 def upgrade() -> None:
-    """校验明文/密文一致后，删除明文列及其旧唯一约束；topic_hash 唯一约束保留。"""
-    from app.services.profile_sensitive_crypto import validate_profile_field_keys
+    """校验明文/密文一致后，删除明文列及其旧唯一约束；topic_hash 唯一约束保留。
 
-    validate_profile_field_keys()
-    _verify_plaintext_matches(op.get_bind())
+    ⚠️ 校验只在**在线**升级时做：`alembic upgrade --sql`（离线生成 SQL，发版流水线用）
+    既不连库也没有密钥环，此时只能产出 DDL。离线 SQL 由发版流程人工复核后执行，
+    执行前后的一致性核验由发版清单负责（见 docs/evidence/ 下的放行记录）。
+    """
+    offline = bool(getattr(op.get_context(), "as_sql", False))
+    if not offline:
+        from app.services.profile_sensitive_crypto import validate_profile_field_keys
+
+        validate_profile_field_keys()
+        _verify_plaintext_matches(op.get_bind())
     op.drop_constraint(_PLAINTEXT_UQ, "profile_sensitive", type_="unique")
     op.drop_column("profile_sensitive", "topic")
 
