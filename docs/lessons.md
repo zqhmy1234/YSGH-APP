@@ -9,6 +9,15 @@
 
 ---
 
+### 2026-11-30 01:39 · commit 40cb451 · ts=1795973940
+- **错误**：重建容器后 agent 所有记忆/人物工具都报 degraded: network，但后端 /healthz 是通的
+- **根因**：客户端读 AGENT_BACKEND_BASE_URL，容器里只有旧名 BACKEND_BASE_URL ⇒ 回落默认值 127.0.0.1:8010，在容器内指向自己；另外还叠了三个同类问题：AGENT_SERVICE_TOKEN 未设（401）、缺 --add-host（连不上网关）、缺 --network-alias agent-v3（后端按旧服务名解析不到）
+- **修复**：统一用 deploy/up-app-tier.sh 起应用层：脚本内固化 AGENT_BACKEND_BASE_URL/SERVICE_TOKEN/BACKEND_TOKEN、--add-host host.docker.internal:host-gateway、双别名 agent+agent-v3；模板补变量与注释
+- **相关文件**：deploy/up-app-tier.sh,deploy/.env.production.template
+- **教训**：容器化后"能 ping 通服务"不等于"业务能通"：先看客户端读的是哪个环境变量名，再看它回落到了什么地址。变量改名必须同步运维侧，否则失败会伪装成网络故障
+
+---
+
 ### 2026-11-30 00:35 · commit 89c78bd · ts=1795970132
 - **错误**：agent_profile.py 新增 PATCH 人物端点后涨到 626 行，触发结构棘轮 600 行上限，pre-commit 阻断
 - **根因**：路由文件同时承担 schema、DTO 适配与 endpoint 编排；新增逻辑直接堆在原文件里，没有先拆辅助层

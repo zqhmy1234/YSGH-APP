@@ -77,6 +77,34 @@
 
 ---
 
+## 2026-11-30：镜像重建 + 行为验证 + 虚拟 key 现状
+
+**镜像**：`yishu-backend:new` / `yishu-agent:new` 已构建并运行（旧 `yishu-agent-v3:local`、
+`yishu-preview:local` 已删，镜像占用 27.2GB → 13.8GB）。构建方式是**增量**（以旧镜像为底座
+覆盖源码）——因为 Docker 守护进程的代理 `192.168.5.2:54843` 已失效，拉不了 python 基础镜像。
+
+**行为验证（真容器 + 真 PG + 真网关，已通过）**：
+| 场景 | 结果 |
+|---|---|
+| 记一条（真实入口 backend `/api/v1/chat/messages`） | ✅ HTTP 200，落库 `事件 / 疲惫 / ["工作"]` |
+| 记人（复述 → 点头 → 写入） | ✅ 落库 `王秀兰 / 老妈 / family`，不追问六维、不要分数 |
+| 轨迹 | `validator_status=passed`，`tool_dist={read_skill,list_persons,record_person}` |
+
+**行为验证抓到的真问题（已修）**：技能教模型回"记好了"，与 sp"存完不在话里报"冲突，
+且撞共情守卫 `CHAT_004 acknowledge:no_ack`。已改为"先接住他刚说的事，再停"。
+
+**虚拟 key（未启用）**：LiteLLM 虚拟 key 依赖 DB 模式。已建 `litellm` 库、表已由 Prisma 建出，
+但启动时 `ModuleNotFoundError: prisma.builder` —— LiteLLM 与 Python Prisma 客户端版本不兼容，
+`litellm[extra_proxy]` 装了也缺。当前网关退回**无库模式**（只有 master key）。
+彻底解法：用官方 `ghcr.io/berriai/litellm-database` 镜像（但被上面那个代理挡住），
+或把 prisma-client-py 降到与 litellm 匹配的版本。
+
+**本轮固化的修复**：`deploy/up-app-tier.sh`（一键起 backend/agent/worker，固化
+`AGENT_BACKEND_BASE_URL`、`AGENT_SERVICE_TOKEN`、`--add-host`、双别名 agent/agent-v3）；
+`deploy/.env.production.template` 补变量与注释。
+
+---
+
 ## 远端分叉（2026-11-29 发现，未解决 —— 动手前必须读）
 
 本机 `develop` 与 `origin/develop` 是**两条架构不同的线**，不能直接 merge：
