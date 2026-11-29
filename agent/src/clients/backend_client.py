@@ -230,6 +230,10 @@ class BackendClient:
         """显式 user_confirmed 写入（POST）；epistemic 不入参，后端恒定。"""
         return self.request("POST", "/api/v1/persons/agent", json_body=payload)
 
+    def update_person(self, person_id: str, payload: dict[str, Any]) -> BackendResponse:
+        """局部更新一个人（PATCH）；只传显式要改的字段。"""
+        return self.request("PATCH", f"/api/v1/persons/agent/{person_id}", json_body=payload)
+
     # ----------------------------------------------------------------- 增强镜像
     def mirror_content(self, payload: dict[str, Any]) -> BackendResponse:
         """把记忆镜像成 App contents（既有增强能力，复用同一鉴权/超时口径）。"""

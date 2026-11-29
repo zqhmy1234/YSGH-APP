@@ -39,6 +39,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from agents.agent import run_agent, run_agent_stream
+from agents.skills import skill_catalog_payload
 from lingqu_chat_model import active_model_info
 from storage.memory.memory_saver import (
     MemoryManager,
@@ -314,6 +315,7 @@ def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
         cadence_tier=req.cadence_tier,
         environment=req.environment.model_dump() if req.environment else None,
         memory_snapshot=req.memory_snapshot.model_dump() if req.memory_snapshot else None,
+        skill_catalog=skill_catalog_payload(),
     )
 
 

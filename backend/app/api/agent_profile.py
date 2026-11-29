@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import make_router
+from app.api.agent_profile_dto import person_out
 from app.api.deps import agent_service_user
 from app.api.rules.echo import peek_today_echo
 from app.db.models import User, UserProfile
@@ -40,9 +41,9 @@ from app.schemas.agent_digest import (
     EchoAgentResponse,
     PersonAgentCreate,
     PersonAgentOut,
+    PersonAgentUpdate,
 )
 from app.schemas.common import ApiResponse
-
 logger = logging.getLogger(__name__)
 
 router = make_router(prefix="/api/v1", tags=["agent-internal"])
@@ -72,6 +73,9 @@ class AgentMemoryWriteItem(BaseModel):
     story_arc: str = Field(default="", max_length=200)
     confidence: float = Field(default=0.6, ge=0.0, le=1.0)
     sensitivity: Literal["normal", "sensitive", "forbidden"] = "normal"
+    category: Literal["情绪", "事件", "想法", "灵感", "人物", "地点", "待分类"] | None = None
+    mood: str | None = Field(default=None, max_length=20)
+    topics: list[str] = Field(default_factory=list, max_length=10)
     operation_id: str | None = Field(default=None, max_length=128)
 
 
@@ -130,32 +134,6 @@ class AgentMemoryWriteOut(BaseModel):
     written: int = 0
     rejected: int = 0
     results: list[dict] = Field(default_factory=list)
-
-
-def _person_out(row) -> PersonAgentOut:
-    # L2 契约 DTO：person_id 是 str（不再是 ORM 的 UUID 列 .id）
-    return PersonAgentOut(
-        person_id=row.person_id,
-        display_name=row.display_name,
-        relation=row.relation,
-        birth_date=row.birth_date,
-        source=row.source,
-        confidence=float(row.confidence or 1.0),
-        kin_term=row.kin_term,
-        origin=row.origin,
-        type_label=list(row.type_label or []),
-        closeness=row.closeness,
-        closeness_overridden=row.closeness_overridden,
-        generation_delta=row.generation_delta,
-        rank=row.rank,
-        side=row.side,
-        exchange=row.exchange,
-        phase_state=row.phase_state,
-        phase_events=list(row.phase_events or []),
-        valid_from=row.valid_from,
-        valid_to=row.valid_to,
-        effective_state=row.effective_state,
-    )
 
 
 @router.get(
@@ -220,6 +198,16 @@ def create_person_for_agent(
     if not consent.is_granted(str(user.id), "personalization"):
         raise HTTPException(status_code=403, detail={"code": "CONSENT_REQUIRED",
                                                       "message": "未授权个性化画像用途"})
+    if not req.confirmed_real_person:
+        from app.domain.persona.service import PERSONA_CARDS
+
+        role_card_names = {str(card.display_name).strip() for card in PERSONA_CARDS}
+        if req.display_name.strip() in role_card_names:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "PERSON_ROLE_CARD_NAME",
+                        "message": "这是角色卡名字，不算生活里的人；如果生活里真有同名的人，请显式确认"},
+            )
     try:
         row = person_port.create(
             str(user.id),
@@ -260,7 +248,7 @@ def create_person_for_agent(
     except Exception:  # noqa: BLE001 —— 回填失败只回滚 savepoint，Person 保留
         logger.warning("B5-03 person backfill failed for person=%s", row.person_id, exc_info=True)
     db.commit()
-    return ApiResponse(data=_person_out(row))
+    return ApiResponse(data=person_out(row))
 
 
 @router.post(
@@ -406,6 +394,9 @@ def write_memory_for_agent(
                     text=item.text,
                     summary=item.summary,
                     story_arc=item.story_arc,
+                    category=item.category,
+                    mood=item.mood,
+                    topics=list(item.topics or []),
                     valid_from=item.valid_from or now.date(),
                     recorded_at=item.recorded_at or now,
                     evidence=evidence,
@@ -531,7 +522,64 @@ def list_persons_for_agent(
     # person_id 查询参数此前声明却未使用（审判 nail）：传入时只回该人。
     if person_id:
         rows = [r for r in rows if r.person_id == person_id or r.display_name == person_id]
-    return ApiResponse(data=[_person_out(row) for row in rows])
+    return ApiResponse(data=[person_out(row) for row in rows])
+
+
+@router.patch(
+    "/persons/agent/{person_id}",
+    response_model=ApiResponse[PersonAgentOut],
+    include_in_schema=False,
+)
+def update_person_for_agent(
+    person_id: str,
+    req: PersonAgentUpdate,
+    consent: ConsentPort = Depends(get_consent_port),
+    person_port: PersonPort = Depends(get_person_port),
+    db: Session = Depends(get_db),
+    user: User = Depends(agent_service_user),
+):
+    """Partial update of one live, user-confirmed person.
+
+    Only explicitly supplied fields move. A name collision is a 409, never a
+    silent merge; unknown persons are 404.
+    """
+    if not consent.is_granted(str(user.id), "personalization"):
+        raise HTTPException(status_code=403, detail={"code": "CONSENT_REQUIRED",
+                                                      "message": "未授权个性化画像用途"})
+    if req.display_name is not None:
+        from app.domain.persona.service import PERSONA_CARDS
+
+        role_card_names = {str(card.display_name).strip() for card in PERSONA_CARDS}
+        if req.display_name.strip() in role_card_names:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "PERSON_ROLE_CARD_NAME",
+                        "message": "这是角色卡名字，不算生活里的人；更新不能改成角色卡名"},
+            )
+    try:
+        row = person_port.update(
+            str(user.id),
+            person_id,
+            fields=req.model_dump(exclude_unset=True),
+        )
+    except PersonRuleError as exc:
+        message = str(exc)
+        if message == "person_not_found":
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "PERSON_NOT_FOUND", "message": message},
+            ) from exc
+        if message == "duplicate_name":
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "PERSON_DUPLICATE", "message": message},
+            ) from exc
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "PERSON_INVALID", "message": message},
+        ) from exc
+    db.commit()
+    return ApiResponse(data=person_out(row))
 
 
 @router.delete(

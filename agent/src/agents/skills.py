@@ -125,6 +125,38 @@ def _parse_skill(name: str) -> tuple[str, str]:
 
 
 @lru_cache(maxsize=1)
+def skill_catalog_payload() -> dict[str, Any]:
+    """结构化技能目录：给 PromptAssembler 的 `skill_catalog` 层用。
+
+    只读 name / description 与可选的 triggers / do_not_use；正文仍按需
+    `read_skill` 拉取。返回 dict 而不是拼好的字符串，避免装配器再解析文本。
+    """
+    skills: list[dict[str, Any]] = []
+    for name in sorted(ALLOWED_SKILLS):
+        try:
+            description, _ = _parse_skill(name)
+            meta, _ = _parse_frontmatter((SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8"), name)
+        except (OSError, ValueError) as exc:
+            logger.warning("skill 目录项读取失败 name=%s: %s", name, exc)
+            continue
+        triggers = meta.get("triggers") or []
+        do_not_use = meta.get("do_not_use") or []
+        if isinstance(triggers, (list, tuple)):
+            triggers = "；".join(str(t).strip() for t in triggers if str(t).strip())
+        if isinstance(do_not_use, (list, tuple)):
+            do_not_use = "；".join(str(t).strip() for t in do_not_use if str(t).strip())
+        skills.append(
+            {
+                "name": name,
+                "description": " ".join(description.split()),
+                "triggers": str(triggers or ""),
+                "do_not_use": str(do_not_use or ""),
+            }
+        )
+    return {"skills": skills}
+
+
+@lru_cache(maxsize=1)
 def skill_catalog() -> str:
     """启动时注入的目录：只有 name + description（渐进披露的上半截）。
 
@@ -132,14 +164,8 @@ def skill_catalog() -> str:
     `skill_catalog.cache_clear()` 即可（测试也用它隔离）。
     """
     lines = ["[可用技能] 下面每项只给了名称与用途；需要完整步骤时先调 read_skill(name)，不要凭名称猜。"]
-    for name in sorted(ALLOWED_SKILLS):
-        try:
-            description, _ = _parse_skill(name)
-        except (OSError, ValueError) as exc:
-            logger.warning("skill 目录项读取失败 name=%s: %s", name, exc)
-            continue
-        # 多行 description（YAML |）折叠成一行，保持"目录每项一行"的可读性。
-        lines.append(f"- {name}：{' '.join(description.split())}")
+    for item in skill_catalog_payload()["skills"]:
+        lines.append(f"- {item['name']}：{item['description']}")
     lines.append("调用 read_skill 后再按正文步骤执行；技能不算工具清单里的工具。")
     return "\n".join(lines)
 
@@ -174,6 +200,9 @@ def read_skill(name: str) -> str:
 
 @dynamic_prompt
 def inject_skills(request) -> str:
-    """把技能目录追加到当前 system prompt（不改 sp 文件）。"""
+    """已废弃：技能目录改由 PromptAssembler 的 `skill_catalog` 层注入。
+
+    保留函数仅为历史导入兼容；`build_agent` 不再把本函数挂进 middleware。
+    """
     base = request.system_prompt or ""
     return f"{base}\n\n{skill_catalog()}" if base else skill_catalog()

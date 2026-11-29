@@ -51,8 +51,10 @@ def skill_dir(monkeypatch, tmp_path):
     d.mkdir()
     monkeypatch.setattr(skills, "SKILLS_DIR", d)
     skills.skill_catalog.cache_clear()
+    skills.skill_catalog_payload.cache_clear()
     yield d
     skills.skill_catalog.cache_clear()
+    skills.skill_catalog_payload.cache_clear()
 
 
 def _write_skill(d: Path, front: str, body: str = "# 步骤\n" + "按步骤执行。" * 40) -> None:
@@ -185,6 +187,7 @@ def test_skill_catalog_is_lru_cached(skill_dir) -> None:
     from agents import skills
 
     skills.skill_catalog.cache_clear()
+    skills.skill_catalog_payload.cache_clear()
     calls = {"n": 0}
     real = skills._parse_skill
 
@@ -212,9 +215,9 @@ def test_retry_agent_does_not_inject_skills() -> None:
     src = ast.unparse(fn)
     assert "inject_turn_context" in src
     assert "inject_skills" not in src
-    # 主 agent 仍保留 inject_skills（渐进披露入口）
+    # 技能目录统一走 assembler 的 skill_catalog 层，主 agent 也不再挂 inject_skills。
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_agent")
-    assert "inject_skills" in ast.unparse(main)
+    assert "inject_skills" not in ast.unparse(main)
 
 
 # ── 差距 6：C2 新契约 ─────────────────────────────────────────────────

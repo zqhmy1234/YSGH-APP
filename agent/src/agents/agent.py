@@ -17,7 +17,7 @@ from langgraph.graph import MessagesState
 from langgraph.graph.message import add_messages
 
 from agents.prompt_layers import PromptAssembler, PromptPersonaView
-from agents.skills import inject_skills, read_skill, reset_read_skills
+from agents.skills import read_skill, reset_read_skills
 
 # 唯一模型出口（设计 v2 §3.5）：`build_model()` 按 AGENT_LLM_BACKEND 决定走
 # Lingqu 网关还是 direct 备用通道。此处不再直接构造任何直连客户端。
@@ -323,7 +323,7 @@ def build_agent(ctx=None):
         model=llm,
         system_prompt=cfg.get("sp"),
         tools=[*tools, read_skill],  # skill 读取工具不入 _TOOL_LIST / parity
-        middleware=[handle_tool_errors, inject_turn_context, inject_skills],
+        middleware=[handle_tool_errors, inject_turn_context],
         checkpointer=get_memory_saver(),
         state_schema=AgentState,
     )
@@ -382,8 +382,8 @@ def build_agent_no_tools(ctx=None):
         model=build_model(),  # 与 build_agent() 同一个 build_model 出口
         system_prompt=cfg.get("sp"),
         tools=[],  # 关键：无工具（重试轮连 read_skill 也不给）
-        # 重试轮无工具（连 read_skill 也不给），注入"先调 read_skill"的技能目录
-        # 只会误导模型去调一个不存在的工具 ⇒ 这里不挂 inject_skills。
+        # 重试轮无工具（连 read_skill 也不给），技能目录也不再额外注入；
+        # PromptAssembler 的 skill_catalog 层仍按 ctx 渲染，调用方不传就不出现。
         middleware=[handle_tool_errors, inject_turn_context],
         checkpointer=get_memory_saver(),
         state_schema=AgentState,

@@ -7,6 +7,7 @@ from app.domain.person.service import (
     list_persons,
     name_norm,
     soft_delete_person,
+    update_person,
     validate_epistemic,
 )
 
@@ -17,5 +18,6 @@ __all__ = [
     "list_persons",
     "name_norm",
     "soft_delete_person",
+    "update_person",
     "validate_epistemic",
 ]

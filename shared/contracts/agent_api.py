@@ -132,6 +132,7 @@ class AgentDigest(_Strict):
 class AgentPersonCreate(_Strict):
     idempotency_key: str = Field(min_length=8, max_length=64)
     display_name: str = Field(min_length=1, max_length=80)
+    confirmed_real_person: bool = False
     relation: str = Field(default="other", max_length=32)
     birth_date: date | None = None
     notes: str = Field(default="", max_length=2000)

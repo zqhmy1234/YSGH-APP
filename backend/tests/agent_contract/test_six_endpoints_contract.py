@@ -24,6 +24,7 @@ EXPECTED = {
     ("GET", "/api/v1/profile/agent/digest"),
     ("POST", "/api/v1/persons/agent"),
     ("GET", "/api/v1/persons/agent"),
+    ("PATCH", "/api/v1/persons/agent/{person_id}"),
     ("DELETE", "/api/v1/persons/agent/{person_id}"),
     ("POST", "/api/v1/echo/agent"),
     ("POST", "/api/v1/memory/agent"),

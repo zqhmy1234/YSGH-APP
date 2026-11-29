@@ -251,3 +251,4 @@ def test_chat_request_carries_environment_and_memory_into_context() -> None:
     ctx = _chat_context("chat", req, "u1", "u1:t1")
     assert ctx.get("environment")["local_date"] == "2026-11-28"
     assert ctx.get("memory_snapshot")["recent"][0]["text"] == "她下周去杭州"
+    assert len(ctx.get("skill_catalog")["skills"]) == 5

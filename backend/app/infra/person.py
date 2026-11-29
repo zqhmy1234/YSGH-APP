@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Person as PersonRow
 from app.db.session import get_db
-from app.domain.person import create_person, list_persons, soft_delete_person
+from app.domain.person import create_person, list_persons, soft_delete_person, update_person
 from app.domain.person.relations_model import derive_effective_state
 from app.infra.query_helpers import alive_clause  # 结构棘轮：软删过滤走公共 helper
 from app.ports.person import Person, PersonPort
@@ -126,6 +126,10 @@ class DbPersonAdapter:
 
     def soft_delete(self, user_id: str, person_id: str) -> bool:
         return soft_delete_person(self._db, user_id=user_id, person_id=person_id)
+
+    def update(self, user_id: str, person_id: str, *, fields: dict) -> Person:
+        row = update_person(self._db, user_id=user_id, person_id=person_id, fields=fields)
+        return _to_dto(row)
 
 
 def get_person_port(db: Session = Depends(get_db)) -> PersonPort:

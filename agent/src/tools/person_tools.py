@@ -83,6 +83,7 @@ def list_persons(limit: int = 50) -> str:
     注意：未授权和「确实没有人物」都返回 items=[] 且 suppressed=""，两者同形。
     所以 items 为空不能断定没授权：可以说「我这儿现在没有记下的人」，
     不要断言「你没开权限」。要确认权限，用 record_person 试写一条，它会明确回未授权。
+    这里只列生活里的人；角色卡名字不写入 persons，也不在这个列表里。
     """
     try:
         count = max(1, min(int(limit), 100))
@@ -100,76 +101,154 @@ def list_persons(limit: int = 50) -> str:
 
 @tool
 def record_person(
-    display_name: str,
+    display_name: str | None = None,
+    person_id: str | None = None,
+    mode: str = "create",
+    confirmed_real_person: bool = False,
     kin_term: str | None = None,
-    origin: str = ORIGIN_DEFAULT,
+    origin: str | None = None,
     type_label: list[str] | None = None,
     closeness: int | None = None,
-    closeness_overridden: bool = False,
-    generation_delta: int = 0,
+    closeness_overridden: bool | None = None,
+    generation_delta: int | None = None,
     rank: str | None = None,
-    side: str = SIDE_DEFAULT,
+    side: str | None = None,
     exchange: dict[str, Any] | None = None,
     phase_state: dict[str, Any] | None = None,
     phase_events: list[dict[str, Any]] | None = None,
     valid_from: str | None = None,
     valid_to: str | None = None,
-    relation: str = "other",
+    relation: str | None = None,
     idempotency_key: str = "",
 ) -> str:
-    """记一个人（内部叫「六维」：给一个人拍六份档案）。
+    """记一个人，或改一个已经记过的人。
+
+    两种模式：
+    - mode="create"：新建；先查同名，已存在则返回 status="exists" + person_id，
+      不静默覆盖。用户确认要改后，再用 mode="update" + person_id 调用。
+    - mode="update"：只改显式传入的字段；person_id 必填，未传字段不动。
+
     Args:
-        display_name: 必填，用户原话里的称呼。
+        display_name: 用户原话里的称呼；create 模式必填，update 模式可改称呼。
+        person_id: update 模式必填；create 模式不传。
+        mode: create / update。
+        confirmed_real_person: 名字和角色卡重名时，用户明确说“我生活里真有这个人”才传 true。
         kin_term: 中文称呼（三舅、老伴），只存原话。
         origin: 怎么认识的：血缘/姻亲/地缘/业缘/学缘/趣缘/拟制/制度服务/数字算法/其他未知。
-        type_label: 开放标签，最多 10 条（发小/室友/点赞之交）。
-        closeness: 0~9，越小越近；留空表示未评估。按缘起给的只是起点，不要当事实。
+        type_label: 开放标签，最多 10 条。
+        closeness: 0~9，越小越近；留空表示未评估。
         closeness_overridden: 用户亲自改过亲疏就传 true。
         generation_delta: +1 长辈 / -1 晚辈 / 0 平辈。
         side: 直系/内/外/配偶方/拟制内/不适用。
-        exchange: 相处靠什么成分，四个都要给、各 0~4：
-            instrumental（互相帮得上忙）、affective（真心）、
-            obligation（觉得该做）、actual（实际做了多少）。
-        phase_state: 现在算什么，如 {"state": "已婚"}；合法态由缘起决定。
+        exchange: 相处靠什么成分，四个都要给、各 0~4。
+        phase_state: 现在算什么，如 {"state": "已婚"}。
         phase_events: 关系变动数组，类型取 亲近↑/疏远↓/断交/回暖/重新联系/冲突/和解。
         valid_from / valid_to: 有效期，YYYY-MM-DD。
         relation: 必须英文码：family/friend/colleague/classmate/other。
         idempotency_key: 不填，工具自己生成。
 
     Returns:
-        status=ok 含 person_id 与 effective_state（关系现状的一句话，直接念给用户）。
-        status=rejected 时 reason 说明原因：未授权 / 参数不合法 / 服务不可用。
-
-    注意：同名的人已存在时不会更新任何维度，只把旧记录原样返回（status 仍是 ok）。
-    所以要改旧人，先跟用户说清「这条已经记过、不会覆盖」，再决定是否另记。
+        status=ok 或 exists；含 person_id 与 effective_state（直接念给用户）。
+        status=rejected 时 reason 说明原因：未授权 / 角色卡名字 / 参数不合法 / 服务不可用。
     """
-    name = (display_name or "").strip()
-    if not name:
-        return _rejected(INVALID_HINT)
-    payload: dict[str, Any] = {
-        "display_name": name,
-        "idempotency_key": _idempotency_key(name, idempotency_key),
-        "relation": relation or "other",
-        "kin_term": kin_term,
-        "origin": origin or ORIGIN_DEFAULT,
-        "type_label": list(type_label or []),
-        "closeness": closeness,
-        "closeness_overridden": bool(closeness_overridden),
-        "generation_delta": generation_delta,
-        "rank": rank,
-        "side": side or SIDE_DEFAULT,
-        "exchange": exchange,
-        "phase_state": phase_state,
-        "phase_events": list(phase_events or []),
-        "valid_from": valid_from,
-        "valid_to": valid_to,
-    }
+    action = (mode or "create").strip().lower()
+    if action not in {"create", "update"}:
+        return _rejected("mode 只能是 create 或 update")
+
+    if action == "create":
+        name = (display_name or "").strip()
+        if not name:
+            return _rejected(INVALID_HINT)
+        # 先查同名：已记过的人不重复写，交给模型问用户是否更新。
+        try:
+            listed = get_backend_client().list_persons(limit=100)
+            items = listed.data if isinstance(listed.data, list) else []
+        except BackendError as exc:
+            if _unauthorized(exc):
+                return _rejected(UNAUTHORIZED_HINT)
+            # 查重都查不了就不新建：宁可让用户稍后重试，也不冒重复写入的风险。
+            logger.warning("person duplicate check unavailable: %s", exc.kind)
+            return _rejected(f"人物服务暂不可用（{exc.kind}），这次没有新建")
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("display_name") or "").strip() != name:
+                continue
+            return json.dumps(
+                {
+                    "status": "exists",
+                    "person_id": str(item.get("person_id") or ""),
+                    "effective_state": str(item.get("effective_state") or UNEVALUATED),
+                    "reason": "same_name_exists",
+                    "hint": "已记过同名的人；要改称呼/关系请用 mode=update + person_id，不静默覆盖。",
+                },
+                ensure_ascii=False,
+            )
+
+        payload: dict[str, Any] = {
+            "display_name": name,
+            "confirmed_real_person": bool(confirmed_real_person),
+            "idempotency_key": _idempotency_key(name, idempotency_key),
+            "relation": relation or "other",
+            "kin_term": kin_term,
+            "origin": origin or ORIGIN_DEFAULT,
+            "type_label": list(type_label or []),
+            "closeness": closeness,
+            "closeness_overridden": bool(closeness_overridden),
+            "generation_delta": int(generation_delta or 0),
+            "rank": rank,
+            "side": side or SIDE_DEFAULT,
+            "exchange": exchange,
+            "phase_state": phase_state,
+            "phase_events": list(phase_events or []),
+            "valid_from": valid_from,
+            "valid_to": valid_to,
+        }
+    else:
+        if not person_id:
+            return _rejected("update 模式必须给 person_id")
+        payload = {}
+        if display_name is not None:
+            name = display_name.strip()
+            if not name:
+                return _rejected(INVALID_HINT)
+            payload["display_name"] = name
+        for key, value in (
+            ("kin_term", kin_term),
+            ("origin", origin),
+            ("type_label", type_label),
+            ("closeness", closeness),
+            ("closeness_overridden", closeness_overridden),
+            ("generation_delta", generation_delta),
+            ("rank", rank),
+            ("side", side),
+            ("exchange", exchange),
+            ("phase_state", phase_state),
+            ("phase_events", phase_events),
+            ("valid_from", valid_from),
+            ("valid_to", valid_to),
+            ("relation", relation),
+        ):
+            if value is not None:
+                payload[key] = value
+        if not payload:
+            return _rejected("update 模式没有要改的字段")
+
     try:
-        response = get_backend_client().record_person(payload)
+        response = (
+            get_backend_client().update_person(person_id, payload)
+            if action == "update"
+            else get_backend_client().record_person(payload)
+        )
     except BackendError as exc:
         if _unauthorized(exc):
             return _rejected(UNAUTHORIZED_HINT)
-        if int(getattr(exc, "status_code", 0) or 0) == 422 or getattr(exc, "kind", "") == "contract":
+        status_code = int(getattr(exc, "status_code", 0) or 0)
+        if status_code == 409:
+            return _rejected("这是角色卡名字，不算生活里的人；如果生活里真有同名的人，请显式确认")
+        if status_code == 404:
+            return _rejected("没有找到这条人物记录")
+        if status_code == 422 or getattr(exc, "kind", "") == "contract":
             return _rejected(INVALID_HINT)
         logger.warning("person record unavailable: %s", exc.kind)
         return _rejected(f"人物服务暂不可用（{exc.kind}）")
