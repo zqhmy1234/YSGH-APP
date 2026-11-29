@@ -66,6 +66,22 @@ class BackendContractError(BackendError):
         self.details = details or {}
 
 
+class BackendRejected(BackendError):
+    """后端用 4xx 表达的业务拒绝（不是端点缺失）。
+
+    为什么单独一类：后端大量用 404 表达"这条记录不存在"（如 `CONTENT_010 收藏不存在`）。
+    以前一律映射成 ``BackendUnavailable(kind="http")``，工具就说"端点不可用 / 功能没上线"，
+    把"这条收藏没了"说成"这功能没做"——对用户是错误信息（2026-11-30 实测）。
+    """
+
+    def __init__(
+        self, message: str, *, code: str = "", detail: str = "", status_code: int = 0
+    ) -> None:
+        super().__init__(message, kind="rejected", status_code=status_code)
+        self.code = code
+        self.detail = detail
+
+
 @dataclass(frozen=True)
 class BackendResponse:
     """归一化后的 200 响应；``data`` 是 wire envelope 的 ``data`` 段。"""
@@ -186,6 +202,20 @@ class BackendClient:
                 pass
             raise BackendContractError(f"contract_422:{path}", details=details)
         if status in (401, 403, 404, 503) or status >= 500:
+            # 404 有两种：路由不存在（端点没上线）与"这条记录不存在"（业务拒绝）。
+            # 后者响应体带 `code`（如 CONTENT_010），必须区分，否则会把业务结果说成功能缺失。
+            if status == 404:
+                try:
+                    payload = response.json()
+                except (ValueError, TypeError):
+                    payload = None
+                if isinstance(payload, dict) and payload.get("code"):
+                    raise BackendRejected(
+                        f"domain_404:{path}",
+                        code=str(payload.get("code") or ""),
+                        detail=str(payload.get("message") or ""),
+                        status_code=status,
+                    )
             raise BackendUnavailable(f"http_{status}:{path}", kind="http", status_code=status)
         if status != 200:
             raise BackendUnavailable(f"http_{status}:{path}", kind="http", status_code=status)

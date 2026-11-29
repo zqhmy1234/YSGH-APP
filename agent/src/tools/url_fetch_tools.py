@@ -11,6 +11,7 @@ from langchain.tools import tool
 
 from clients.backend_client import (
     BackendContractError,
+    BackendRejected,
     BackendUnavailable,
     get_backend_client,
 )
@@ -270,6 +271,18 @@ def link_memory_to_collection(collection_id: int, memory_id: str) -> str:
                 "collection_id": data.get("collection_id", collection_id),
                 "memory_id": data.get("memory_id", memory_id),
                 "message": f"收藏 {collection_id} 已关联记忆 {memory_id}",
+            },
+            ensure_ascii=False,
+        )
+    except BackendRejected as exc:
+        # 业务拒绝：收藏或记忆不存在、越权等，照实说，不说成"功能没上线"
+        logger.info("关联被拒 code=%s", exc.code)
+        return json.dumps(
+            {
+                "success": False,
+                "status": "rejected",
+                "reason": exc.code or "rejected",
+                "message": exc.detail or "这条没关联上（收藏或记忆不存在，或者不属于你）",
             },
             ensure_ascii=False,
         )

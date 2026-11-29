@@ -11,6 +11,8 @@ the deleted ``harness`` / ``ports`` packages are not needed to call a model.
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import time
 from collections.abc import Mapping
@@ -19,6 +21,8 @@ from .catalog import Catalog, CatalogError, load_catalog
 from .contracts import Health, HealthState, LLMRequest, LLMResponse, ModelProfile, ModelReply, ModelRequest, ToolCall
 from .credentials import MissingCredential, SecretResolver
 from .engine import LiteLLMEngine, ModelEngine
+
+logger = logging.getLogger(__name__)
 from .errors import LingquError, PortError, PortTimeout, PortUnavailable, ProviderTimeout, should_fallback
 from .router import Route, RoutingPolicy
 from .telemetry import Telemetry
@@ -125,6 +129,14 @@ class LingquGateway:
                     error_kind=error.kind,
                     fallback_index=index,
                 )
+                if os.getenv("AGENT_DEBUG_LLM_BODY") == "1":
+                    # 只在上游 4xx/5xx 时打印，且截断：用于定位"报文里到底缺了什么"
+                    logger.warning(
+                        "llm_request_failed kind=%s extra_body=%s messages=%s",
+                        error.kind,
+                        json.dumps(model_request.extra_body, ensure_ascii=False)[:300],
+                        json.dumps(list(model_request.messages), ensure_ascii=False)[:2000],
+                    )
                 if should_fallback(error) and index < len(candidates) - 1:
                     continue
                 raise _to_port_error(error) from error
