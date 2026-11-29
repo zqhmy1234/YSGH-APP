@@ -1,30 +1,55 @@
 # STATE — 忆述光华 · 当前状态（唯一来源）
 
-> **规则**：本文件只回答「现在我们到哪了」。流水账进 `progress.md`，决策进 `docs/决策台账.md`，目标 harness 只看 `docs/harness/目标Harness设计_v2.md`。
-> 历史长文不再堆在这里；需要考古用 `git log` 与 `progress.md`。
+> **规则**：本文件只回答「现在我们到哪了」。流水账进 `progress.md`，决策进 `docs/决策台账.md`，踩坑进 `docs/lessons.md`。
+> 历史长文不堆在这里；考古用 `git log`。
 
-**最后更新**：2026-11-25
-**分支**：`develop` ｜ **HEAD**：`38d263e`（以 `git rev-parse HEAD` 为准）
-**工作树**：有未提交的 harness 删除与恢复改动；判断当前代码以 `git status --short` 为准，不要只看 HEAD。
+**最后更新**：2026-11-29
+**分支**：`develop` ｜ **HEAD**：`6eecf88`（以 `git rev-parse HEAD` 为准）
+**工作树**：干净
+**远端**：`origin/develop` 落后本地 **68 个提交**（本地提交从未推送）
 
 ---
 
 ## 正在做什么
 
-**Harness 重置收口（2026-11-25）**：已删除旧的五角色 / Agent-v3 / 架构总图 / 架构扩展 / 旧架构图产物；已建立唯一目标口径：
+**2026-11-29：真实环境验证收口 + 三处性能返工。**
 
-- `docs/harness/目标Harness设计_v2.md`（唯一目标口径；§7 = backend 业务域 B1–B9 与 Agent harness 的连接对应）
-- `docs/harness/开发计划_多Agent协作.md`（执行层：P0–P6、35 条 WBS、4 开发 Agent + 4 审判 Agent 分工与门禁）
-- `docs/harness/assets/目标Harness架构_v2.svg`
+上一轮留下四个"只在测试里绿、真环境没验过"的缺口，本轮全部用真数据库 / 真向量库 /
+真模型 / 真二进制跑了一遍，过程中挖出 5 个真缺陷并修掉。
 
-**目标不是“换 Agent”，是换记忆记账与召回边界：**
+已完成（都有可复跑证据）：
 
-- 聊天主链是 `agent/src/main.py → chat_service.py → agents/agent.py` 的 LangGraph `create_agent`；
-- 仍是 **12 个工具**（记忆 6 + 收藏 5 + 抓取 1）；
-- 模型出口统一走 Lingqu（`AGENT_LLM_BACKEND=lingqu`），`llm_provider.py` 保留为 `direct` 备用通道；
-- 6 个记忆工具改为经 backend 的 `POST/GET/DELETE /api/v1/memory/agent` 与 `/api/v1/search/agent`；
-- 写入落已存在的 canonical 记忆账本（`f6a7b8c9d0e1`），不再往旧 `memories` 表加字段；
-- 召回在 backend（Qdrant + BGE-M3 + PG keyword + ledger），RRF k=60、双列、时间加权、`partial/gap`。
+| 事项 | 结论 |
+|---|---|
+| 内容入库链路（D1） | 空队列下 `tests/test_file_intake.py` **65 passed**；有积压时必红（见下"环境陷阱"） |
+| 对象存储签名 | MinIO 真链路：签发 → HTTP 200 且字节一致 → 篡改签名 403 |
+| 预览派生真转换 | 正式镜像产出 `%PDF-1.7`、中文可提取（此前**生产上永远转不出来**） |
+| 保险箱/授权/导出 | 真 HTTP + 真 JWT **18 步全通过**（授权→加锁→取票→解锁→导出 json/zip→审计） |
+| ASR 真转写 | SenseVoiceSmall-ONNX（231MB）真音频：热态 0.18~0.20s/5s 语音，5 倍实时以上 |
+| 长音频 VAD | 360s 音频 55 段、覆盖率 100%、13.01s（27.7× 实时） |
+
+## 今天修掉的缺陷（按影响排序）
+
+| 缺陷 | 影响 | 提交 |
+|---|---|---|
+| `load_owned_entity` 无条件按 UUID 校验 | messages 主键是 BIGINT ⇒ `POST /messages/{id}/read` **恒 404，已读功能线上不可用** | `afcf58b` |
+| 共情守卫缺适用性闸门 | 任务型回复被判"缺共情" ⇒ `CHAT_004`，6~9 条对话/回响用例长期红 | `a9c8e60` |
+| `Dockerfile.preview` 缺无头渲染 | Debian 13 的 LibreOffice 没有 svp 插件 ⇒ **生产预览永远转不出来**，且以"降级"静默通过全部测试 | `a9c8e60` |
+| RQ worker 每条任务 fork 且重载模型 | 30~40s/条；macOS 上直接 SIGABRT | `21fa4c8` |
+| dense/sparse 各跑一遍前向 | 单条 725ms 里 718ms 在向量化，同一句算两遍 | `6eecf88` |
+| VAD 三个阈值互相打架 | 按 2~4 分钟硬切 ⇒ 漏字 8%、5.2× 实时 | `6eecf88` |
+
+## 性能现状（8 核 / 16G，120 条真实内容，可复跑 `backend/scripts/bench_worker_concurrency.py`）
+
+| 配置 | 数字 |
+|---|---|
+| 单条入库 | **292 ms**（此前 990 ms） |
+| 并发 1 / 4 / 8 | 1.85 / **3.28** / 1.85 条/秒 —— **拐点在 4**（8 核，9 个进程会饿死嵌入服务） |
+| 120 条批量 | **36.6 s**（此前 118.4 s） |
+| 长录音转写 | 27.7× 实时（此前 5.2×） |
+| 全量后端测试 | **2274 passed / 2 failed / 6 分 02 秒** |
+
+并发 4 的天花板已不在业务代码，而在**嵌入服务的单推理线程**（一次只跑一个前向）。
 
 ---
 
@@ -32,56 +57,50 @@
 
 | 项 | 事实 |
 |---|---|
-| 唯一入口 | `agent/src/main.py` → `chat_service.py` |
-| 唯一主链 | `agents/agent.py` 的 LangGraph `create_agent` |
-| 工具数 | **12**，不是 13；`export_knowledge_collections` 已摘除 |
-| 记忆读写现状 | `save/update/delete/recent/stats` 直连旧 `memories` 表；`search` 先本地 `ilike`，再合并 backend RAG |
-| 旧 `memories` 表 | 迁移 `a4b5c6d7e8f9`；**无 evidence / valid_from / valid_to / recorded_at** |
-| canonical 记忆账本 | 迁移 `f6a7b8c9d0e1` **已存在**；六表齐全；待接线到记忆工具 |
-| 记忆账本 API | `POST/GET/DELETE /api/v1/memory/agent` 已有；待接线 |
-| 旧五角色 harness | **工作树已 D、未暂存未提交；HEAD `38d263e` 里仍在** |
-| Lingqu | 待接线；模块在 HEAD，工作树 D |
-| Linger | `agent/vendor/linger-upstream/` 只读参考；不是运行时依赖 |
-
-> **工作树删除 ≠ 仓库删除。** 在旧 harness 的 `D` 提交前，按 HEAD checkout 会把它复活；新会话不要把它当当前代码。
+| 容器栈 | **跑的还是 11-23 构建的旧镜像** ⇒ 今天的并发/合并/VAD 优化在容器里**未生效**；重建 `yishu-backend:local` 会让联调栈中断 |
+| 预览镜像 | `yishu-preview:local`（12.6GB，含 xvfb 包装 `soffice-headless`）已重建并验证；Colima VM 仅剩 ~15G，再叠加构建易爆盘 |
+| ASR 模型 | `backend/models/SenseVoiceSmall-onnx`（231MB）已就位，来源是仓库自带的 `scripts/prepare_sensevoice.py` |
+| LLM 网关 | 本机 **未运行**：agent 依赖 `host.docker.internal:4001` 的 LiteLLM，未起时 agent 降级成兜底话术 ⇒ 对话链路不可用 |
+| agent 独立 Key | `AGENT_DASHSCOPE_API_KEY` **不在 Infisical**；网关目前只能用主账号 key 顶（与"agent 用独立账号"的设计不符） |
+| 部署密钥缺口 | `deploy/.env` **未配** `PROFILE_FIELD_ENCRYPTION_KEY` / `_HMAC_KEY` ⇒ 取保险箱解锁令牌会 500 |
+| 分类器 | 训练集只有 `data/setfit_seed.json` **84 条手写样本**（7 类×12），评估集 14 条 ⇒ **任何"93% 精度"都不成立** |
+| 分类公开语料 | 已下载微博情感 11.9 万 / ChnSentiCorp 7,766 / 头条新闻 ~80 万；脚本 `scripts/eval_setfit_corpus.py` 就绪但**按用户指示暂未执行** |
 
 ---
 
-## 下一步
+## 环境陷阱（会让人白查半天）
 
-1. **单独提交旧 harness 删除**：把工作树里的五角色/harness/V3 删除落成一个清晰 commit；否则 HEAD 会继续把它们当“可恢复的当前实现”。
-2. **拍板 tool schema**：canonical `entry_id` 是 `m_<12hex>` 字符串，旧工具是 `memory_id: int`；决定 `save/update/delete` 是否改 string。不能既说“接口完全不变”又写 canonical。
-3. **接线 P1**：`save_memory` / `update_memory_summary` / `delete_memory` 走 Memory API；`get_recent_memories` / `get_memory_stats` 走 canonical read model；`search_memories` 走 Search API。
-4. **接线 P2**：backend Recall Kernel 去时间硬过滤，补 RRF/alternates/双列/`partial/gap`。
-5. **接线 P3**：backend worker 落 Fact Job，3000 字窗口 + 内容 hash + batch hash 幂等。
-6. **拍板 P4**：旧 `memories` 与 canonical 记忆账本的迁移期关系（并存 / 投影 / 回填 / 切换点）。
+1. **全量测试会堆队列**：`test_file_intake` 在容器旧 worker（37s/条）跟不上时必红。判定方法：`docker exec yishu-v3-redis redis-cli -n 0 LLEN rq:queue:high`；清空后复测即绿。
+2. **pytest 必须带 `--basetemp=/tmp/<新目录>`**，否则一次报 20 条 `FileExistsError`（不是代码问题）。
+3. **`JWT_SECRET` 未配置**：容器用的是 config 里的默认 dev 值（34 字符）。本机造 token 不需要另设。
+4. **嵌入服务自己不能带 `EMBEDDING_SERVICE_URL`**，否则启动期连自己（尚未监听）→ 直接退出，worker 退回本地加载模型，基准数字全废。
 
 ---
 
-## 阻塞与未决
+## 下一步（按优先级）
 
-- 旧 `memories` 迁移期：投影、回填、切换点未拍板。
-- canonical read model 的 `recent/stats` 契约未定；当前 `GET /api/v1/memory/agent` 是 narrative snapshot，不是 stats 端点。
-- `memory_id: int → entry_id: str` 的 tool schema 变更未拍板。
-- 旧 harness 四层折叠成两层（`PREFERENCE` / `ASSET` → `narrative`）是否沿用未拍板。
-- 旧 harness 的 `pg_memory` 未联调、`digest` 无 evidence、`test_linger_parity` 空验证等弱点未修。
-- 全量门禁与真机未在本轮重跑；任何“已完成”必须重新跑证据，不能引用旧报告。
-
----
-
-## 已删除的旧文档/产物
-
-已删除：`docs/agent-v3/`、`docs/架构图/`、`docs/架构总图_定稿.md`、`docs/架构扩展_*`、`docs/架构重构总计划_v3_20261123.md`、`docs/background-index.md`、`docs/legacy-retirement.md`、旧的 canonical 记忆账本与角色卡设计、任务卡。
-
-Git 历史仍可回看：`git log --diff-filter=D -- <路径>`。历史台账（`docs/决策台账.md`、`docs/lessons.md`、`progress.md`）保留为历史，不再作为当前架构入口。
+1. **决定是否重建容器镜像**：不重建，今天的优化只在源码；重建，联调栈中断十几分钟。
+2. **补 `AGENT_DASHSCOPE_API_KEY`**（独立账号）并把 LiteLLM 网关纳入常驻，否则对话链路本机不可用。
+3. **补 `PROFILE_FIELD_*` 到 `deploy/.env`**，否则保险箱取票 500。
+4. **分类数据**：要么按 `scripts/eval_setfit_corpus.py` 跑 4 类跨源评估（10 分钟，得真实下限），要么直接组织真人标注 300 条（能直接过 M1 门禁 75%）。
+5. **`test_b5_adversarial::..._dual_write_converges`**：并发同键撞唯一约束的存量竞态，未修。
+6. **`STATE.md` 之外仍待更新**：`progress.md`、`feature_list.json`（13 条 in-progress 违反"只允许 1 条"约定）。
 
 ---
 
-## 判断当前 harness 的三处入口
+## 未通功能（用户视角）
 
-1. `docs/harness/目标Harness设计_v2.md`（目标口径）；
-2. `git status --short`（旧 harness 是否仍为 `D`）；
-3. `agent/src/main.py` + `agent/src/agents/agent.py` 的真实 import 链。
+| 功能 | 状态 |
+|---|---|
+| 家庭组 / 权限 / 交接 / 老人端 | 未实现（后端无 family 模块） |
+| 回响"追问一条" | 未做（核心在客户端） |
+| 时间错乱"时间存疑"标记 | 未合入主干（代码在归档分支） |
+| 微信"收+找" | 生产不可用（卡企微三件套 / AppID） |
+| 保险箱 / 授权 / 导出 | **端点齐、真链路已验通过**（此前被误记为"半成品"） |
+| 语音转写 | 短音频可用；长录音经本轮回炉后可用 |
 
-不要再用「五角色」「Lingqu 当前运行时」「13 工具」「runAgentTask 主 loop」做设计前提。
-编号口径：v2 §7 的 B1–B9 指 backend 业务域（B5=记忆、B7=有人味），不是 2026-08 深度设计 01–05e；详见 v2 §7。
+---
+
+## 判断当前状态的入口
+
+1. 本文件（现状）→ 2. `git log --oneline -5`（与上面的 HEAD 对照，不一致即以 git 为准）→ 3. `git status --short`（是否干净）→ 4. `docker ps`（容器是否为新镜像）。
