@@ -4,9 +4,9 @@
 > 历史长文不堆在这里；考古用 `git log`。
 
 **最后更新**：2026-11-29
-**分支**：`develop` ｜ **HEAD**：`6eecf88`（以 `git rev-parse HEAD` 为准）
-**工作树**：干净
-**远端**：`origin/develop` 落后本地 **68 个提交**（本地提交从未推送）
+**分支**：`develop` ｜ **HEAD**：`42f8dc6`（以 `git rev-parse HEAD` 为准）
+**工作树**：干净（无未提交改动）；但有一个 stash 待处理：`stash@{0}` = `us12-time-suspect-port-paused-20261129`（时间存疑移植版，被叫停后暂存，含 `events.py` / `event.py` / `audit_harness_baseline.json`）
+**远端**：本地 `develop` 从未推送；`origin/develop` **另有 8 个提交**且架构不同 —— 见下「远端分叉」一节，动手前必读
 
 ---
 
@@ -77,6 +77,31 @@
 
 ---
 
+## 远端分叉（2026-11-29 发现，未解决 —— 动手前必须读）
+
+本机 `develop` 与 `origin/develop` 是**两条架构不同的线**，不能直接 merge：
+
+| | 本机 develop（本地 69 个提交，从未推送） | origin/develop（远端 8 个提交，他人推送） |
+|---|---|---|
+| 纲领提交 | `a233616`「删旧五角色架构 + 建新单 Agent 工具链」 | `9e59318` 退役 B-3 明文字段、`5e115b3` 消息 ID 按主键校验 |
+| `agent/src/` 有 | `chat_service / graphs / skills / storage / tools / web / yishu` | `api / harness / judge / jobs / memory / ports / prompts` |
+| `agent/src/` 无 | `api / harness / judge / jobs` | `chat_service / graphs / skills` |
+
+直接 `git merge origin/develop` 的结果：**33 个冲突，20+ 个是"本地删了、远端又改了"的
+agent 文件**（`agent/src/adapters/*`、`harness/*`、`judge/*`、`api/routes.py` 等）。
+
+另有两处**同题异解**必须注意：
+
+1. 远端 `5e115b3`（消息 ID 按主键类型 + 并发双写收敛）与本机 `afcf58b` 修的是同一个
+   `load_owned_entity` 缺陷 —— 合并时会互撞，不要盲目都留。
+2. 远端 `9e59318` 退役 B-3 明文字段，与本机的 backend 改动也可能冲突。
+
+**处置要求**：先把"以哪套 agent 架构为准"拍板，再决定合并方式；在此之前不要 merge、
+不要 force push。若只是要把某几项改动带过去，用 cherry-pick 到基于 `origin/develop`
+的新分支，不要动本地 69 个提交的结构。
+
+---
+
 ## 下一步（按优先级）
 
 1. **决定是否重建容器镜像**：不重建，今天的优化只在源码；重建，联调栈中断十几分钟。
@@ -89,7 +114,6 @@
 ---
 
 ## 未通功能（用户视角）
-
 | 功能 | 状态 |
 |---|---|
 | 家庭组 / 权限 / 交接 / 老人端 | 未实现（后端无 family 模块） |
