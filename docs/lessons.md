@@ -9,6 +9,24 @@
 
 ---
 
+### 2026-11-29 20:04 · commit 21fa4c8 · ts=1795953885
+- **错误**：长录音转写质量差：360 秒音频切 2 段、漏字 8%、耗时 69.6 秒（5.2× 实时），且 segments 明细为空拿不到时间戳
+- **根因**：VAD 分段常量是 MIN_SEG_S=120 / MAX_SEG_S=240 / SILENCE_JOIN_S=1.5：1 秒换气间隙够不到 1.5 秒切段门槛，切出的段又因不足 2 分钟被并回去 ⇒ 实际按 2~4 分钟一块硬切，远超模型训练片段长度
+- **修复**：重定标 MIN 120→5 / MAX 240→60 / JOIN 1.5→0.6，并在分段处补 {index,start_ms,end_ms,text} 时间戳。同一份 360s 音频：2 段→55 段、覆盖率 91.9%→100%、69.63s→13.01s（27.7× 实时）
+- **相关文件**：backend/app/infra/asr/audio.py,backend/app/infra/asr/transcriber.py
+- **教训**：分段的三个阈值是耦合的：切段门槛（静音多久算断）必须小于回并下限，否则调哪个都无效；定标要用真实音频量化（段数/覆盖率/实时倍率），不能只在单测里打桩
+
+---
+
+### 2026-11-29 20:04 · commit 21fa4c8 · ts=1795953884
+- **错误**：内容入库每条 0.99 秒，以为"就这样了"；并发加到 4 才 3.25 条/秒
+- **根因**：encode_dense 走 model.encode()、encode_sparse 走 model.tokenize()+model[0](features)，同一句文本 tokenize+前向跑了整整两遍；拆解后向量化占单条管线 93%（dense 352ms + sparse 320ms / 725ms）。此前只测端到端均值，没有按阶段埋点，所以看不见这个重复
+- **修复**：新增 encode_dense_sparse()：tokenize 一次、前向一次，dense 走模型自带 Pooling→Normalize、sparse 走 sparse_linear；服务端批内也改成同时要两者时只跑一次前向；encode_query 同步切换。实测 725ms → 292ms（2.48×），且与既有实现逐位等价（dense max|diff|=0.0、sparse 逐 key 一致）
+- **相关文件**：backend/app/infra/embedding.py,backend/app/services/embedding_server.py,backend/app/services/pipeline.py
+- **教训**：看到"每条 N 秒"必须先按阶段埋点拆开再谈优化；本例 93% 集中在一个"同一份输入算两遍"的重复上，调并发只是掩盖它
+
+---
+
 ### 2026-11-29 13:47 · commit afcf58b · ts=1795931246
 - **错误**：想给 RQ worker 加并发，第一反应是开线程池，结果 Worker.work() 直接抛 ValueError: signal only works in main thread
 - **根因**：RQ 3.0.1 的 rq/worker/base.py:603-606 里 _install_signal_handlers() 无条件调用 signal.signal()，只能在主线程执行；RQ 本身不支持单进程多线程消费

@@ -202,6 +202,9 @@ def transcribe(
     texts: list[str] = []
     results: list[AsrResult] = []
     failures: list[AsrError] = []
+    # 段级时间戳（2026-11-29 补）：此前长音频只回合并文本、segments 恒为空，
+    # 前端没法「跳到第 3 分钟」。这里按 VAD 边界直接记，不依赖后端是否给 segment。
+    spans: list[dict[str, Any]] = []
     for index, (start_ms, end_ms) in enumerate(segments, 1):
         seg_path: Path | None = None
         try:
@@ -222,6 +225,15 @@ def transcribe(
                 enhance_emotion=enhance_emotion,
             )
             results.append(result)
+            spans.append(
+                {
+                    "index": index,
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                    "text": result.text,
+                    "channel": result.channel,
+                }
+            )
             if result.text:
                 texts.append(result.text)
         except AsrError as exc:
@@ -275,7 +287,8 @@ def transcribe(
         snr_db=snr_db,
         noise_weight=noise_weight,
         emotion_merge=merge,
-        segments=[segment for item in results for segment in item.segments],
+        # 优先用 VAD 边界（有起止毫秒）；后端自身若也给了 segment，则并上去。
+        segments=[*spans, *(seg for item in results for seg in item.segments)],
         usage={"segments": [item.usage for item in results if item.usage]},
         errors=[error for item in results for error in item.errors],
     )

@@ -118,7 +118,7 @@ class _Batcher:
         return fut
 
     def _loop(self) -> None:
-        from app.infra.embedding import encode_dense, encode_sparse
+        from app.infra.embedding import encode_dense, encode_dense_sparse, encode_sparse
 
         while True:
             first = self._q.get()
@@ -145,8 +145,18 @@ class _Batcher:
                 todo.append((texts, want, fut, idx))
 
             try:
-                dense = encode_dense(flat) if any("dense" in w for _, w, _, _ in todo) else None
-                sparse = encode_sparse(flat) if any("sparse" in w for _, w, _, _ in todo) else None
+                # 2026-11-29：同一批里 dense 与 sparse 都要时，**只跑一次前向**
+                # （此前是 encode_dense(flat) + encode_sparse(flat) 各跑一遍，同句算两次）。
+                need_dense = any("dense" in w for _, w, _, _ in todo)
+                need_sparse = any("sparse" in w for _, w, _, _ in todo)
+                if need_dense and need_sparse:
+                    dense, sparse = encode_dense_sparse(flat)
+                elif need_dense:
+                    dense, sparse = encode_dense(flat), None
+                elif need_sparse:
+                    dense, sparse = None, encode_sparse(flat)
+                else:
+                    dense = sparse = None
             except Exception as exc:  # noqa: BLE001 —— 批失败要逐条回传异常
                 for _, _, fut, _ in todo:
                     if not fut.done():

@@ -131,7 +131,7 @@ def _get_classifier():
 
 def _index_content(db: Session, content: Content, text: str | None = None) -> None:
     """内容入向量库（B2：dense+sparse 索引进 yishu_contents）"""
-    from app.infra.embedding import encode_dense, encode_sparse
+    from app.infra.embedding import encode_dense_sparse
     from app.infra.vector_store import get_store
 
     payload_text = text or content.text
@@ -148,8 +148,10 @@ def _index_content(db: Session, content: Content, text: str | None = None) -> No
             content.content_type,
         )
         return
-    dense = encode_dense([payload_text])[0]
-    sparse = encode_sparse([payload_text])[0]
+    # 2026-11-29：一次前向同时出 dense 与 sparse（此前是两次独立调用，
+    # 同一句文本被 tokenize+forward 两遍，实测占单条管线的 93%）。
+    dense, sparse = encode_dense_sparse([payload_text])
+    dense, sparse = dense[0], sparse[0]
     store = get_store()
     # 审查 CRITICAL 修复：taken_at 转 epoch 秒（int）落 payload，与 _to_filter 的
     # Range 数值过滤一致——此前存 ISO 字符串导致时间过滤在生产库静默不命中。

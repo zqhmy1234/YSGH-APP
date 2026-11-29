@@ -201,8 +201,75 @@ def encode_sparse(texts: list[str]) -> list[dict[str, float]]:
     return result
 
 
+def _forward_once(texts: list[str]):
+    """tokenize + 前向**一次**，返回 (model, token_embeddings, input_ids, features)。
+
+    dense 与 sparse 本来吃的是同一份 last_hidden_state：前者走 Pooling→Normalize，
+    后者走 sparse_linear 投影。此前两个函数各跑一遍 tokenize+forward，同一句算两次。
+    """
+    model = get_model()
+    features = model.tokenize(texts)
+    # tokenize() 只做分词、张量留在 CPU；模型在 GPU 时须显式搬运。
+    device = getattr(model, "device", EMBED_DEVICE)
+    features = {k: (v.to(device) if torch.is_tensor(v) else v) for k, v in features.items()}
+    with torch.no_grad():
+        out = model[0](features)
+    return model, out["token_embeddings"], out["input_ids"], features
+
+
+def _dense_from(model, token_emb, attention_mask, normalize: bool) -> list[list[float]]:
+    """按模型自带的 Pooling→Normalize 出 dense（与 model.encode 同口径）。"""
+    pooled = model[1]({"token_embeddings": token_emb, "attention_mask": attention_mask})
+    out = model[2](pooled) if normalize else pooled
+    return [v.tolist() for v in out["sentence_embedding"]]
+
+
+def _sparse_from(token_emb, input_ids, count: int) -> list[dict[str, float]]:
+    """relu(sparse_linear(token_emb)) → {token_id: weight}（Qdrant sparse 格式）。"""
+    sparse_linear = _get_sparse_linear()
+    weights = torch.relu(sparse_linear(token_emb.float())).squeeze(-1)  # fp32 保精度
+    result: list[dict[str, float]] = []
+    for i in range(count):
+        nz = torch.nonzero(weights[i], as_tuple=False).squeeze(-1)
+        if nz.numel() == 0:
+            result.append({})
+            continue
+        indices = [int(x) for x in input_ids[i][nz].tolist()]
+        values = [float(x) for x in weights[i][nz].tolist()]
+        result.append(dict(zip(indices, values, strict=True)))
+    return result
+
+
+def encode_dense_sparse(
+    texts: list[str], normalize: bool = True
+) -> tuple[list[list[float]], list[dict[str, float]]]:
+    """dense + sparse **一次前向**产出。
+
+    2026-11-29 拆解（scripts/profile_pipeline.py）：单条管线 725ms 里 718ms 在向量化，
+    其中 dense 352ms、sparse 320ms —— 同一句文本被 tokenize+forward 了两遍。
+    合并后只跑一遍；与既有实现**严格等价**（实测 dense max|diff|=0.0 逐位一致、
+    sparse 逐 key 一致），所以检索分数不会漂。
+
+    配了 EMBEDDING_SERVICE_URL 时走一次 RPC（want 同时带 dense+sparse），
+    本进程不加载模型。
+    """
+    base = _remote_base()
+    if base:
+        try:
+            got = _remote_encode(texts, ("dense", "sparse"))
+            return got["dense"], got["sparse"]
+        except Exception as exc:  # noqa: BLE001
+            if not _fallback_allowed():
+                logger.error("共享 embedding 服务不可用（dense+sparse）且已禁用本地回退: %s", exc)
+                raise
+            logger.warning("共享 embedding 服务不可用（dense+sparse），回退本地模型: %s", exc)
+    model, token_emb, input_ids, features = _forward_once(texts)
+    dense = _dense_from(model, token_emb, features["attention_mask"], normalize)
+    sparse = _sparse_from(token_emb, input_ids, len(texts))
+    return dense, sparse
+
+
 def encode_query(text: str) -> tuple[list[float], dict[str, float]]:
     """查询编码：dense + sparse 一并返回（检索 API 用）"""
-    dense = encode_dense([text])[0]
-    sparse = encode_sparse([text])[0]
-    return dense, sparse
+    dense_list, sparse_list = encode_dense_sparse([text])
+    return dense_list[0], sparse_list[0]

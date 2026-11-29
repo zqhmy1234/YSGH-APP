@@ -549,9 +549,12 @@ def _make_long_wav(path: Path, seconds: float, with_speech: bool = True) -> Path
 
 # R8#5（2026-08-27）：VAD 三连改表驱动（保留中文场景语义到 parametrize id）。
 # expectation：None=不分段（≤4min）；[]=长静音空分段；"segments"=产生分段且每段 ≤4min
+# 2026-11-29 重定标后的契约：单段上限 60s（旧值是 240s）。
+# 旧契约「≤4 分钟不分段」的后果是 1 分钟以上的录音整段硬塞给模型 ⇒ 实测漏字 8%。
 VAD_SEGMENT_CASES = [
     (360, True, "segments"),
-    (120, True, None),
+    (120, True, "segments"),   # 2 分钟：>60s ⇒ 分段
+    (30, True, None),          # 30 秒：≤60s ⇒ 不分段
     (360, False, []),
 ]
 
@@ -559,10 +562,10 @@ VAD_SEGMENT_CASES = [
 @pytest.mark.parametrize(
     ("seconds", "with_speech", "expected"),
     VAD_SEGMENT_CASES,
-    ids=["6分钟含语音长录音分段", "≤4分钟音频不分段", "长静音空分段→no_speech"],
+    ids=["6分钟含语音长录音分段", "2分钟含语音分段", "30秒音频不分段", "长静音空分段→no_speech"],
 )
 def test_vad_segments(seconds, with_speech, expected, tmp_path):
-    """>4min 含语音 → 分段（每段 ≤4min）；≤4min → 不分段；长静音 → 空分段"""
+    """>60s 含语音 → 分段（每段 ≤60s）；≤60s → 不分段；长静音 → 空分段"""
     from app.infra.asr import _segments_for
 
     wav = _make_long_wav(tmp_path / "vad.wav", seconds=seconds, with_speech=with_speech)
@@ -574,7 +577,7 @@ def test_vad_segments(seconds, with_speech, expected, tmp_path):
     else:
         assert segs, "6 分钟含语音音频应产生分段"
         for start_ms, end_ms in segs:
-            assert end_ms - start_ms <= 241_500, f"段超长: {end_ms - start_ms}ms"
+            assert end_ms - start_ms <= 61_500, f"段超长: {end_ms - start_ms}ms"
 
 
 def test_transcribe_long_audio_merges_segments(tmp_path, monkeypatch):

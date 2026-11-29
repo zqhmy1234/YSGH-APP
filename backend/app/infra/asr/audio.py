@@ -47,10 +47,18 @@ SIGNAL_PERCENTILE = 90.0
 SNR_FRAME_MS = 20
 
 # 长录音 VAD 分段（仅 WAV 16bit 单声道）
+#
+# ⚠️ 2026-11-29 实测重定标（360s 中文音频，55 段重复语音 + 1s 静音间隙）：
+#   旧值 MIN=120 / MAX=240 / JOIN=1.5 的实际效果是「按 2~4 分钟一块切」——
+#   1s 的换气间隙够不到 1.5s 的切段门槛，360s 音频只切出 2 段（240s + 120s），
+#   结果 ①漏字率 8%（1012/1100 字，整句被吞）②耗时 69.6s（5.2× 实时，
+#   而 5s 短音频是 25× 实时）③`segments` 明细为空，拿不到时间戳。
+#   新值以「一句话为界」为目标：0.6s 停顿即切（正常换气就在 0.5~0.8s），
+#   5s 以下才回并（避免碎片），单段上限压到 60s（贴近 SenseVoice 训练片段长度）。
 VAD_FRAME_MS = 10
-MIN_SEG_S = 120
-MAX_SEG_S = 240
-SILENCE_JOIN_S = 1.5
+MIN_SEG_S = 5
+MAX_SEG_S = 60
+SILENCE_JOIN_S = 0.6
 
 
 def _matches_magic(audio_format: str, data: bytes) -> bool:
