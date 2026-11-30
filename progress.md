@@ -1025,7 +1025,7 @@ ShareSheet（须真机验"保存到相册"）。
 - 验收：用 `agent.key` 调 `deepseek-v4.1-flash` 返回真实 `content`；`/v1/models` 返回 5 个模型；临时 Key `max_budget=0.000001` 第 1 次 200、第 2 次 422 `budget_exceeded`；`LiteLLM_SpendLogs` 7 行、Key `spend` 累加；`.env`/`agent.key`/`.database_url.saved` 均 600。
 - DB 密码已在本轮重新生成并同步 `.env` 与 `.database_url.saved`，未回显；回滚备份 `.env.pre-db-20261123172733`、`config.no-db.backup.yaml`、`config.db-working.yaml`。
 - 产物：`deploy/litellm-gateway/litellm_db_enable.sh`（一键启用，预热 Prisma + 写 DB URL + 切配置）、`deploy/litellm-gateway/README.db-mode.md`（操作/验收/回滚）、`docs/agent-v3/litellm-db-mode_20261123.md`（证据）；`deploy/litellm-gateway/README.md` 改为"两种模式"并指向 DB 模式文档。
-- L0 compose 说明：`deploy/compose.agent-v3.yml` 是 V3 的本地全栈冒烟（PG/Redis/Qdrant/MinIO/agent-v3），不是生产部署。服务器虽有 Docker 29.1.3，但 `/usr/local/lib/docker/cli-plugins/docker-compose` 是阿里云镜像站 HTML 文件而非二进制，`docker compose` 仍不可用；本机 macOS 无 Docker。`l0-smoke.json` 继续为 blocked，未伪报。
+- 本地/服务器边界：应用层不靠 compose 起（服务器 compose 插件不可用），本地统一用 `deploy/up-app-tier.sh`；服务器仍用既有容器与 systemd 服务。
 - 未完成边界：`/ui` 只验证返回 200，未做浏览器登录/预算页人工走查；`LiteLLM_ProxyModelTable` 仍 0 行（模型继续从 YAML 读取）；未配 Redis 共享 cache（单实例）；启动日志有 `'Prisma' object has no attribute '_Prisma__engine'` warning，但 Key/预算/消费/真实调用均实测正常。
 
 ## ✅ 速查卡 · 2026-11-29 · 真环境验证收口 + 三处性能返工
