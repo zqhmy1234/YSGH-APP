@@ -52,11 +52,16 @@
   → 可重试 → 直接调模型（System+Human）改写这一句 → 再校验一次 → 通过则返回
 ```
 
-## 机制：改写不建图
+## 机制：两条纠错通道，按入口分
 
-`_rewrite_reply_only` 直接 `build_model().invoke(System + Human)`，**不建图、不带中间件**（`output_validator.py:99-124`）。
+| 入口 | 函数 | 做法 | `will_retry` |
+|---|---|---|---|
+| 非流式 `chat()` | `run_agent_with_validation:467` | 只**改写这一句**：`_rewrite_reply_only` 直接 `build_model().invoke(System+Human)`，不建图、不带中间件（`:99-124`） | 恒 `False`（`:670-672`） |
+| 流式 `chat_stream()` | `stream_agent_with_validation:1039` | `will_retry` 按轮次/预算/可重试算出（`:1168`），为真时用 `build_agent_no_tools()` **重跑一轮**（`:1196-1207`） | 可为 `True` |
 
-原因：改写只是“把这句话重说一遍”，不经过 agent 就没有工具可调，副作用自然为零。`build_agent_no_tools()` 是另一条重试路径，但 `will_retry` 恒为 False，**实际永不执行**（`:564-566,687-695`）。
+两条都不带工具：改写走裸模型，重试轮走无工具图。区别是非流式只换一句话，流式会整轮重来。
+
+**只看非流式那一半，会误判“无工具 agent 永不执行”**——它是流式路径在跑的。
 
 ## 机制：工具错误回灌的价值
 

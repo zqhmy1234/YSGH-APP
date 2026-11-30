@@ -1,10 +1,10 @@
-# get_recent_memories：最多 100 条，docstring 里的 5 条是旧的
+# get_recent_memories：参数能要 100 条，实际只能拿到 5 条
 
 > **验证时间** 2026-12-01 ｜ **代码** `memory_tools.py:1073`
 
 ## 它做到什么
 
-按时间倒序取最近几天的记忆，只读叙事层；条数经 `_clamp_limit` 截到最多 100。
+按时间倒序取最近几天的记忆，只读叙事层。**参数允许 100 条，但取数源头只给 5 条**——这是签名与能力不一致的地方。
 
 ## 内部架构：3 个实体
 
@@ -30,7 +30,20 @@
 
 > 实际上限：后端一次最多给 5 条。days/limit 只做二次过滤，拿不到更多。
 
-**上限是 100，不是 5。** 实现走 `_clamp_limit(limit, default=20, upper=100)`（`memory_tools.py:532-537`）；docstring 里“后端一次最多 5 条”是旧口径，已与实现不符。
+工具层确实把 `limit` 收敛到 `[1, 100]`（`_clamp_limit(limit, default=20, upper=100)`，`memory_tools.py:532-537`），**但源头给不了那么多**：
+
+```python
+selected[: _clamp_limit(limit, default=20, upper=100)]   # 工具层：最多 100
+```
+
+```python
+NARRATIVE_LIMIT = 5                                      # read_model.py:27
+.limit(NARRATIVE_LIMIT)                                  # read_model.py:217
+```
+
+`_read_entries()` → `backend.read_memory()` → `narrative_snapshot_rows()`，这条链的 `limit` 默认就是 `NARRATIVE_LIMIT=5`，且调用处不传别的值。
+
+所以：**模型要 20 条、要到 100 条，最终都只有 5 条**。docstring 那句“后端一次最多给 5 条”是对的，错的是参数上限给到了 100。
 
 ## 机制：unavailable 不等于“没有记忆”
 
@@ -51,4 +64,4 @@
 1. **参数与能力不一致**：`limit=20` 是误导，应该改成 `limit ≤ 5` 或在描述里写死。
 2. **没有分页**：想多看只能换更大的 days，仍受 5 条限制。
 3. **只读叙事层**：修正、资产、摘要都拿不到。
-4. **docstring 与实现不一致**：说的 5 条，实际 100 条——模型会按 5 条规划。
+4. **参数上限（100）与源头（5）不一致**：模型按参数规划，用户只会看到 5 条，且没有分页。
