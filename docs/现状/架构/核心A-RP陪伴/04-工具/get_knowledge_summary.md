@@ -11,7 +11,7 @@
 | 实体 | 职责 |
 |---|---|
 | 工具壳 | `topics` / `days` |
-| 后端统计 | 计数 + 分布 |
+| 直连库 | `_get_client().table("knowledge_collections")` 计数 |
 | 结果组装 | 数量、主题分布 |
 
 ## 内部运转步骤

@@ -12,7 +12,7 @@
 |---|---|---|
 | 工具壳 | 校验 entry_id + summary 非空 | `:1219` |
 | 后端更新端点 | 写摘要 + 记录修正 | `/memory/agent` |
-| 状态映射 | updated / idempotent / rejected | 工具内 |
+| 状态映射 | updated / idempotent / rejected / unavailable | 工具内 |
 
 ## 内部运转步骤
 

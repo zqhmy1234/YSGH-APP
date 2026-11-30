@@ -34,7 +34,7 @@
 | `thread_id` 隔离 | run_id 或 user_id | 会话混淆 |
 | `recursion_limit` | 10（默认 25） | 工具循环烧钱 |
 | 悬空修复 | 补 ToolMessage | 会话永久失败 |
-| 写库只走 HTTP | 16 工具全打 backend | 两套真相 |
+| 写库通道 | 记忆/人物/导出走 HTTP；**收藏 6 + 抓取 1 直连库** | 两套真相（已有破例） |
 
 ## 内部运转步骤（一次失败怎么被纠正）
 
@@ -49,14 +49,14 @@
       └ 有 issue → 分类
             ├ 可重试（格式/语言/共情/措辞）
             └ 不可重试（重复工具调用）
-  → 可重试 → 换「无工具 agent」改写这一句 → 再校验一次 → 通过则返回
+  → 可重试 → 直接调模型（System+Human）改写这一句 → 再校验一次 → 通过则返回
 ```
 
-## 机制：为什么改写要用“无工具 agent”
+## 机制：改写不建图
 
-`build_agent_no_tools()` 建的图里 `tools=[]`，连 `read_skill` 都不给。
+`_rewrite_reply_only` 直接 `build_model().invoke(System + Human)`，**不建图、不带中间件**（`output_validator.py:99-124`）。
 
-原因：改写只是“把这句话重说一遍”，如果还带工具，模型可能又去调 `save_memory`——副作用会被放大。这是 2026-11-30 从“整轮重跑”改成“局部改写”时一起定下的。
+原因：改写只是“把这句话重说一遍”，不经过 agent 就没有工具可调，副作用自然为零。`build_agent_no_tools()` 是另一条重试路径，但 `will_retry` 恒为 False，**实际永不执行**（`:564-566,687-695`）。
 
 ## 机制：工具错误回灌的价值
 
@@ -73,7 +73,7 @@
 | `format` | 格式合规 | 改写 |
 | `category` | 分类是否在七类内 | 改写 |
 | `duplicate_tool_calls` | 同一工具重复调用 | **不可重试** |
-| `capability_boundary` | 有没有承诺做不到的事 | 改写 |
+| `capability_boundary` | 输出里有没有**代码块 / SQL 语句** | 改写 |
 | `language` | 语言是否匹配 | 改写 |
 | `empathy` | 有没有接住 | 改写 |
 | `save_confirmation` | 有没有报“已保存” | 改写 |

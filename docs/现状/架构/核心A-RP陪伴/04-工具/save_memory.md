@@ -17,7 +17,7 @@
 | 5 | HTTP 客户端 | 带 `operation_id` 打 backend | 工具内 |
 | 6 | backend 写入端点 | 收提案、调账本 | `/api/v1/memory/agent` |
 | 7 | 账本 `ledger` | 双写（旧表权威 + 新表影子/savepoint） | `domain/memory/ledger.py` |
-| 8 | 回执组装 | 把四态结果翻成 JSON 给模型 | 工具内 |
+| 8 | 回执组装 | 把状态翻成 JSON 给模型 | 工具内 |
 
 ## 内部运转步骤
 
@@ -31,7 +31,7 @@
      ├ 开 savepoint
      ├ 写旧表（权威，必须成功）
      └ 写新表（影子，失败只回滚这一段）
-⑦ 回执：ok | shadow_failed | unavailable
+⑦ 回执：ok / idempotent / rejected / unavailable
 ⑧ 工具壳：拼 JSON（回显 category/mood/topics/people/location + related_memories）
 ```
 
@@ -62,7 +62,7 @@ entry_id = "m_" + sha256(f"{user_id}|{message_id}|{norm(content)[:50]}")[:12]
 
 ```
 savepoint 内：写旧表（权威）→ 写新表（影子）
-影子失败：只回滚新表，旧表保留，回执标 shadow_failed
+影子失败：只回滚新表，旧表保留，由后端回执字段体现（agent 侧不单独给状态）
 ```
 
 过渡期不能让新表拖垮可用性。旧表是当下真相，新表是目标态。
@@ -74,7 +74,7 @@ savepoint 内：写旧表（权威）→ 写新表（影子）
 输入 ───┼─ rejected(missing_message_id)
         ├─ idempotent(existing_id)
         ├─ unavailable(网络/后端 5xx)
-        └─ ok(entry_id) ──┬─ shadow_failed=true
+        └─ ok(entry_id) ──┬─ 后端回执含 shadow 失败标记
                           └─ shadow_failed=false
 ```
 

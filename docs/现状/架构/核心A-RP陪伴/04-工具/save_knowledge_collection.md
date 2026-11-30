@@ -21,7 +21,7 @@
 |---|---|---|
 | 工具壳 | 收 url/title/summary/tags/image_url | `:1378` |
 | 判重器 | 10 分钟窗口 + 前缀相似 | `_find_existing_memory` 邻近实现 |
-| 后端客户端 | 写收藏 | `/contents/agent/*` |
+| 混合通道 | 先 `_get_client()` 直连查重，再 `get_backend_client().create_collection` |
 | 结果组装 | collection_id + 回显 | 工具内 |
 
 ## 内部运转步骤

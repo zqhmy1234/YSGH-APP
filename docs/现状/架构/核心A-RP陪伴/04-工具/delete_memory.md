@@ -12,7 +12,7 @@
 |---|---|---|
 | 工具壳 | 校验 `entry_id` 格式 | `:1319` |
 | 后端删除端点 | 软删 + 写替代关系 | `/memory/agent` |
-| 状态映射 | not_found / rejected / deleted | 工具内 |
+| 状态映射 | ok（含 deleted 字段）/ not_found / rejected / unavailable | 工具内 |
 
 ## 内部运转步骤
 
@@ -20,7 +20,7 @@
 ① 校验 entry_id 形如 m_<12hex>，不合法 → rejected(invalid_entry_id)
 ② 可选 superseded_by：说明“这条被哪条替代”
 ③ 调后端软删
-④ 返回三态：deleted / not_found / rejected
+④ 返回四态：ok / not_found / rejected / unavailable
 ```
 
 ## 机制一：软删不是物理删

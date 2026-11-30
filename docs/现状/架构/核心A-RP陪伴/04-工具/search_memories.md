@@ -24,10 +24,10 @@
      ├ 成功 → 读 status（grounded / partial / empty）
      └ 失败 → 按原因走降级，四选一
 ③ 降级：_degraded_search(...) + degraded=true + 原因
-④ 组装 JSON：status、degraded、结果条数
+④ 组装 JSON：status、degraded、结果条数（降级原因写在 degraded 旁边）
 ```
 
-## 机制一：四个降级原因，不是笼统“失败”
+## 机制一：三个降级原因，不是笼统“失败”
 
 | 原因码 | 什么情况 |
 |---|---|

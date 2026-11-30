@@ -11,7 +11,7 @@
 | 实体 | 职责 |
 |---|---|
 | 工具壳 | 查询 + 条数 |
-| 后端客户端 | 收藏域检索 |
+| 直连库 | `_get_client().table("knowledge_collections")`（**不走 backend HTTP**） |
 | 结果组装 | 条目 + id（供后续操作） |
 
 ## 内部运转步骤
