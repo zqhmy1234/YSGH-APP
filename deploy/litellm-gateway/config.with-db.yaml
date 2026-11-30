@@ -48,3 +48,8 @@ general_settings:
   store_model_in_db: true
   coordination_redis:
     url: os.environ/REDIS_URL
+
+# 单层重试：只在这里重试，应用层不再叠加（避免 retry amplification）。
+# num_retries 覆盖 429/5xx/超时；litellm 自带指数退避。
+router_settings:
+  num_retries: 2

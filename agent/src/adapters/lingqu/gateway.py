@@ -117,16 +117,14 @@ class LingquGateway:
             )
             started = time.monotonic()
             try:
-                # 内层：DeepSeek 思考模式偶发要求回传上一轮 reasoning_content；官方 litellm
-                # 镜像在多轮工具循环里会丢掉它（2026-11-30 实测，未能稳定复现）。这类失败
-                # 没有产出任何内容，且每次请求都从完整历史重建 ⇒ 原样重发一次，无副作用。
-                try:
-                    reply = self._engine.complete(profile, model_request, credential)
-                except Exception as _first:  # noqa: BLE001
-                    if "reasoning_content" not in str(_first):
-                        raise
-                    logger.warning("llm reasoning 丢失，重试一次 purpose=%s", request.purpose)
-                    reply = self._engine.complete(profile, model_request, credential)
+                # **这里不重试**。理由（对账 LangGraph 容错文档 + 分布式重试共识）：
+                #   ① 重试只能发生在一层——网关（LiteLLM router）已配 num_retries，
+                #      两层叠加会把一次失败放大成 N×M 次（retry amplification）；
+                #   ② 之前那个"错误文本包含 reasoning_content 就重发"靠**字符串匹配**判断，
+                #      属于反模式；该 400 的根因（历史轮次未回传 reasoning_content）
+                #      已在 split_messages 修掉，确定性错误本就不该重试；
+                #   ③ 重试要配退避+抖动+预算，这些交给网关统一做。
+                reply = self._engine.complete(profile, model_request, credential)
             except Exception as exc:  # noqa: BLE001 - normalized below
                 error = exc if isinstance(exc, LingquError) else _classify_unknown(exc)
                 last_error = error

@@ -664,7 +664,12 @@ def run_agent_with_validation(
         # 分级：只有「纯输出形态问题」才值得重试；**重复工具调用不可重试**
         # （记忆已写入，重跑只会再写一次并再次失败——实测这正是 30~60s 的来源）。
         retryable, reason = _classify_issues(issues)
-        will_retry = round_num < max_rounds and retryable and budget_left > _MIN_RETRY_BUDGET_S
+        # **不再整轮重跑**。LangGraph 容错文档明确：重试会把整个节点重跑一遍，
+        # "does not make external side effects happen exactly once" —— 我们的
+        # save_memory / record_person 都在 agent 图里执行，整轮重跑 = 副作用重放。
+        # 质量类问题只需要重写**这句话**，不需要重放工具链，所以 will_retry 恒为 False，
+        # 真正的补救在下面 `_rewrite_reply_only`（独立预算、无副作用）。
+        will_retry = False
         log_event(
             "validator_fail",
             level=logging.WARNING,
@@ -680,8 +685,9 @@ def run_agent_with_validation(
         )
         logger.warning(f"第{round_num}轮校验未通过: {issues}")
 
-        # 共情类 / 措辞类：不重跑 agent，只改写这一句（独立预算，不影响主对话）
-        if reason in ("empathy", "style") and round_num >= 1:
+        # 任何"可重试"的质量问题（形态/语言/共情/措辞）都只改写这一句：
+        # 独立预算、不碰工具、失败就退回原回复。
+        if retryable and round_num >= 1:
             rewritten = _rewrite_reply_only(str(query), ai_reply, issues)
             if rewritten:
                 passed2, issues2 = validator.validate(rewritten, messages)
