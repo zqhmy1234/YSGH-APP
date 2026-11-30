@@ -341,7 +341,7 @@ def audit_client() -> None:
     # 该开关一旦被翻回 true，产品立刻退回"样张对话"占位态（正是 09-23 审计指出的原始问题），
     # 且外观上不易察觉 ⇒ 用 CRITICAL 把"接线完成"这个事实钉住。
     if any(e.rsplit("  ", 1)[-1] == "USE_MOCK_CHAT = true" for e in mock_true):
-        _crit("USE_MOCK_CHAT 被翻回 true —— Agent 接线锁被破坏（产品会退回演示样张；见 决策台账 §4.16）")
+        _crit("USE_MOCK_CHAT 被翻回 true —— Agent 接线锁被破坏（产品会退回演示样张；见 STATE.md §4.16）")
 
     # ② 页面路径漂移（按是否在**注释区间**分流；B10-j：改用字符级精确判定）
     pages = _registered_pages()

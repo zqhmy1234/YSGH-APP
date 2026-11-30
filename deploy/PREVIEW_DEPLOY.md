@@ -209,7 +209,7 @@ PyMuPDF 装不上也是误判：pypi.org 官方源拉 64MB wheel 超时（curl e
 | 9 | `deploy.resources.limits` 在目标 Compose v2 生效 | `docker stats preview` | MEM 上限 2GiB |
 | 10 | COS 生产后端 presigned（非 /media 代理路径）的 Content-Disposition 与分片 | 上 COS 后签票实测 | PDF.js 可翻页 |
 
-> 回填后同步 `docs/服务器规格核算_20260921.md` §7 校验表与 `docs/决策台账.md`。
+> 回填后同步 `docs/服务器规格核算_20260921.md` §7 校验表与 `STATE.md`。
 
 ### 6.1 派生对象的生命周期（exports/ 与 previews/）
 

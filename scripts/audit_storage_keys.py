@@ -42,7 +42,7 @@ SKIP_PARTS = {"unpackage", "uni_modules"}
 # 显式豁免：**写入即终态**的键（每条必须写明理由；沉默豁免一律不接受）
 ALLOW_WRITE_ONLY: dict[str, str] = {
     # 目前为空——2026-10-14 清理后无此类键。若将来确需豁免，按下面格式写：
-    # "yishu_xxx": "写入即终态：仅作诊断打点，设计上无读取方（依据：docs/决策台账.md §…）",
+    # "yishu_xxx": "写入即终态：仅作诊断打点，设计上无读取方（依据：STATE.md §…）",
 }
 
 CALL_RE = re.compile(r"(set|get|remove)StorageSync\(\s*([^,)]+?)\s*[,)]")

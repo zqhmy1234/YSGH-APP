@@ -1,68 +1,0 @@
-⠋ Generating mutants⠙ Generating mutants⠹ Generating mutants⠸ Generating mutants⠼ Generating mutants⠴ Generating mutants⠦ Generating mutants⠧ Generating mutants⠇ Generating mutants⠏ Generating mutants⠋ Generating mutants⠙ Generating mutants⠹ Generating mutants⠸ Generating mutants⠼ Generating mutants⠴ Generating mutants⠦ Generating mutants⠧ Generating mutants⠇ Generating mutants⠏ Generating mutants⠋ Generating mutants⠙ Generating mutants⠹ Generating mutants⠸ Generating mutants⠼ Generating mutants⠴ Generating mutants⠦ Generating mutants⠧ Generating mutants⠇ Generating mutants⠏ Generating mutants⠋ Generating mutants⠙ Generating mutants⠹ Generating mutants⠸ Generating mutants⠼ Generating mutants⠴ Generating mutants⠦ Generating mutants⠧ Generating mutants⠇ Generating mutants⠏ Generating mutants⠋ Generating mutants⠙ Generating mutants⠹ Generating mutants
-    done in 27694ms (1 files mutated, 0 ignored, 0 unmodified)
-    Warning: 1 non-Python file(s) changed since the last full run: pyproject.toml
-    These cannot be tracked for behavioral changes, so cached results were kept.
-    If the changes affect your tests, delete the mutants/ directory or set on_dependency_change = "rerun".
-⠙ Running stats     ⠹ Running stats⠸ Running stats⠼ Running stats⠴ Running stats⠦ Running stats⠧ Running stats⠇ Running stats⠏ Running stats⠋ Running stats⠙ Running stats⠹ Running stats⠸ Running stats⠼ Running stats⠴ Running stats⠦ Running stats⠧ Running stats⠇ Running stats⠏ Running stats⠋ Running stats⠙ Running stats⠹ Running stats⠸ Running stats⠼ Running stats⠴ Running stats⠦ Running stats⠧ Running stats⠇ Running stats⠏ Running stats⠋ Running stats⠙ Running stats⠹ Running stats⠸ Running stats⠼ Running stats⠴ Running stats⠦ Running stats⠧ Running stats⠇ Running stats⠏ Running stats⠋ Running stats⠙ Running stats⠹ Running stats⠸ Running stats
-...........................F
-=================================== FAILURES ===================================
-__________________ test_c6_one_sided_time_window_still_decays __________________
-Traceback (most recent call last):
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/_pytest/runner.py", line 361, in from_call
-    result: TResult | None = func()
-                             ^^^^^^
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/_pytest/runner.py", line 250, in <lambda>
-    lambda: runtest_hook(item=item, **kwds),
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/pluggy/_caller.py", line 197, in __call__
-    return self._hookexec(
-           ^^^^^^^^^^^^^^^
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/pluggy/_manager.py", line 183, in _hookexec
-    return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/pluggy/_execution.py", line 195, in _multicall
-    raise exception
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/pluggy/_execution.py", line 167, in _multicall
-    teardown.throw(exception)
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/_pytest/logging.py", line 878, in pytest_runtest_call
-    yield
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/pluggy/_execution.py", line 167, in _multicall
-    teardown.throw(exception)
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/_pytest/capture.py", line 906, in pytest_runtest_call
-    return (yield)
-            ^^^^^
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/pluggy/_execution.py", line 167, in _multicall
-    teardown.throw(exception)
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/_pytest/skipping.py", line 268, in pytest_runtest_call
-    return (yield)
-            ^^^^^
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/pluggy/_execution.py", line 147, in _multicall
-    res = hook_impl.function(*args)
-          ^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/_pytest/runner.py", line 184, in pytest_runtest_call
-    item.runtest()
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/_pytest/python.py", line 1798, in runtest
-    self.ihook.pytest_pyfunc_call(pyfuncitem=self)
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/pluggy/_caller.py", line 197, in __call__
-    return self._hookexec(
-           ^^^^^^^^^^^^^^^
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/pluggy/_manager.py", line 183, in _hookexec
-    return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/pluggy/_execution.py", line 195, in _multicall
-    raise exception
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/pluggy/_execution.py", line 147, in _multicall
-    res = hook_impl.function(*args)
-          ^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/Users/silver/GHapp/backend/.venv312/lib/python3.12/site-packages/_pytest/python.py", line 187, in pytest_pyfunc_call
-    result = testfunction(**testargs)
-             ^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/Users/silver/GHapp/research/mutation_testing/mutmut-run/mutants/tests/test_rrf_mutation_gaps.py", line 127, in test_c6_one_sided_time_window_still_decays
-    assert 0.0 < to_only < 1.0
-AssertionError: assert 1.0 < 1.0
-=========================== short test summary info ============================
-FAILED tests/test_rrf_mutation_gaps.py::test_c6_one_sided_time_window_still_decays
-!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
-1 failed, 27 passed in 33.30s
-failed to collect stats. runner returned 1
-

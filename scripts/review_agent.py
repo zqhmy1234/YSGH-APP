@@ -1058,16 +1058,6 @@ def gate_env_prefix() -> str:
     return ENV_ERR_PREFIX
 
 
-def check_lessons() -> tuple[bool, str]:
-    """强制教训登记：上次失败后未登记 → 阻断 commit（2026-08-20 用户要求程序化强制）"""
-    import sys as _sys
-
-    _sys.path.insert(0, str(ROOT / "scripts"))
-    from lessons import check_lessons as _check
-
-    return _check()
-
-
 def _classify_failure(blocking: dict[str, tuple[bool, str]]) -> tuple[list[str], list[str]]:
     """退出码分流（环境错误 2 / 违规 1）——判定逻辑单一来源见 scripts/gate_exit.py（B10-o）。"""
     from gate_exit import classify_failure
@@ -1143,15 +1133,10 @@ def main() -> int:
         blocking["full_without_test_axis"] = (False, _no_test_axis)
     passed = not blocking
 
-    # 程序化强制教训登记（2026-08-20）：
-    # 失败 → 记录状态文件；通过但上次失败未登记教训 → 阻断
+    # 教训台账已于 2026-11-30 停用（决定：历史记录不作为交付物，只保留能描述当前系统的文档）。
+    # 失败状态仍写 .cowork-temp/last-failure.json 供当场排查，但不再因"未登记教训"阻断提交。
     if not passed:
         _record_failure(checks)
-    else:
-        lessons_ok, lessons_msg = check_lessons()
-        if not lessons_ok:
-            passed = False
-            blocking["lessons"] = (False, lessons_msg)
 
     # D14-18：把「环境错误」从「违规」中分流（两者都阻断，但退出码不同：2 vs 1）
     env_blocked, real_fail = _classify_failure(blocking)
@@ -1179,10 +1164,6 @@ def main() -> int:
     print("=" * 60)
     for name, (ok, out) in checks.items():
         mark = "✅" if ok else "❌"
-        if name == "lessons":
-            print(f"\n[{mark}] lessons（强制教训登记）")
-            print(f"    {out}")
-            continue
         print(f"\n[{mark}] {name}")
         for line in out.splitlines()[:8]:
             print(f"    {line}")

@@ -3,7 +3,7 @@
 设计纪律：
 - 纯函数，只吃「(日期, 情绪标签, 置信度, 证据 id)」四元组列表，不碰 DB/ORM；
 - 三态输出：数据够 → 趋势描述；样本少 → 明确说不足；无数据 → None（不伪造）；
-- 旧口径 valence/arousal/EmotionContract 已作废（决策台账 §30.8），本模块只用
+- 旧口径 valence/arousal/EmotionContract 已作废（STATE.md §30.8），本模块只用
   contents.emotion 的 label（开心/难过/生气/平静/恐惧/厌恶/惊讶）。
 """
 

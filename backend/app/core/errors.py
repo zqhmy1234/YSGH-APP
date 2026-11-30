@@ -45,7 +45,7 @@ _ERROR_SPECS: list[ErrorSpec] = [
     ErrorSpec("AUTH_012", "微信登录上游不可用（网络/HTTP 异常）", 502, retryable=True),
     ErrorSpec("AUTH_013", "微信登录响应异常（缺少 openid/unionid）", 502),
     # 内测期设备码通道门控（2026-09-21）：与 AUTH_010/AUTH_011 同族——「未开启即拒绝」，
-    # 不静默降级。关闭态是**默认且上架后必须保持**的状态（docs/决策台账.md §1.13）。
+    # 不静默降级。关闭态是**默认且上架后必须保持**的状态（STATE.md §1.13）。
     ErrorSpec("AUTH_014", "设备登录未开启（内测通道）", 501),
     # 账号注销域（2026-11-24）：30 天撤销窗口内的账号只允许读 /me、恢复、重复注销
     ErrorSpec("USER_001", "账号注销处理失败", 500, retryable=True),

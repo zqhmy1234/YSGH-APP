@@ -7,10 +7,8 @@
 
 | 文档 | 状态 | 说明 |
 |---|---|---|
-| [决策台账.md](决策台账.md) | 🔄 权威登记簿 | 术语消歧 / 决策 / 待拍板（§5）/ **未关闭重大缺陷（§7）** 的唯一来源 |
 | [harness/目标Harness设计_v2.md](harness/目标Harness设计_v2.md) | ✅ **唯一目标口径** | 目标 harness 的组成、边界、Lingqu 网关、写/读/召回链路、实现落点与迁移验收 |
 | [审计_未关闭缺陷_20260923.md](审计_未关闭缺陷_20260923.md) | ✅ 已完成（2026-09-23） | 系统性缺陷审计：7 条未关闭（含产品 Agent 全 mock、RAG 门禁 FAIL、图搜零接线、推送 mock、蜂窝拒传）+ 撤销的 3 条假缺陷 + 未覆盖范围声明 |
-| [lessons.md](lessons.md) | 🔄 持续追加 | 教训台账（harness 强制登记，scripts/lessons.py） |
 | [lessons-主题索引.md](lessons-主题索引.md) | 🔄 按周归族 | 台账按根因族复盘（11 族） |
 | [远期待办总账.md](远期待办总账.md) | 🔄 活账 | A 后端契约缺口 / B 客户端远期 / C 验收悬账 / P 性能 / R9 类 |
 
@@ -64,7 +62,7 @@
 ## 归档（2026-Q3）
 
 > 2026-10-26：根目录文档收敛，7 份历史/一次性文档移入 [archive/2026-Q3/](archive/2026-Q3/)。
-> 根目录只保留 5 个 harness 文件（`AGENTS.md` / `README.md` / `STATE.md` / `progress.md` / `session-handoff.md`）。
+> 根目录只保留 5 个 harness 文件（`AGENTS.md` / `README.md` / `STATE.md` / `session-handoff.md`）。
 
 | 文档 | 原用途 |
 |---|---|
@@ -94,7 +92,7 @@
 | F | 根目录杂散（`+` 无名文件、`_verify_0905/`） | — |
 
 **硬保留（承载未关闭事项，删＝制造暗物质）**：上表「缺陷与诊断」区三份活件。
-**引用清扫**：活文档（`AGENTS.md` 仓库结构段与执行窗注、本索引、`决策台账` §0）已同步；**历史日志不改**（`progress.md` / `_diff_ledger.md` / `lessons.md` / `session-handoff.md` 中的引用按历史事实保留）。
+**引用清扫**：活文档（`AGENTS.md` 仓库结构段与本索引）已同步；**历史日志不改**（`session-handoff.md` 中的引用按历史事实保留）。
 **回看方式**：`git log --diff-filter=D -- <路径>`。
 **前置铁律**：删除前必确认文件已 tracked（未跟踪文件删除不可恢复）——本次唯一未跟踪的 `画像维度枚举集_*.bak.json` **刻意未删**，待确认无在途编辑。
 

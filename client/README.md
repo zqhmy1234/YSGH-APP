@@ -2,7 +2,7 @@
 
 > **2026-09-23 维护注**：本文原为「第一波（W3-4）」时期的文档，其中目录结构/配置说明已严重过期（曾写「单页：时间轴」、`pages/index/index.uvue`、`.ts` 后缀、端口 8000、Kotlin Hybrid Mode）。
 > 本次按代码实况修正**目录结构与配置段**；下文的「第一波验收」表与「已知边界」**保留为历史记录**，勿当作现状。
-> 客户端的权威状态见 `../AGENTS.md`、`../docs/决策台账.md`；开发主循环见 `../skills/hbuilderx-uniappx-runloop/SKILL.md`（**改 client/ 前先读**）。
+> 客户端的权威状态见 `../AGENTS.md`、`../STATE.md`；开发主循环见 `../skills/hbuilderx-uniappx-runloop/SKILL.md`（**改 client/ 前先读**）。
 
 第一波（W3-4）交付：F1 数据链路（相册→上传→云侧聚合→回读）+ F8 时间轴。
 
@@ -88,4 +88,4 @@ client/
 - L2 语义归并待真实数据（P2-07 后端已标注 cloud-proto 候选）
 - 图片感知哈希（perceptual_hash）客户端计算列第二波，第一波去重依赖后端
 
-> 现状未闭环项以 `../docs/决策台账.md` §7（未关闭重大缺陷）与 `../docs/远期待办总账.md` 为准。
+> 现状未闭环项以 `../STATE.md` §7（未关闭重大缺陷）与 `../docs/远期待办总账.md` 为准。
