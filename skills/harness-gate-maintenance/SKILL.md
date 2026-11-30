@@ -32,7 +32,7 @@ official: false
 | `env_template` | 快/全量 | `deploy/scripts/check_env_template.py` | 缺口阻断 · 缺依赖降级 | |
 | `openapi_snapshot` | 快/全量 | `gen_openapi.py --check` | 漂移阻断 · 缺依赖降级 | 契约字节级 |
 | `port_consistency` | 快/全量 | 本仓文本 | 不一致阻断 | **2026-10-11 新增**（8010/8300 口径） |
-| `harness_state` | 快/全量 | `STATE.md` + `feature_list.json` | **从不阻断（WARN）** | **2026-10-11 新增**；state 漂移可见化 |
+| `harness_state` | 快/全量 | `STATE.md` + `feature_list.json` | **从不阻断（WARN）** | 2026-11-30 修订：不再限制 in-progress 条数（并行合法），改为查**每条是否交代余项** |
 | `client_compile` | **仅 `--full`** | `client_compile_gate.py` | 编译失败阻断 · 缺 HBuilderX 降级放行 | 20~56s |
 | `audit_security` | **仅 `--full`** | `audit_security.py` | 密钥/传输/存储域阻断 · **backup 域只告警** | 原为孤儿脚本 |
 | `tests` | `--full`（除非 `--skip-tests`） | `test_agent.py` | 失败阻断 · 覆盖率阈值 60 | |

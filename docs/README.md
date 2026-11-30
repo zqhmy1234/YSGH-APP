@@ -8,7 +8,7 @@
 | 文档 | 状态 | 说明 |
 |---|---|---|
 | [决策台账.md](决策台账.md) | 🔄 权威登记簿 | 术语消歧 / 决策 / 待拍板（§5）/ **未关闭重大缺陷（§7）** 的唯一来源 |
-| [harness/目标Harness设计_v1.md](harness/目标Harness设计_v1.md) | ✅ **唯一目标口径** | 目标 harness 的组成、边界、写/读/召回链路、旧说法对照与迁移验收 |
+| [harness/目标Harness设计_v2.md](harness/目标Harness设计_v2.md) | ✅ **唯一目标口径** | 目标 harness 的组成、边界、Lingqu 网关、写/读/召回链路、实现落点与迁移验收 |
 | [审计_未关闭缺陷_20260923.md](审计_未关闭缺陷_20260923.md) | ✅ 已完成（2026-09-23） | 系统性缺陷审计：7 条未关闭（含产品 Agent 全 mock、RAG 门禁 FAIL、图搜零接线、推送 mock、蜂窝拒传）+ 撤销的 3 条假缺陷 + 未覆盖范围声明 |
 | [lessons.md](lessons.md) | 🔄 持续追加 | 教训台账（harness 强制登记，scripts/lessons.py） |
 | [lessons-主题索引.md](lessons-主题索引.md) | 🔄 按周归族 | 台账按根因族复盘（11 族） |
@@ -81,7 +81,7 @@
 ### 2026-11-25 Harness 重置清理（用户授权「删除所有旧说法、旧文档、旧产物」）
 
 - 删除 `docs/agent-v3/`（旧五角色/V3 文档与证据）、`docs/架构图/`（旧架构图与旧对比图）、`docs/架构总图_定稿.md`、`docs/架构扩展_*`、`docs/架构重构总计划_v3_20261123.md`、`docs/background-index.md`、`docs/legacy-retirement.md`、旧 B5/B7 设计与任务卡。
-- 新增 `docs/harness/目标Harness设计_v1.md` 与 `docs/harness/assets/目标Harness对比.png`，作为唯一目标 harness 口径。
+- 唯一目标 harness 口径：`docs/harness/目标Harness设计_v2.md`（v1 已删除）。
 - 历史台账不改写；删除件可用 `git log --diff-filter=D -- <路径>` 回看。
 
 ### 2026-09-23 二轮清理（用户授权「CEF 全删」，删 91 份，`docs/` 512→428 文件 / 2.3→1.87MB）

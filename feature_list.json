@@ -170,8 +170,6 @@
   ],
   "policy": {
     "scope": "本文件只覆盖 **MVP 用户故事能力清单**（F/M 系列）。维护类工作（结构重构 / 门禁 / 出包 / harness）由 STATE.md 与 docs/决策台账.md 承载。",
-    "one_in_progress": "约定：同时只允许 1 条 in-progress —— 由门户检查 harness_state 提示（WARN，不阻断）。",
-    "one_in_progress_note": "2026-10-19 如实说明：本文件现存 12 条 in-progress，**明知不满足**上述约定，且**不打算用改状态来「满足」它**——MVP 阶段 F1~F8 / P2-ECHO / OPS-SECRETS 是**并行推进**的（每条 evidence 尾部都写明余项：L2 待真实数据、情绪 S2 开心漏报 0.496 待校准、RAG 负样本误召回 0.5714 未达标、微信实网未验、密钥链接待申请项…），把它们改成 done/blocked 属**编造状态**（本项目最贵的一类）。「同时只做一条」的真实含义是**单个会话内的执行纪律**，由 STATE.md 的「正在做什么」承载；harness_state 的 WARN 应按此理解，**不得以改状态消除**。",
     "evidence": "每条 evidence 只保留**最近一次**结论 + 指针；历史流水写 progress.md（追加式）。",
     "status_enum": [
       "not-started",
@@ -185,6 +183,8 @@
     "step1_evidence": "2026-11-11 步骤1生产PG备份、D盘独立副本、隔离恢复与既有每日调度证据见 docs/后端步骤1_备份恢复验收_20261111.md；范围/风险/下一步仍仅见 STATE.md。未启用WAL、自动异机复制或四项业务cron，不改变MVP能力状态。",
     "step2_evidence": "2026-11-11 业务维护入口、每日复盘重复/并发保护、实机部署、真实worker消费及幂等证据见 docs/后端步骤2_业务定时任务_20261111.md；11月12日完整每日自然调度及当天新增备份实际恢复证据见 docs/后端步骤2_自然调度验收_20261112.md 与 docs/evidence/backend-step2-cycle-20261112.json。当前结论与后续授权只见STATE.md，不调整MVP能力状态。",
     "step3_evidence": "2026-11-11 副本迁移与27项回归见原步骤3记录；11月13日原key本人加密保管与恢复交接、今日备份隔离恢复、用户一周决定见 docs/后端步骤3_密钥交接与一周观察_20261113.md 及 docs/evidence/backend-step3-custody-20261113.json；当前验收与观察起止只见STATE.md。",
-    "audit_20261129": "2026-11-29 审计：in-progress 实为 13 条，其中 4 条（BACKEND-B1-SCHEMA / BACKEND-B3-PROFILE-CRYPTO / OPS-SECRETS / VERIFY）属维护类、超出本文件 policy 声明的覆盖范围；另有 1 条（VERIFY）状态原先误写为 in_progress（下划线），已归一为 in-progress。**未按「收敛到 1 条」改写任何 F/M 条目状态**：2026-10-19 的 one_in_progress_note 已明确声明不以改状态来满足约定，且本次未取得足以判定 F1–F8 已完成的逐条证据（用户故事目录 MVP完成度评估_20260827/02 仍是 🟡/✅ 混合）。真正待修的是 STATE.md 已滞后（最后更新 11-25、记录的 HEAD 38d263e 与实际 11b4e2b 不符），按 AGENTS.md 启动流程会先读到旧真相。"
+    "audit_20261129": "2026-11-29 审计：in-progress 实为 13 条，其中 4 条（BACKEND-B1-SCHEMA / BACKEND-B3-PROFILE-CRYPTO / OPS-SECRETS / VERIFY）属维护类、超出本文件 policy 声明的覆盖范围；另有 1 条（VERIFY）状态原先误写为 in_progress（下划线），已归一为 in-progress。**未按「收敛到 1 条」改写任何 F/M 条目状态**：2026-10-19 的 one_in_progress_note 已明确声明不以改状态来满足约定，且本次未取得足以判定 F1–F8 已完成的逐条证据（用户故事目录 MVP完成度评估_20260827/02 仍是 🟡/✅ 混合）。真正待修的是 STATE.md 已滞后（最后更新 11-25、记录的 HEAD 38d263e 与实际 11b4e2b 不符），按 AGENTS.md 启动流程会先读到旧真相。",
+    "parallel_in_progress": "允许 N 条 in-progress 并行（MVP 阶段 F1–F8 本就并行推进）。「一次只做一条」是**单个会话内的执行纪律**，由 STATE.md「正在做什么」承载，不由本文件计数表达——用改状态去「满足计数」属于编造状态。",
+    "evidence_required": "每条 in-progress 的 evidence 必须交代三件事：①已做到哪 ②余项是什么（未验/未达标的具体指标）③依据在哪（提交号/文档）。空 evidence 或只写「开发中」视为无效状态，门禁报 WARN。"
   }
 }

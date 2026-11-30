@@ -1027,3 +1027,15 @@ ShareSheet（须真机验"保存到相册"）。
 - 产物：`deploy/litellm-gateway/litellm_db_enable.sh`（一键启用，预热 Prisma + 写 DB URL + 切配置）、`deploy/litellm-gateway/README.db-mode.md`（操作/验收/回滚）、`docs/agent-v3/litellm-db-mode_20261123.md`（证据）；`deploy/litellm-gateway/README.md` 改为"两种模式"并指向 DB 模式文档。
 - L0 compose 说明：`deploy/compose.agent-v3.yml` 是 V3 的本地全栈冒烟（PG/Redis/Qdrant/MinIO/agent-v3），不是生产部署。服务器虽有 Docker 29.1.3，但 `/usr/local/lib/docker/cli-plugins/docker-compose` 是阿里云镜像站 HTML 文件而非二进制，`docker compose` 仍不可用；本机 macOS 无 Docker。`l0-smoke.json` 继续为 blocked，未伪报。
 - 未完成边界：`/ui` 只验证返回 200，未做浏览器登录/预算页人工走查；`LiteLLM_ProxyModelTable` 仍 0 行（模型继续从 YAML 读取）；未配 Redis 共享 cache（单实例）；启动日志有 `'Prisma' object has no attribute '_Prisma__engine'` warning，但 Key/预算/消费/真实调用均实测正常。
+
+## ✅ 速查卡 · 2026-11-29 · 真环境验证收口 + 三处性能返工
+
+真数据库 / 真向量库 / 真模型 / 真二进制跑一遍，挖出 5 个真缺陷｜`afcf58b`（`load_owned_entity` 无条件 UUID 校验 ⇒ messages 主键 BIGINT ⇒ 已读恒 404）｜`a9c8e60`（共情守卫缺适用性闸门 ⇒ 任务型回复被判缺共情；`Dockerfile.preview` 缺无头渲染 ⇒ 生产预览永远转不出来）｜`21fa4c8`（RQ worker 每条任务 fork 且重载模型）｜`6eecf88`（dense/sparse 各跑一遍前向 + VAD 三阈值打架）｜数字：单条入库 990→292ms、120 条 118.4→36.6s、长录音 5.2×→27.7× 实时｜验收：保险箱 18 步真 HTTP 全通、ASR 热态 0.18~0.20s/5s
+
+## ✅ 速查卡 · 2026-11-30 · 本地栈重建 + 记忆域行为验证收口
+
+**栈**：`yishu-backend:new` / `yishu-agent:new` 运行中，旧镜像已删（27.2GB→13.8GB）｜`deploy/up-app-tier.sh` 一键起 embedding→backend→agent→worker（顺序、内存上限、`--restart` 全固化）｜网关换官方 `litellm-database` + DB 模式，虚拟 key 可签发/计费（`deploy/litellm-gateway/start-db.sh`）
+**修**：后端 OOM（`Exited 137`，根因是后端自加载 BGE-M3 而 Colima 仅 5.77GiB）｜`AGENT_BACKEND_BASE_URL` 未配导致全部工具 `network` 失败｜守卫误判（「妈住院了——…」被判没点名）｜质量校验失败整轮重跑（`save_memory` 被重放，21s）｜网关启动拉价格表（首请求 11~16s）｜DeepSeek `reasoning_content` 400（`split_messages` 未回传，已根治）｜404 业务错误被说成"功能没上线"
+**验**：15 轮真实入口对话 **14/15 通过、触达 13 个业务工具**（`scripts/e2e/run_15_turns.py`）｜11 种文件样本上传 **10 通过**（json `CONTENT_006`）｜16 工具逐个真调（`agent/scripts/verify_tools.py`）
+**标准**：应用层不再重试（整轮重跑会重放副作用），只留网关 `num_retries: 2`；质量类改「局部改写 + 独立预算」
+**已知缺口**：上传文件正文对 agent 不可见（`find_file` 只给元数据）｜`update_memory_summary`/`link_memory_to_collection`/`get_knowledge_summary` 对话里触发不到

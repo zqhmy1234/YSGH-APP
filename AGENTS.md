@@ -24,7 +24,7 @@
 - `deploy/` — 部署与出包（`ONE_SWAP.md` 换址 · `RUNBOOK.md` · `scripts/preflight_pack.ps1` 出包前置门 · `download/` 分发页）
 - `scripts/` — 门禁与工具（`review_agent.py` 提交门禁 · `test_agent.py` · `client_compile_gate.py` 客户端编译门 · `dev/` 本机联调脚本 · `realdevice/` 真机证据）
 - `skills/` — 领域知识（`infisical-secrets` / `hbuilderx-uniappx-runloop` / `android-media-e2e` / `apk-cloud-release`）
-- `docs/` — 决策台账（§5 待拍板 / §7 未关闭缺陷）· lessons · 各批次交接件；**目标 harness 唯一口径：`docs/harness/目标Harness设计_v1.md`**
+- `docs/` — 决策台账（§5 待拍板 / §7 未关闭缺陷）· lessons · 各批次交接件；**目标 harness 唯一口径：`docs/harness/目标Harness设计_v2.md`**
 - `.trae/specs/` — 波次任务书（design-token / functional-fix / refactor-extensibility）
 - `uvue_gen/` · `design_data*/` · `design_gap_audit/` — **生成物/设计数据，勿手改**
 - `review/` · `_verify_*` — 视觉与真机验收证据，**勿清**
@@ -68,7 +68,7 @@ AI      FunASR/SenseVoice 双通道 + SetFit 分类 + qwen-flash 画像标注 + 
 2. **读 [`STATE.md`](STATE.md)** —— 唯一「当前状态」：正在做什么 / 下一步 / 阻塞 / 关键数字
 3. 通读本文件（规则与技术栈）
 4. 读 `docs/决策台账.md` —— **重点 §5 待拍板与 §7 未关闭缺陷**（新会话最容易漏掉的两节）
-5. **动 Agent/harness 前读 `docs/harness/目标Harness设计_v1.md`** —— 目标边界、旧说法对照、迁移验收
+5. **动 Agent/harness 前读 `docs/harness/目标Harness设计_v2.md`** —— 目标边界、Lingqu 网关、实现落点、迁移验收
 6. 跑 `./init.ps1`（Windows）或 `./init.sh`（bash）验证环境健康
 7. 读 `feature_list.json` 看当前特性状态（**约定：只允许 1 条 `in-progress`**）
 8. `git log --oneline -5` 看最近提交，并与 `STATE.md` 记录的 HEAD 对照（不一致 ⇒ 状态可能已漂移）

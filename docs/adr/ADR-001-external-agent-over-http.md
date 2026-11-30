@@ -1,7 +1,7 @@
 # ADR-001: Agent 是外部消费者，只走 HTTP + shared/contracts
 
 - 状态：accepted（2026-11-23）
-- 背景：`docs/harness/目标Harness设计_v1.md` §3（Agent/Backend 边界）
+- 背景：`docs/harness/目标Harness设计_v2.md` §2（Agent/Backend 边界）
 - 决策：
   1. `agent/` 不 import `backend/`；`backend/` 不 import `agent/`。
   2. 跨进程 DTO 只放 `shared/contracts/`；Agent 的 `BackendPort` 只映射六个 L3 端点。

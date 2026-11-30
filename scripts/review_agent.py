@@ -971,11 +971,21 @@ def check_harness_state() -> tuple[bool, str]:
         try:
             data = json.loads(fl.read_text(encoding="utf-8"))
             feats = data.get("features") or data.get("items") or []
+            # 2026-11-30 规则修订：不再限制 in-progress 条数（MVP 阶段本就并行），
+            # 改为要求每条在制品**交代清楚**——防止用"改状态"糊弄计数（那才是编造状态）。
             doing = [f for f in feats if str(f.get("status", "")).lower() in ("in-progress", "in_progress")]
-            if len(doing) > 1:
+            hollow = []
+            for f in doing:
+                ev = str(f.get("evidence") or "").strip()
+                # "开发中"级别的一句话不算交代：至少 40 字，且提到余项/未验/待/指标
+                looks_empty = len(ev) < 40
+                has_leftover = any(k in ev for k in ("待", "未", "余项", "未验", "未达标", "下一步"))
+                if looks_empty or not has_leftover:
+                    hollow.append(str(f.get("id") or "?"))
+            if hollow:
                 notes.append(
-                    f"feature_list.json 有 {len(doing)} 条 in-progress"
-                    "（应 ≤1 ⇒ 否则『一次只做一个特性』无法验证）"
+                    f"feature_list.json 有 {len(hollow)} 条 in-progress 没交代余项"
+                    f"（{', '.join(hollow[:5])}）⇒ evidence 需写明已做到哪/余项/依据"
                 )
         except Exception as exc:  # noqa: BLE001
             notes.append(f"feature_list.json 解析失败：{exc}")
