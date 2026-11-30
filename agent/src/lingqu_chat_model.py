@@ -185,6 +185,15 @@ def split_messages(messages: Sequence[BaseMessage]) -> tuple[str, list[dict[str,
         elif role == "ai":
             item: dict[str, Any] = {"role": "assistant", "content": text}
             calls = getattr(message, "tool_calls", None) or []
+            # DeepSeek 官方规则（guides/thinking_mode）：请求带 tools 时，历史每一轮的
+            # reasoning_content 都必须完整回传，**即使该轮没有实际调用工具**；漏了 API 直接 400。
+            # 参考实现：Qwen Code #3729 / Continue #12360 都是"给所有带 tool_calls 的
+            # assistant 消息补 reasoning_content，没有就补空字符串"。
+            if calls:
+                reasoning = (getattr(message, "additional_kwargs", None) or {}).get(
+                    "reasoning_content"
+                )
+                item["reasoning_content"] = str(reasoning or "")
             if calls:
                 normalized: list[dict[str, Any]] = []
                 for call in calls:
@@ -331,6 +340,11 @@ class LingquChatModel(BaseChatModel):
         message = AIMessage(
             content=reply.text,
             tool_calls=self._new_tool_calls(reply),
+            additional_kwargs=(
+                {"reasoning_content": reply.reasoning_content}
+                if getattr(reply, "reasoning_content", "")
+                else {}
+            ),
             response_metadata={
                 "profile_id": getattr(reply, "profile_id", ""),
                 "model": getattr(reply, "model", ""),

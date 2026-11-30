@@ -89,9 +89,15 @@ class LiteLLMEngine:
             finish = str(getattr(choice, "finish_reason", "stop") or "stop")
             if finish not in {"stop", "tool_calls", "length"}:
                 finish = "tool_calls" if calls else "stop"
+            reasoning = (
+                getattr(message, "reasoning_content", None)
+                or (getattr(message, "model_extra", None) or {}).get("reasoning_content")
+                or ""
+            )
             return ModelReply(
                 text=text,
                 tool_calls=calls,
+                reasoning_content=str(reasoning or ""),
                 finish=finish,  # type: ignore[arg-type]
                 usage=usage,
                 model=str(getattr(response, "model", profile.model) or profile.model),

@@ -52,3 +52,16 @@ curl -X POST http://127.0.0.1:4001/key/generate \
 3. **`enable_thinking` 的配置优先级**：走环境变量分支时，
    `chat_service.py` 读的是 `AGENT_ENABLE_THINKING`（默认 **true**），
    **不看** `agent_llm_config.json` 里的同名键。改 JSON 无效，必须设环境变量。
+
+## 4. 启动时别让它去 GitHub 拉价格表（本轮踩坑）
+
+不设 `LITELLM_LOCAL_MODEL_COST_MAP=True` 时，网关启动会去
+`raw.githubusercontent.com` 拉 `model_prices_and_context_window.json`，**超时重试 3 次**
+（每次 4~10s）。表现不是"启动失败"，而是**第一个 LLM 请求莫名其妙变成 11~16 秒**——
+很容易误判成模型慢。
+
+```bash
+-e LITELLM_LOCAL_MODEL_COST_MAP=True
+```
+
+镜像里自带价格表，本地用够了。已固化进 `start-db.sh`。

@@ -93,6 +93,10 @@ class ModelReply(LingquModel):
     text: str
     tool_calls: tuple[ModelToolCall, ...] = ()
     finish: Literal["stop", "tool_calls", "length"] = "stop"
+    #: DeepSeek 思考模式下与 content 同级的思维链。
+    #: 官方规则：**请求带 tools 时，历史每一轮的 reasoning_content 都必须完整回传**
+    #: （即使那轮没真的调工具），漏了就 400。所以它必须一路带到下一次请求。
+    reasoning_content: str = ""
     usage: Usage = Field(default_factory=Usage)
     model: str = ""
     profile_id: str = ""

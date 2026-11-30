@@ -40,6 +40,9 @@ _EMPATHY_REWRITE_CHARS = 1500
 #: 共情校验的 issue 前缀（见 `OutputValidator._check_empathy`）。
 _EMPATHY_MARKER = "没有接住对方说的事"
 
+#: 报"存/记"完成态的 issue 前缀。
+_CONFIRM_MARKER = "报了“存/记”的完成态"
+
 
 def _classify_issues(issues: str) -> tuple[bool, str]:
     """把校验失败原因分级：可重试（纯输出形态）/ 不可重试（副作用已发生）。
@@ -54,6 +57,8 @@ def _classify_issues(issues: str) -> tuple[bool, str]:
     # 而是"只改写这句话"（见 `_rewrite_reply_only`）。
     if _EMPATHY_MARKER in text:
         return True, "empathy"
+    if _CONFIRM_MARKER in text:
+        return True, "style"
     return True, "output_shape"
 
 
@@ -229,6 +234,28 @@ ENGLISH_WHITELIST = {
 class OutputValidator:
     """输出质量校验器"""
 
+    def _check_save_confirmation(self, ai_reply: str) -> str:
+        """回复里不该出现"存/记"这个动作的完成态（应用会另外弹确认）。
+
+        2026-11-30：sp 与技能里原本用**否定式列举**（"不要说'已保存''记好了'"）来禁止，
+        结果等于把词教给了模型，实测更爱说。现在改为：提示词只描述行为，这条做**确定性兜底**。
+        命中即返回 issue → 走已有的改写路径，而不是拦掉整条回复。
+        """
+        patterns = (
+            r"^\s*记(好|下|住)了",
+            r"已经记(好|下|住)",
+            r"已(经)?保存",
+            r"已经记录",
+            r"帮你记(好|下)了",
+        )
+        for pat in patterns:
+            if re.search(pat, ai_reply or ""):
+                return (
+                    "回复开头报了“存/记”的完成态（如“记好了”“记下了”）："
+                    "不要说这件事存没存好，直接回应他刚说的人或事"
+                )
+        return ""
+
     def _check_empathy(self, ai_reply: str, messages: list[AnyMessage] | None) -> str:
         """共情校验：拿不到用户原话就跳过；backend 不可用也跳过（不能因守护挂掉拦住回复）。
 
@@ -332,6 +359,11 @@ class OutputValidator:
         empathy_issue = self._check_empathy(ai_reply, messages)
         if empathy_issue:
             issues.append(empathy_issue)
+
+        # 7. 不许报"存/记"的完成态（确定性规则，不依赖模型自觉）
+        confirm_issue = self._check_save_confirmation(ai_reply)
+        if confirm_issue:
+            issues.append(confirm_issue)
 
         if issues:
             issue_text = "；".join(issues)
@@ -648,8 +680,8 @@ def run_agent_with_validation(
         )
         logger.warning(f"第{round_num}轮校验未通过: {issues}")
 
-        # 共情类：不重跑 agent，只改写这一句（即使预算已耗尽也能做，一次短调用）
-        if reason == "empathy" and round_num >= 1:
+        # 共情类 / 措辞类：不重跑 agent，只改写这一句（独立预算，不影响主对话）
+        if reason in ("empathy", "style") and round_num >= 1:
             rewritten = _rewrite_reply_only(str(query), ai_reply, issues)
             if rewritten:
                 passed2, issues2 = validator.validate(rewritten, messages)
