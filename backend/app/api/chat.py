@@ -188,14 +188,23 @@ def post_message(
     # 2.6) B7-02 共情检查（纯规则；普通对话只拦"评判/诊断"，不做事后改写）
     empathy = check_empathy(req.content, result.text, crisis=signal.level != "none")
     if empathy.status != "pass":
+        codes = [v.code for v in empathy.violations]
+        # 硬拦只针对安全类（禁语/评判/诊断）。name / acknowledge 是**温度类**：
+        # agent 侧已在 output_validator 里拿本端点做过一次重写（见 app/api/guard.py），
+        # 到这里仍不完美就放行——"回复不够暖"的伤害远小于"你的消息被拦住"。
+        # 2026-11-30：原实现对任何 status != pass 都 422，与本节注释（"只拦评判/诊断"）不符，
+        # 实测把「妈住院了——…」这种正确复述也拦掉了。
+        hard = any(c.startswith(("taboo:", "judge:", "diagnosis:")) for c in codes)
         logger.warning(
-            "agent 回复未通过共情检查 user=%s conv=%s status=%s codes=%s",
+            "agent 回复未通过共情检查 user=%s conv=%s status=%s hard=%s codes=%s",
             user.id,
             conversation_id,
             empathy.status,
-            [v.code for v in empathy.violations][:5],
+            hard,
+            codes[:5],
         )
-        raise ApiError(ERR_CHAT_004, "AI 回复未通过温度检查，已拦截", http=422)
+        if hard:
+            raise ApiError(ERR_CHAT_004, "AI 回复未通过温度检查，已拦截", http=422)
 
     # 3) 落回复（含结构化附加：cards/chips —— 形态由 `_kind_for` 统一判定）
     reply_payload = _reply_payload(result.meta)

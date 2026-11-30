@@ -16,6 +16,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api import guard as guard_api
 from app.api import (  # noqa: E501
     agent_profile,  # 服务间 Agent L3 端点（digest/persons/echo）
     asr,
@@ -145,6 +146,7 @@ def create_app() -> FastAPI:
     app.include_router(event_items_router)  # B3-4 照片→事件反向入口（Wave2 AgentE 提供）
     app.include_router(thumbnails_router)  # B4 缩略图 GET /api/v1/thumbnails/{content_id}（Wave3 AgentG 提供）
     app.include_router(media_router)  # 媒体票据下发 GET /api/v1/media/{key}（Valet Key；<image> 用）
+    app.include_router(guard_api.router)  # 服务间共情判定（agent 重写用）
     app.include_router(events.router)
     app.include_router(search.router)
     app.include_router(classify.router)

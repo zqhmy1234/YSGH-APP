@@ -29,6 +29,17 @@ _MIN_RETRY_BUDGET_S = 5.0
 # 写库、数十秒），而记忆**第一次就已经写进去了** —— 重试纯属浪费并放大副作用。
 _TERMINAL_MARKERS = ("重复调用", "保存相同内容", "请勿重复保存")
 
+#: 共情相关阶段**独立预算**（不占主对话预算）。
+#: 形态参照 WorkBuddy 的 stage 预算：每个阶段给 `budget_ms` + `budget_chars`，
+#: 超时/超长就降级，而不是把整轮对话拖死。实测一次 judge 约 1–3s、一次改写约 3–6s。
+_EMPATHY_JUDGE_BUDGET_S = 2.5
+_EMPATHY_REWRITE_BUDGET_S = 8.0
+_EMPATHY_JUDGE_CHARS = 1200
+_EMPATHY_REWRITE_CHARS = 1500
+
+#: 共情校验的 issue 前缀（见 `OutputValidator._check_empathy`）。
+_EMPATHY_MARKER = "没有接住对方说的事"
+
 
 def _classify_issues(issues: str) -> tuple[bool, str]:
     """把校验失败原因分级：可重试（纯输出形态）/ 不可重试（副作用已发生）。
@@ -39,7 +50,126 @@ def _classify_issues(issues: str) -> tuple[bool, str]:
     for marker in _TERMINAL_MARKERS:
         if marker in text:
             return False, "duplicate_tool_call"
+    # 共情类单独归类：修法不是"整轮重跑"（会重跑工具链、又慢又可能重复写库），
+    # 而是"只改写这句话"（见 `_rewrite_reply_only`）。
+    if _EMPATHY_MARKER in text:
+        return True, "empathy"
     return True, "output_shape"
+
+
+_REWRITE_SYSTEM = (
+    "你在帮一个陪伴型助手改写一句话。只做改写，不要解释，不要加引号或任何前缀，"
+    "不要声称已经保存/记录了对方说的话。"
+)
+
+
+def _invoke_with_budget(messages: list, budget_s: float) -> str | None:
+    """在独立预算内跑一次模型调用；超时/失败返回 None（调用方降级）。
+
+    用线程池而不是信号：校验器跑在 uvicorn 线程里，signal 只能主线程用。
+    超时后线程会继续跑完（无法强杀），但主流程不再等它——对"增强路径"可接受。
+    """
+    import concurrent.futures
+
+    def call() -> str:
+        from lingqu_chat_model import build_model
+
+        out = build_model(purpose="chat").invoke(messages)
+        text = getattr(out, "content", "") or ""
+        if isinstance(text, list):
+            text = "".join(
+                str(part.get("text", "")) if isinstance(part, dict) else str(part) for part in text
+            )
+        return str(text).strip()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(call)
+        try:
+            return future.result(timeout=budget_s) or None
+        except Exception as exc:  # noqa: BLE001 —— 增强路径失败一律降级
+            logger.warning("共情阶段超时/失败（%.1fs）: %s", budget_s, str(exc)[:100])
+            return None
+
+
+def _rewrite_reply_only(user_text: str, reply_text: str, issue: str) -> str | None:
+    """只改写回复这一句，不重跑 agent、不碰工具。
+
+    为什么不走整轮重跑：重跑会把已执行过的工具（save_memory 等）再执行一遍，
+    实测一轮 21s 起步并触发重复调用；而这里要修的只是**措辞**。
+    独立预算（`_EMPATHY_REWRITE_BUDGET_S`），失败返回 None 由调用方退回原回复。
+    """
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    prompt = (
+        f"对方刚才说的是：{user_text[:600]}\n\n"
+        f"你原本的回复：{reply_text[:600]}\n\n"
+        f"这句话的问题：{issue[:200]}\n\n"
+        "请改写这句话：先点到他说的具体内容（人/事/原话），接住他的感受；"
+        "不要给建议清单，不要评判，不要说\"记好了/已保存\"。只输出改写后的正文。"
+    )
+    text = _invoke_with_budget(
+        [SystemMessage(content=_REWRITE_SYSTEM), HumanMessage(content=prompt)],
+        _EMPATHY_REWRITE_BUDGET_S,
+    )
+    return text[:_EMPATHY_REWRITE_CHARS] if text else None
+
+
+#: 短回复阈值：超过这个长度，通常已经带了内容，不再触发改写（宁漏不错杀）。
+_EMPATHY_SHORT_REPLY_CHARS = 30
+
+#: 判定"有没有提到对方说的东西"时排除的高频字（与 backend 守卫同一口径）。
+_STOP_CHARS = frozenset(
+    "的了在是我你他她它这那有就都也很还吗呢吧啊么和与跟把被给对从到说个不没要会能可先再才又"
+    "今昨明早晚点分秒周年月日"
+)
+
+
+def _content_chars(text: str) -> set[str]:
+    """取一段话里的实义汉字（去高频虚字与时间字）。"""
+    return {c for c in re.findall(r"[\u4e00-\u9fff]", text or "") if c not in _STOP_CHARS}
+
+
+#: judge 用**独立角色与 prompt**（不是 actor 的 prompt）。
+#: 业界结论：同一个模型既当 actor 又当 judge 会出现确认偏误与模式坍缩，
+#: 所以这里把角色定成"严格的读者"，只回答一个二值问题。
+_JUDGE_SYSTEM = (
+    "你是一个严格的读者。只判断一件事：这句回复有没有真的接住对方说的话。\n"
+    "算接住：提到了他说的具体内容（人、事、原话），或承认了这件事对他的分量。\n"
+    "不算接住：只有礼貌收尾（'早点休息'）、给建议清单、转移话题、"
+    "复述自己的操作（'记好了/已保存'）、空泛安慰（'没事的'）。\n"
+    '只输出 JSON，不要别的：{"caught": true 或 false, "reason": "不超过20字"}'
+)
+
+
+def _judge_empathy(user_text: str, reply_text: str) -> tuple[bool, str] | None:
+    """语义复核：规则粗筛命中后，由 judge 判断"到底接没接住"。
+
+    返回 `(caught, reason)`；judge 不可用/超时/解析失败返回 None（调用方 fail-open）。
+    为什么必须有这一层：`name/acknowledge` 是语义判断，用字符重合去做必然误判
+    （实测把「妈住院了——…」判成没点名）。规则只该做粗筛。
+    """
+    import json as _json
+
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    prompt = f"对方：{user_text[:600]}\n回复：{reply_text[:600]}"
+    text = _invoke_with_budget(
+        [SystemMessage(content=_JUDGE_SYSTEM), HumanMessage(content=prompt)],
+        _EMPATHY_JUDGE_BUDGET_S,
+    )
+    if not text:
+        return None
+    match = re.search(r"\{.*\}", text, re.S)
+    if not match:
+        return None
+    try:
+        data = _json.loads(match.group(0))
+    except ValueError:
+        return None
+    caught = data.get("caught")
+    if not isinstance(caught, bool):
+        return None
+    return caught, str(data.get("reason") or "")[:40]
 
 
 # 禁展示字段正则模式（情绪和主题现在允许展示，仅禁止内容形式和ID）
@@ -99,6 +229,65 @@ ENGLISH_WHITELIST = {
 class OutputValidator:
     """输出质量校验器"""
 
+    def _check_empathy(self, ai_reply: str, messages: list[AnyMessage] | None) -> str:
+        """共情校验：拿不到用户原话就跳过；backend 不可用也跳过（不能因守护挂掉拦住回复）。
+
+        判定逻辑只在 backend 的 `app.domain.guard.empathy`（单一真源），这里只负责
+        "把它变成一条可重写的 issue" —— 这样重写发生在 agent 内部，用户看不到拦截。
+        """
+        user_text = ""
+        for msg in reversed(list(messages or [])):
+            role = getattr(msg, "type", "") or getattr(msg, "role", "")
+            if role in ("human", "user"):
+                content = getattr(msg, "content", "")
+                user_text = content if isinstance(content, str) else str(content)
+                break
+        if not (user_text or "").strip() or not (ai_reply or "").strip():
+            return ""
+        try:
+            from clients.backend_client import get_backend_client
+            from yishu.context import request_context
+
+            ctx = request_context.get()
+            user_id = str(getattr(ctx, "user_id", "") or "")
+            if not user_id:
+                return ""
+            resp = get_backend_client().request(
+                "POST",
+                "/api/v1/guard/empathy",
+                json_body={"user_text": user_text[:4000], "reply_text": ai_reply[:8000]},
+                user_id=user_id,
+            )
+            data = resp.data if isinstance(resp.data, dict) else {}
+        except Exception:  # noqa: BLE001 —— 守护不可用一律跳过，绝不因此拦回复
+            return ""
+        if data.get("status") != "needs_rewrite":
+            return ""
+        if data.get("hard"):
+            # 安全类（禁语/评判/诊断）由 backend 直接拦，不在这里改写。
+            return ""
+        from yishu.observability import log_event
+
+        codes = ",".join(data.get("codes") or [])
+        fix = data.get("suggested_fix") or ""
+
+        # 热路径上**不调 LLM judge**：实测一次 judge 4.3–4.6s（首调 11.6s），
+        # 而互动体验的预算在百毫秒级；给每一轮都挂一个秒级调用不划算。
+        # judge 保留给离线评估（见 `_judge_empathy`），这里改用**高精度触发**：
+        # 只有"回复极短 且 与用户原话零实字重合"才算冷，宁可漏，不可错杀。
+        # 阈值与 backend 同口径（≥3 个实字重合才算"提到了他说的事"）。
+        # 不能"非空即放行"：只撞上一个"天"字就会把"记好了。今天早点休息"放过去（实测）。
+        shared = _content_chars(user_text) & _content_chars(ai_reply)
+        if len(shared) >= 3 or len(ai_reply) > _EMPATHY_SHORT_REPLY_CHARS:
+            log_event(
+                "empathy_soft_skip",
+                codes=codes,
+                shared=len(shared),
+                reply_len=len(ai_reply),
+            )
+            return ""
+        return f"回复没有接住对方说的事（{codes}）：{fix}"
+
     def validate(
         self,
         ai_reply: str,
@@ -138,6 +327,11 @@ class OutputValidator:
         lang_issue = self._check_language(ai_reply)
         if lang_issue:
             issues.append(lang_issue)
+
+        # 6. 共情校验（温度类；命中则触发一次重写，而不是让后端拦掉整条回复）
+        empathy_issue = self._check_empathy(ai_reply, messages)
+        if empathy_issue:
+            issues.append(empathy_issue)
 
         if issues:
             issue_text = "；".join(issues)
@@ -453,6 +647,30 @@ def run_agent_with_validation(
             will_retry=will_retry,
         )
         logger.warning(f"第{round_num}轮校验未通过: {issues}")
+
+        # 共情类：不重跑 agent，只改写这一句（即使预算已耗尽也能做，一次短调用）
+        if reason == "empathy" and round_num >= 1:
+            rewritten = _rewrite_reply_only(str(query), ai_reply, issues)
+            if rewritten:
+                passed2, issues2 = validator.validate(rewritten, messages)
+                if passed2:
+                    # 用改写结果替换最后一条 AI 消息（下游按 messages 取文本）
+                    try:
+                        last_msg.content = rewritten
+                    except Exception:  # noqa: BLE001 —— 消息不可变时退回复制
+                        pass
+                    log_event(
+                        "empathy_rewrite_ok",
+                        round=round_num,
+                        before_len=len(ai_reply),
+                        after_len=len(rewritten),
+                    )
+                    return _finish(result, "empathy_rewritten")
+                log_event(
+                    "empathy_rewrite_still_fails", level=logging.WARNING,
+                    round=round_num, issues=issues2[:100],
+                )
+
         if not will_retry:
             if not retryable:
                 exhausted_reason = f"terminal:{reason}"
