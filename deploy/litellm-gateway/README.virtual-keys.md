@@ -65,3 +65,13 @@ curl -X POST http://127.0.0.1:4001/key/generate \
 ```
 
 镜像里自带价格表，本地用够了。已固化进 `start-db.sh`。
+
+## 5. 端口必须发布到 0.0.0.0（不是 loopback）
+
+agent 跑在容器里，经 `host.docker.internal` 访问宿主机；在 Colima 下它解析到 VM 侧地址
+（如 `192.168.5.2`），该地址在宿主机 `ifconfig` 里并不存在。因此网关若只绑 loopback
+（或只发布到 `127.0.0.1`），容器侧会 `Connection refused`——表现为 agent 长期
+`degraded_ports: ["llm"]`，而宿主机上 `curl 127.0.0.1:4001` 却是通的。
+
+`start-db.sh` 用 `-p 4001:4001`（等价 0.0.0.0），代价是端口暴露到局域网；所有请求仍需
+`LITELLM_MASTER_KEY` 或虚拟 key，无 key 一律 401。
