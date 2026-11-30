@@ -110,6 +110,33 @@
 
 ---
 
+## 2026-11-30 上午：四项收尾
+
+**① `search_memories` 偶发 `backend_timeout` —— 真因是后端被 OOM 杀掉。**
+容器 `Exited (137)`，日志无异常。链路：Colima 仅 5.77GiB → 后端自己加载 BGE-M3（≈1.2GB）
+→ 撑爆。compose 本来就有 `embedding` 服务（后端只调不加载），手起容器时漏了。
+`up-app-tier.sh` 现在：先起 embedding 并等 `/health` 200（预热约 16s），再起 backend；
+否则后端在预热前收到搜索会"回退本地模型"，同样 OOM。各容器加 `--restart unless-stopped`
+与内存上限。实测搜索：首条 706ms（含预热），之后 27–31ms。
+
+**② 共情守卫四处误判（已修，附回归用例）。** 判定 = 禁语/评判/诊断扫描 + 两轴要求型：
+`name`（点名）与 `acknowledge`（承认）。改前四条真实好回复全被拦：
+- `我妈住院了` / `妈住院了——…` → `name:no_addressee`（整词"妈妈"被"我"字挡掉）
+- `昨天去看了海，风很大` / `风大的海边…` → `acknowledge:no_ack`（只比前 12 字的 2–4 字片段）
+改后：name 轴接受人物核心字共现与实字重合 ≥3；ack 轴用实义汉字重合 ≥3，并排除时间字
+（否则"记好了。今天早点休息。"会靠"今天点"蒙混）。`tests/guard` 13 → 21 passed。
+端到端复验：两条原本 422 的输入现在 200。
+
+**③ DeepSeek `reasoning_content` 400**：仍未能稳定复现；已加定向重试（错误文本命中才重发一次）
++ `AGENT_DEBUG_LLM_BODY=1` 抓包开关。
+
+**④ `save_memory` 只能走真实入口**：设计使然（entry_id 由后端注入的 message_id 派生，防伪造）。
+16 工具真调脚本已入库：`agent/scripts/verify_tools.py`。
+
+**注意**：改完后端代码必须重建镜像（`--build` 或手工 build），容器不会自动跟着源码变。
+
+---
+
 ## 远端分叉（2026-11-29 发现，未解决 —— 动手前必须读）
 
 本机 `develop` 与 `origin/develop` 是**两条架构不同的线**，不能直接 merge：
