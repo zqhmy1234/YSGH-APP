@@ -76,7 +76,6 @@ SLICED_PORTS: dict[str, str] = {
     "VaultPort": "app.services.vault",
     "ExportPort": "app.services.export",
     "LifecyclePort": "app.services.b6_ports",
-    "CrisisPort": "app.domain.crisis.record",
     "MemoryPort": "app.domain.memory.ledger",
     "EchoPort": "app.services.echo",
     "PersonPort": "app.domain.person.service",
@@ -265,7 +264,6 @@ RETIRED_MODULES: dict[str, tuple[str, str]] = {
     "VaultPort": ("app/services/vault.py", "app.services.vault"),
     "ExportPort": ("app/services/export.py", "app.services.export"),
     "LifecyclePort": ("app/services/b6_ports.py", "app.services.b6_ports"),
-    "CrisisPort": ("app/domain/crisis/record.py", "app.domain.crisis.record"),
     "EchoPort": ("app/services/echo.py", "app.services.echo"),
     "SearchPort": ("app/services/rag", "app.services.rag"),
 }
