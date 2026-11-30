@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="676" viewBox="0 0 1040 676" role="img">
+<title>七层分层总图</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M2 1L8 5L2 9" fill="none" stroke="#5F6B7A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect width="1040" height="676" fill="#FFFFFF"/>
+<text x="48" y="40" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="20" font-weight="500" fill="#1F2933" text-anchor="start">忆述光华 · 七层分层（以 backend/app 代码为准）</text>
+<text x="48" y="58" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#5F6B7A" text-anchor="start">L0–L3 有真实实现；L4 仅有设计；L5 由框架承担；L6 不在本稿</text>
+<rect x="48" y="64" width="944" height="74" rx="10" fill="#F6F7F9" stroke="#C7CDD4" stroke-width="1" stroke-dasharray="4 3"/>
+<rect x="48" y="64" width="6" height="74" rx="3" fill="#9AA5B1" stroke="#9AA5B1" stroke-width="1"/>
+<text x="72" y="92" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="17" font-weight="500" fill="#1F2933" text-anchor="start">L6  端侧</text>
+<text x="72" y="116" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#5F6B7A" text-anchor="start">本人 / 子女 / 老人 / 妈妈 四端</text>
+<text x="976" y="94" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="500" fill="#9AA5B1" text-anchor="end">不在本稿</text>
+<rect x="48" y="150" width="944" height="74" rx="10" fill="#FFFFFF" stroke="#C7CDD4" stroke-width="1"/>
+<rect x="48" y="150" width="6" height="74" rx="3" fill="#1F2933" stroke="#1F2933" stroke-width="1"/>
+<text x="72" y="178" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="17" font-weight="500" fill="#1F2933" text-anchor="start">L5  接入</text>
+<text x="72" y="202" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#5F6B7A" text-anchor="start">FastAPI：鉴权 · 参数校验 · 错误码　（限流无；幂等下沉 L0）</text>
+<text x="976" y="180" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="500" fill="#1F2933" text-anchor="end">部分</text>
+<rect x="48" y="236" width="944" height="74" rx="10" fill="#F6F7F9" stroke="#C7CDD4" stroke-width="1" stroke-dasharray="6 4"/>
+<rect x="48" y="236" width="6" height="74" rx="3" fill="#B45309" stroke="#B45309" stroke-width="1"/>
+<text x="72" y="264" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="17" font-weight="500" fill="#1F2933" text-anchor="start">L4  编排器</text>
+<text x="72" y="288" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#5F6B7A" text-anchor="start">六条路由：陪伴 / 检索 / 摄入 / 回响 / 设置 / 混合</text>
+<text x="976" y="266" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="500" fill="#B45309" text-anchor="end">设计有 · 代码无</text>
+<rect x="48" y="322" width="944" height="74" rx="10" fill="#FFFFFF" stroke="#C7CDD4" stroke-width="1"/>
+<rect x="48" y="322" width="6" height="74" rx="3" fill="#1F2933" stroke="#1F2933" stroke-width="1"/>
+<text x="72" y="350" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="17" font-weight="500" fill="#1F2933" text-anchor="start">L3  业务编排</text>
+<text x="72" y="374" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#5F6B7A" text-anchor="start">app/api/rules（5）+ app/services（44）：用例编排 · 入口适配</text>
+<text x="976" y="352" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="500" fill="#1F2933" text-anchor="end">有</text>
+<rect x="48" y="408" width="944" height="74" rx="10" fill="#FFFFFF" stroke="#C7CDD4" stroke-width="1"/>
+<rect x="48" y="408" width="6" height="74" rx="3" fill="#1F2933" stroke="#1F2933" stroke-width="1"/>
+<text x="72" y="436" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="17" font-weight="500" fill="#1F2933" text-anchor="start">L2  协议</text>
+<text x="72" y="460" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#5F6B7A" text-anchor="start">app/ports：Port / Protocol + DTO，不碰 SQLAlchemy</text>
+<text x="976" y="438" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="500" fill="#1F2933" text-anchor="end">有</text>
+<rect x="48" y="494" width="944" height="74" rx="10" fill="#FFFFFF" stroke="#C7CDD4" stroke-width="1"/>
+<rect x="48" y="494" width="6" height="74" rx="3" fill="#1F2933" stroke="#1F2933" stroke-width="1"/>
+<text x="72" y="522" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="17" font-weight="500" fill="#1F2933" text-anchor="start">L1  领域规则</text>
+<text x="72" y="546" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#5F6B7A" text-anchor="start">app/domain：纯规则单一真源（分类 / 召回 / 共情 / 投影）</text>
+<text x="976" y="524" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="500" fill="#1F2933" text-anchor="end">有</text>
+<rect x="48" y="580" width="944" height="74" rx="10" fill="#FFFFFF" stroke="#C7CDD4" stroke-width="1"/>
+<rect x="48" y="580" width="6" height="74" rx="3" fill="#1F2933" stroke="#1F2933" stroke-width="1"/>
+<text x="72" y="608" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="17" font-weight="500" fill="#1F2933" text-anchor="start">L0  基础设施</text>
+<text x="72" y="632" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#5F6B7A" text-anchor="start">app/infra：DB · 对象存储 · 队列 · 外部服务适配</text>
+<text x="976" y="610" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="500" fill="#1F2933" text-anchor="end">有</text>
+<line x1="28" y1="84" x2="28" y2="644" stroke="#5F6B7A" stroke-width="1.2" marker-end="url(#a)"/>
+<text transform="rotate(-90 18 274)" x="18" y="274" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="12" font-weight="400" fill="#5F6B7A" text-anchor="middle">依赖单向向下</text>
+</svg>

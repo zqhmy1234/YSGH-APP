@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="504" viewBox="0 0 1040 504" role="img">
+<title>层到目录映射</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M2 1L8 5L2 9" fill="none" stroke="#5F6B7A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect width="1040" height="504" fill="#FFFFFF"/>
+<text x="48" y="40" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="20" font-weight="500" fill="#1F2933" text-anchor="start">层 → 代码目录：一条规则只能落在一层</text>
+<text x="48" y="58" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#5F6B7A" text-anchor="start">同一件事在两处实现 = 迟早分叉。这里是唯一映射表。</text>
+<rect x="48" y="84" width="300" height="64" rx="10" fill="#F6F7F9" stroke="#C7CDD4" stroke-width="1"/>
+<text x="64" y="112" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="15" font-weight="500" fill="#1F2933" text-anchor="start">L3 业务编排</text>
+<text x="64" y="134" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="12" font-weight="400" fill="#5F6B7A" text-anchor="start">5 + 44 个文件</text>
+<line x1="352" y1="116" x2="392" y2="116" stroke="#5F6B7A" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="396" y="84" width="596" height="64" rx="10" fill="#FFFFFF" stroke="#C7CDD4" stroke-width="1"/>
+<text x="412" y="111" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#1F2933" text-anchor="start">backend/app/api/rules/*.py  ·  backend/app/services/*.py</text>
+<text x="412" y="132" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="12" font-weight="400" fill="#5F6B7A" text-anchor="start">层外调用方禁止直接引用本层</text>
+<rect x="48" y="164" width="300" height="64" rx="10" fill="#F6F7F9" stroke="#C7CDD4" stroke-width="1"/>
+<text x="64" y="192" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="15" font-weight="500" fill="#1F2933" text-anchor="start">L2 协议</text>
+<text x="64" y="214" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="12" font-weight="400" fill="#5F6B7A" text-anchor="start">Port / Protocol / DTO</text>
+<line x1="352" y1="196" x2="392" y2="196" stroke="#5F6B7A" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="396" y="164" width="596" height="64" rx="10" fill="#FFFFFF" stroke="#C7CDD4" stroke-width="1"/>
+<text x="412" y="191" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#1F2933" text-anchor="start">backend/app/ports/*.py</text>
+<text x="412" y="212" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="12" font-weight="400" fill="#5F6B7A" text-anchor="start">层外调用方禁止直接引用本层</text>
+<rect x="48" y="244" width="300" height="64" rx="10" fill="#F6F7F9" stroke="#C7CDD4" stroke-width="1"/>
+<text x="64" y="272" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="15" font-weight="500" fill="#1F2933" text-anchor="start">L1 领域规则</text>
+<text x="64" y="294" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="12" font-weight="400" fill="#5F6B7A" text-anchor="start">纯函数，无 IO</text>
+<line x1="352" y1="276" x2="392" y2="276" stroke="#5F6B7A" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="396" y="244" width="596" height="64" rx="10" fill="#FFFFFF" stroke="#C7CDD4" stroke-width="1"/>
+<text x="412" y="271" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#1F2933" text-anchor="start">backend/app/domain/**</text>
+<text x="412" y="292" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="12" font-weight="400" fill="#5F6B7A" text-anchor="start">层外调用方禁止直接引用本层</text>
+<rect x="48" y="324" width="300" height="64" rx="10" fill="#F6F7F9" stroke="#C7CDD4" stroke-width="1"/>
+<text x="64" y="352" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="15" font-weight="500" fill="#1F2933" text-anchor="start">L0 基础设施</text>
+<text x="64" y="374" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="12" font-weight="400" fill="#5F6B7A" text-anchor="start">适配器，唯一碰 DB/网络的地方</text>
+<line x1="352" y1="356" x2="392" y2="356" stroke="#5F6B7A" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="396" y="324" width="596" height="64" rx="10" fill="#FFFFFF" stroke="#C7CDD4" stroke-width="1"/>
+<text x="412" y="351" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#1F2933" text-anchor="start">backend/app/infra/*.py</text>
+<text x="412" y="372" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="12" font-weight="400" fill="#5F6B7A" text-anchor="start">层外调用方禁止直接引用本层</text>
+<rect x="48" y="408" width="944" height="74" rx="10" fill="#F6F7F9" stroke="#C7CDD4" stroke-width="1" stroke-dasharray="6 4"/>
+<text x="64" y="436" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="15" font-weight="500" fill="#1F2933" text-anchor="start">跨层禁令</text>
+<text x="64" y="458" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#5F6B7A" text-anchor="start">L3 不得写 SQL；L1 不得 import infra；L2 不得返回 ORM 对象；L0 不得写业务判断。</text>
+</svg>
