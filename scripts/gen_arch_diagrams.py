@@ -5,7 +5,7 @@
 
 分层口径（2026-11-30 以 backend/app 代码为准）：
   L0 基础设施   app/infra                — 适配器：DB / 对象存储 / 队列 / 外部服务
-  L1 领域规则   app/domain               — 纯业务规则，单一真源，不碰 IO
+  L1 业务逻辑   app/domain               — 规则与 IO 混在一起（14 个文件直连 db/infra）
   L2 协议       app/ports                — Port / Protocol + DTO
   L3 业务编排   app/api/rules + services — 用例编排、入口适配
   L4 编排       —— 无独立模块，散在 services/pipeline.py、api/chat.py、api/rules/echo.py
@@ -67,7 +67,7 @@ LAYERS = [
     ("L4", "编排", "无独立模块：摄入在 pipeline.py，对话在 chat.py，回响在 rules/echo.py", "有（分散）", WARN, "6 4"),
     ("L3", "业务编排", "app/api/rules（5）+ app/services（44）：用例编排 · 入口适配", "有", INK, ""),
     ("L2", "协议", "app/ports：Port / Protocol + DTO，不碰 SQLAlchemy", "有", INK, ""),
-    ("L1", "领域规则", "app/domain：纯规则单一真源（分类 / 召回 / 共情 / 投影）", "有", INK, ""),
+    ("L1", "业务逻辑", "app/domain：判断 + 直接读写（14 个文件碰 db/infra）", "有", INK, ""),
     ("L0", "基础设施", "app/infra：DB · 对象存储 · 队列 · 外部服务适配", "有", INK, ""),
 ]
 
@@ -96,7 +96,7 @@ def fig_dirs() -> str:
         ("L4 编排", "services/pipeline.py · api/chat.py · api/rules/echo.py", "无独立模块，按用例分散"),
         ("L3 业务编排", "api/rules/*.py  ·  services/*.py", "5 + 44 个文件"),
         ("L2 协议", "app/ports/*.py", "Port / Protocol / DTO"),
-        ("L1 领域规则", "app/domain/**", "纯函数，无 IO"),
+        ("L1 业务逻辑", "app/domain/**", "判断 + 直接读写"),
         ("L0 基础设施", "app/infra/*.py", "唯一碰 DB / 网络的地方"),
     ]
     b = [text(48, 40, "层 → 代码目录：一条规则只能落在一层", 20, 500)]
@@ -112,7 +112,7 @@ def fig_dirs() -> str:
         y += 78
     b.append(box(48, y, w - 96, 74, BAND, LINE, "6 4"))
     b.append(text(64, y + 28, "跨层禁令", 15, 500))
-    b.append(text(64, y + 50, "L3 不写 SQL；L1 不 import app.infra；L2 不返回 ORM 对象；L0 不写业务判断。", 13, 400, MUTED))
+    b.append(text(64, y + 50, "L3 不写 SQL；L2 不返回 ORM 对象；L0 不写业务判断。（L1 现状未守：14 个文件直接碰 db/infra）", 13, 400, MUTED))
     return svg(w, y + 96, "\n".join(b), "层到目录映射")
 
 
