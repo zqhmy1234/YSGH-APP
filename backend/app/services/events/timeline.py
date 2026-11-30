@@ -38,6 +38,7 @@ def _timeline_filters(
     level: int | None,
     status: str | None,
     pending: bool,
+    since: datetime | None = None,
 ) -> list:
     """时间轴 WHERE 条件（**单一真源**：全量路径与分页路径共用，防两份条件漂移）
 
@@ -59,6 +60,11 @@ def _timeline_filters(
                 or_(Event.confidence.is_(None), Event.confidence < 0.7),
             ]
         )
+    if since is not None:
+        # #20（2026-12-01）：agent 的"最近 N 天"只看有开始时间且在窗口内的事件；
+        # start_time 为空的草稿不属于任何一天，不能混进"上次那趟旅行"。
+        clauses.append(Event.start_time.isnot(None))
+        clauses.append(Event.start_time >= since)
     return clauses
 
 
@@ -98,6 +104,7 @@ def get_timeline_page(
     pending: bool = False,
     limit: int = 20,
     cursor: str | None = None,
+    since: datetime | None = None,
 ) -> tuple[list[Event], bool]:
     """时间轴分页（P2 B-7 · 2026-10-30）：键集游标，返回 (本页事件, 是否还有更多)
 
@@ -113,7 +120,7 @@ def get_timeline_page(
     Raises:
         ValueError: 游标格式非法（API 层映射 422；不静默当"没传游标"）。
     """
-    stmt = select(Event).where(*_timeline_filters(user_id, level, status, pending))
+    stmt = select(Event).where(*_timeline_filters(user_id, level, status, pending, since))
     if cursor:
         cursor_ts, cursor_id = decode_ts_cursor(cursor)
         if cursor_ts is None:

@@ -11,7 +11,14 @@ from sqlalchemy.orm import Session
 
 from app.db.models import UserAIPersona
 from app.db.session import get_db
-from app.domain.persona import PersonaSnapshot, PersonaUpdate, apply_update, snapshot_from_row
+from app.domain.persona import (
+    PERSONA_CARDS,
+    PersonaCard,
+    PersonaSnapshot,
+    PersonaUpdate,
+    apply_update,
+    snapshot_from_row,
+)
 from app.ports.persona import PersonaPort
 
 
@@ -36,6 +43,11 @@ class DbPersonaAdapter:
         self._db.commit()
         self._db.refresh(row)
         return snapshot_from_row(user_id, row)
+
+    def cards(self) -> tuple[PersonaCard, ...]:
+        # 只读静态目录：直接返回 domain 单一真源，不做复制/裁剪，行为与
+        # 原先 L3 直接 import PERSONA_CARDS 完全一致。
+        return PERSONA_CARDS
 
 
 def get_persona_port(db: Session = Depends(get_db)) -> PersonaPort:

@@ -235,7 +235,11 @@ class BackendClient:
 
     # ------------------------------------------------------------------ memory
     def write_memory(self, entry: dict[str, Any]) -> BackendResponse:
-        """单条写入（后端接受单条旧形状并自动包成一项）；``extra=forbid`` 不可加字段。"""
+        """单条写入（后端接受单条旧形状并自动包成一项）。
+
+        wire 模型是 ``extra=forbid``：只允许契约里列出的字段。纠正旧条目时
+        走 ``supersedes``（旧 entry_id），由后端在同一事务里写新行 + 关旧行。
+        """
         return self.request("POST", "/api/v1/memory/agent", json_body=entry)
 
     def delete_memory(self, entry_id: str, superseded_by: str = "") -> BackendResponse:
@@ -243,9 +247,14 @@ class BackendClient:
         params = {"superseded_by": superseded_by} if superseded_by else None
         return self.request("DELETE", f"/api/v1/memory/agent/{entry_id}", params=params)
 
-    def read_memory(self) -> BackendResponse:
-        """canonical 读模型（entries + stats + narrative 快照）。"""
-        return self.request("GET", "/api/v1/memory/agent")
+    def read_memory(self, limit: int | None = None) -> BackendResponse:
+        """canonical 读模型（entries + stats + narrative 快照）。
+
+        ``limit`` 只作用于 ``entries``（1-100）；``narrative`` 快照恒定由后端
+        的 NARRATIVE_LIMIT 控制，不随此参数变化（#46）。
+        """
+        params = {"limit": limit} if limit else None
+        return self.request("GET", "/api/v1/memory/agent", params=params)
 
     def search(self, payload: dict[str, Any]) -> BackendResponse:
         """Recall Kernel；三态/gap/clarify 原样由工具层透传给模型。"""
@@ -280,14 +289,37 @@ class BackendClient:
         content_type: str | None = None,
         limit: int = 10,
         content_id: str | None = None,
+        include_text: bool = False,
     ) -> BackendResponse:
-        """找回原件：只回卡片元数据，签票/原件取回留在 backend。"""
+        """找回原件：默认只回卡片元数据，签票/原件取回留在 backend。
+
+        #14：``include_text=True`` 时 backend 额外回已抽取正文（≤4000 字/份、
+        ≤3 份），用于用户明确要求"总结/问答这份文件"；默认 False 不改变行为。
+        """
         params: dict[str, Any] = {"q": q, "limit": limit}
         if content_type:
             params["content_type"] = content_type
         if content_id:
             params["content_id"] = content_id
+        if include_text:
+            params["include_text"] = "true"
         return self.request("GET", "/api/v1/contents/agent/file", params=params)
+
+    def search_favorites(self, query: str = "", limit: int = 20) -> BackendResponse:
+        """#50：搜 App 侧收藏（contents.extra.favorite_at），不是 knowledge_collections。"""
+        return self.request(
+            "GET",
+            "/api/v1/contents/agent/favorites",
+            params={"query": query, "limit": limit},
+        )
+
+    def list_recent_events(self, days: int = 30, limit: int = 20) -> BackendResponse:
+        """#20：最近事件定位（event_id/标题/时间/条数），供"上次那趟旅行"类问题使用。"""
+        return self.request(
+            "GET",
+            "/api/v1/events/agent",
+            params={"days": days, "limit": limit},
+        )
 
     def export_markdown(self, scope: str = "all", collection_ids: list[str] | None = None) -> BackendResponse:
         """C2（2026-11-28 新契约）：只发范围参数，正文由 backend 按 user 重查拼装。

@@ -13,8 +13,9 @@ from agents.agent import _TOOL_LIST
 
 CONFIG = Path(__file__).resolve().parents[2] / "config" / "agent_llm_config.json"
 # D1 find_file 纳入后 14 → 15；2026-11-28 C2 导出工具重新纳入后 15 → 16
-# （插在 link_memory_to_collection 之后，person 两工具仍在末尾，末尾两项断言不变）
-EXPECTED_COUNT = 16
+# 2026-12-01 #50 search_favorites / #20 list_recent_events 纳入后 16 → 18
+# （插在 find_file 之后、person 两工具之前，末尾两项断言不变）
+EXPECTED_COUNT = 18
 NEW_TOOLS = ("list_persons", "record_person")
 
 

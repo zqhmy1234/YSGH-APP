@@ -31,13 +31,30 @@ __all__ = [
     "export_object_key",
     "is_active_memory",
     "normalize_collection_payload",
+    "project_text",
     "result",
+    "summarize_text",
     "validate_link_input",
     "validate_markdown",
 ]
 
 PREVIEW_TTL = 300    # 5 分钟（§D1 预览）
 DOWNLOAD_TTL = 900   # 15 分钟（§D1 下载）
+
+# 单份文件进模型上下文的正文上限（#14，2026-12-01）。
+# 为什么是 4000：证件/体检报告/合同这类"用户要求总结或问答"的文件，正文主体
+# 通常在 1-3 千字；4000 字（约 4-6k tokens）足够覆盖主体且不会把一篇 10 万字的
+# 书稿整篇塞进上下文。超过部分由模型按 truncated 如实告知"只看了前 4000 字"，
+# 需要更多应让用户下载原件，而不是无上限续读。
+TEXT_MAX_CHARS = 4000
+
+# 一次 include_text 最多带几份文件的正文（总量上限 3 × 4000 ≈ 1.2 万字）。
+# 用户问"把这几份报告都总结一下"时最多 3 份；再多必须逐份取，避免一次爆上下文。
+TEXT_MODE_MAX_ITEMS = 3
+
+# 收藏搜索的摘要长度：只是让模型认出是哪一条，正文仍要用 find_file/include_text
+# 或阅读原文；200 字足够区分条目，且 20 条 × 200 = 4000 字仍可控。
+FAVORITE_SNIPPET_CHARS = 200
 
 RESULT_OK = "ok"
 RESULT_NOT_FOUND = "not_found"
@@ -133,6 +150,43 @@ def validate_markdown(markdown: str) -> str:
     if not isinstance(markdown, str) or not markdown.strip():
         raise ValueError(EMPTY_MARKDOWN_MESSAGE)
     return markdown
+
+
+def project_text(raw: Any, *, max_chars: int = TEXT_MAX_CHARS) -> dict[str, Any]:
+    """文件正文 → agent 可见的受限投影（#14）。
+
+    **默认不外发**：只有调用方显式 include_text=True 才会走到这里；本函数只负责
+    "截断 + 如实标注"，不做任何"空字符串冒充成功"的处理：
+      · 没抽到正文（None/空/纯空白）→ text=None、text_status="empty"，
+        模型必须说"这份文件没有可读正文"，不能编造摘要；
+      · 有正文 → text 截到 max_chars，text_chars 记**原文**字符数、
+        truncated 标明是否截断，模型据此说明"只看了前 N 字"。
+
+    截断按字符（非字节）——中文一字一字符，避免按字节切出半个汉字。
+    """
+    if not isinstance(raw, str):
+        return {"text": None, "text_chars": 0, "truncated": False, "text_status": "empty"}
+    stripped = raw.strip()
+    if not stripped:
+        return {"text": None, "text_chars": 0, "truncated": False, "text_status": "empty"}
+    limit = max(1, int(max_chars))
+    return {
+        "text": stripped[:limit],
+        "text_chars": len(stripped),
+        "truncated": len(stripped) > limit,
+        "text_status": "ok",
+    }
+
+
+def summarize_text(raw: Any, *, max_chars: int = FAVORITE_SNIPPET_CHARS) -> str:
+    """收藏正文 → 单行摘要（#50）：折叠空白后截断，避免把整篇正文塞进搜索结果。
+
+    返回空串表示没有正文（调用方应如实说明"这条收藏没有正文可展示"，不编造）。
+    """
+    if not isinstance(raw, str):
+        return ""
+    collapsed = " ".join(raw.split())
+    return collapsed[: max(1, int(max_chars))]
 
 
 def export_object_key(user_id: str, title: str) -> str:

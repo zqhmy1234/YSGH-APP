@@ -1,9 +1,4 @@
-"""T4 五个 skill + SkillsMiddleware 挂载 —— 测试先行（2026-11-27）
-
-承诺：启动时只注入 name/description（渐进披露），模型按需 read_skill 读正文；
-skill 不进 _TOOL_LIST、不计入工具数 parity、不改 sp。
-"""
-
+"""T4 skill 渐进披露（2026-11-27；2026-12-01 由 5 个扩到 7 个）"""
 from __future__ import annotations
 
 import ast
@@ -21,6 +16,9 @@ EXPECTED = (
     "record-person",
     "manage-collection",
     "review-memory",
+    # #14 / #20：新能力必须配技能，否则模型不会选
+    "find-file",
+    "recall-events",
 )
 
 
@@ -68,7 +66,7 @@ def test_skills_enter_assembler_but_tools_not_in_parity() -> None:
     assert "inject_skills" not in source
     assert 'skill_catalog=ctx.get("skill_catalog")' in source
     cfg = json.loads((REPO / "agent" / "config" / "agent_llm_config.json").read_text(encoding="utf-8"))
-    assert len(cfg["tools"]) == 16  # skill 不改变工具数（C2 导出纳入后 15→16）
+    assert len(cfg["tools"]) == 18  # skill 不改变工具数（#50/#20 纳入后 16→18）
 
 
 
@@ -77,7 +75,7 @@ def test_skill_catalog_payload_feeds_assembler_skill_layer() -> None:
     from agents.skills import skill_catalog_payload
 
     payload = skill_catalog_payload()
-    assert len(payload["skills"]) == 5
+    assert len(payload["skills"]) == 7
     rendered = PromptAssembler().assemble("base", skill_catalog=payload)
     assert "【本轮技能清单】" in rendered
     assert "record-person" in rendered

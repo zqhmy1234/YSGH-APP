@@ -51,8 +51,15 @@ class TimelinePort(Protocol):
         pending: bool = False,
         limit: int = 20,
         cursor: str | None = None,
+        since: datetime | None = None,
     ) -> TimelinePageData:
-        """Raises ValueError: 游标格式非法（L3 映射 422 EVENT_007，不静默回第一页）。"""
+        """Raises ValueError: 游标格式非法（L3 映射 422 EVENT_007，不静默回第一页）。
+
+        ``since``（2026-12-01 加）：只要 ``start_time >= since`` 的事件。agent 端的
+        ``GET /events/agent`` 需要「最近 N 天」，此前端口没有这个参数，调用方只能在
+        L3 直接 import 服务实现——那会绕过 TimelinePort 切片，被边界门禁判违规。
+        加到端口上是把已有的服务能力显式化，不改默认行为（None = 不限制）。
+        """
 
     def all_events(
         self,

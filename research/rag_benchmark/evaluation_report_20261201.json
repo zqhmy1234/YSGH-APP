@@ -1,0 +1,723 @@
+{
+  "_meta": {
+    "version": 2,
+    "note": "RAG 全分布测评"
+  },
+  "corpora": {},
+  "truth": {
+    "queries": 95,
+    "sources": [
+      "truth_queries_50",
+      "rag/rag_negative_20261201.json"
+    ],
+    "corpus_size": 131,
+    "layers": {
+      "descriptive": {
+        "n": 18,
+        "placeholder": false,
+        "negative_n": 9,
+        "negative_fp": 9,
+        "unmatched_n": 0,
+        "behavior_acc": null,
+        "retrieval": {
+          "recall@1": 0.0576,
+          "recall@3": 0.1605,
+          "recall@5": 0.2696,
+          "recall@10": 0.5454,
+          "hit_rate@1": 1.0,
+          "hit_rate@3": 1.0,
+          "hit_rate@5": 1.0,
+          "hit_rate@10": 1.0,
+          "precision@1": 1.0,
+          "precision@3": 0.9259,
+          "precision@5": 0.9333,
+          "precision@10": 0.9444,
+          "mrr": 1.0,
+          "ndcg@3": 0.941,
+          "n_queries": 9
+        }
+      },
+      "keyword": {
+        "n": 16,
+        "placeholder": false,
+        "negative_n": 9,
+        "negative_fp": 9,
+        "unmatched_n": 0,
+        "behavior_acc": null,
+        "retrieval": {
+          "recall@1": 0.0328,
+          "recall@3": 0.1063,
+          "recall@5": 0.1582,
+          "recall@10": 0.3176,
+          "hit_rate@1": 0.7143,
+          "hit_rate@3": 0.8571,
+          "hit_rate@5": 0.8571,
+          "hit_rate@10": 0.8571,
+          "precision@1": 0.7143,
+          "precision@3": 0.7619,
+          "precision@5": 0.6857,
+          "precision@10": 0.6857,
+          "mrr": 0.7619,
+          "ndcg@3": 0.7478,
+          "n_queries": 7
+        }
+      },
+      "time": {
+        "n": 13,
+        "placeholder": false,
+        "negative_n": 7,
+        "negative_fp": 3,
+        "unmatched_n": 0,
+        "behavior_acc": null,
+        "retrieval": {
+          "recall@1": 1.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "hit_rate@1": 1.0,
+          "hit_rate@3": 1.0,
+          "hit_rate@5": 1.0,
+          "hit_rate@10": 1.0,
+          "precision@1": 1.0,
+          "precision@3": 0.3333,
+          "precision@5": 0.2,
+          "precision@10": 0.1,
+          "mrr": 1.0,
+          "ndcg@3": 1.0,
+          "n_queries": 6
+        }
+      },
+      "place": {
+        "n": 12,
+        "placeholder": false,
+        "negative_n": 7,
+        "negative_fp": 6,
+        "unmatched_n": 0,
+        "behavior_acc": null,
+        "retrieval": {
+          "recall@1": 1.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "hit_rate@1": 1.0,
+          "hit_rate@3": 1.0,
+          "hit_rate@5": 1.0,
+          "hit_rate@10": 1.0,
+          "precision@1": 1.0,
+          "precision@3": 0.3333,
+          "precision@5": 0.2,
+          "precision@10": 0.1,
+          "mrr": 1.0,
+          "ndcg@3": 1.0,
+          "n_queries": 5
+        }
+      },
+      "person": {
+        "n": 12,
+        "placeholder": false,
+        "negative_n": 7,
+        "negative_fp": 7,
+        "unmatched_n": 0,
+        "behavior_acc": null,
+        "retrieval": {
+          "recall@1": 0.8,
+          "recall@3": 1.0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "hit_rate@1": 1.0,
+          "hit_rate@3": 1.0,
+          "hit_rate@5": 1.0,
+          "hit_rate@10": 1.0,
+          "precision@1": 1.0,
+          "precision@3": 0.4667,
+          "precision@5": 0.28,
+          "precision@10": 0.14,
+          "mrr": 1.0,
+          "ndcg@3": 1.0,
+          "n_queries": 5
+        }
+      },
+      "image": {
+        "n": 10,
+        "placeholder": false,
+        "negative_n": 6,
+        "negative_fp": 5,
+        "unmatched_n": 0,
+        "behavior_acc": null,
+        "retrieval": {
+          "recall@1": 0.75,
+          "recall@3": 1.0,
+          "recall@5": 1.0,
+          "recall@10": 1.0,
+          "hit_rate@1": 0.75,
+          "hit_rate@3": 1.0,
+          "hit_rate@5": 1.0,
+          "hit_rate@10": 1.0,
+          "precision@1": 0.75,
+          "precision@3": 0.3333,
+          "precision@5": 0.2,
+          "precision@10": 0.1,
+          "mrr": 0.8333,
+          "ndcg@3": 0.875,
+          "n_queries": 4
+        }
+      },
+      "route": {
+        "n": 14,
+        "placeholder": false,
+        "negative_n": 7,
+        "negative_fp": 7,
+        "unmatched_n": 0,
+        "behavior_acc": null,
+        "retrieval": {
+          "recall@1": 0.312,
+          "recall@3": 0.3244,
+          "recall@5": 0.3369,
+          "recall@10": 0.3679,
+          "hit_rate@1": 0.8571,
+          "hit_rate@3": 0.8571,
+          "hit_rate@5": 0.8571,
+          "hit_rate@10": 0.8571,
+          "precision@1": 0.8571,
+          "precision@3": 0.381,
+          "precision@5": 0.2857,
+          "precision@10": 0.2143,
+          "mrr": 0.8571,
+          "ndcg@3": 0.6297,
+          "n_queries": 7
+        }
+      }
+    },
+    "overall": {
+      "retrieval": {
+        "recall@1": 0.4868,
+        "recall@3": 0.5688,
+        "recall@5": 0.6021,
+        "recall@10": 0.6909,
+        "hit_rate@1": 0.907,
+        "hit_rate@3": 0.9535,
+        "hit_rate@5": 0.9535,
+        "hit_rate@10": 0.9535,
+        "precision@1": 0.907,
+        "precision@3": 0.5504,
+        "precision@5": 0.4558,
+        "precision@10": 0.3953,
+        "mrr": 0.9225,
+        "ndcg@3": 0.8747,
+        "n_queries": 43
+      },
+      "negative_n": 52,
+      "negative_error_rate": 0.8846,
+      "placeholder_n": 0,
+      "unmatched_n": 0,
+      "cross_modal": {
+        "n": 7,
+        "multi_modal_hit": 2,
+        "acc": 0.2857
+      }
+    },
+    "gates": {
+      "hit_rate@3": 0.9535,
+      "gate_hit_rate@3": true,
+      "n_queries": 43,
+      "negative_n": 52,
+      "negative_error_rate": 0.8846,
+      "gate_negative_error_rate": false,
+      "threshold_hit_rate@3": 0.7,
+      "threshold_negative": 0.05
+    },
+    "negative_scope": {
+      "n_negatives": 52,
+      "n_false_positives": 46,
+      "n_positive_retrieval": 43,
+      "false_positives": [
+        {
+          "id": "tq-0010",
+          "query": "我记得上次去看过极光",
+          "layer": "descriptive",
+          "ranked_top3": [
+            "b-todo-00",
+            "b-todo-10",
+            "b-todo-03"
+          ]
+        },
+        {
+          "id": "tq-0018",
+          "query": "松鼠桂鱼",
+          "layer": "keyword",
+          "ranked_top3": [
+            "b-mixed-14",
+            "b-mixed-02",
+            "b-emotion-02"
+          ]
+        },
+        {
+          "id": "tq-0037",
+          "query": "和初恋去过的咖啡馆",
+          "layer": "person",
+          "ranked_top3": [
+            "b-mixed-01",
+            "d-time-01",
+            "d-time-00"
+          ]
+        },
+        {
+          "id": "tq-0050",
+          "query": "外太空旅行的见闻",
+          "layer": "route",
+          "ranked_top3": [
+            "d-photo-04",
+            "b-idea-15",
+            "d-place-02"
+          ]
+        },
+        {
+          "id": "neg-0001",
+          "query": "我最近在学弹钢琴好像有点进步",
+          "layer": "descriptive",
+          "ranked_top3": [
+            "c-31",
+            "b-emotion-02",
+            "b-mixed-00"
+          ]
+        },
+        {
+          "id": "neg-0002",
+          "query": "第一次去潜水看到的珊瑚礁",
+          "layer": "descriptive",
+          "ranked_top3": [
+            "c-11",
+            "d-time-01",
+            "c-14"
+          ]
+        },
+        {
+          "id": "neg-0003",
+          "query": "熬夜追完了一部讲海洋的纪录片",
+          "layer": "descriptive",
+          "ranked_top3": [
+            "d-place-00",
+            "d-photo-02",
+            "b-todo-01"
+          ]
+        },
+        {
+          "id": "neg-0004",
+          "query": "学着烤戚风蛋糕但蛋糕塌了",
+          "layer": "descriptive",
+          "ranked_top3": [
+            "c-11",
+            "c-31",
+            "b-emotion-16"
+          ]
+        },
+        {
+          "id": "neg-0005",
+          "query": "在沙漠里看星空特别震撼",
+          "layer": "descriptive",
+          "ranked_top3": [
+            "d-place-00",
+            "c-16",
+            "b-emotion-02"
+          ]
+        },
+        {
+          "id": "neg-0006",
+          "query": "养的仙人掌被晒伤了",
+          "layer": "descriptive",
+          "ranked_top3": [
+            "d-photo-01",
+            "c-31",
+            "c-16"
+          ]
+        },
+        {
+          "id": "neg-0007",
+          "query": "公司团建去漂流挺好玩的",
+          "layer": "descriptive",
+          "ranked_top3": [
+            "d-time-01",
+            "c-11",
+            "b-mixed-00"
+          ]
+        },
+        {
+          "id": "neg-0008",
+          "query": "去听了一场交响乐演出",
+          "layer": "descriptive",
+          "ranked_top3": [
+            "b-todo-06",
+            "b-todo-03",
+            "b-todo-16"
+          ]
+        },
+        {
+          "id": "neg-0009",
+          "query": "小提琴谱",
+          "layer": "keyword",
+          "ranked_top3": [
+            "c-20",
+            "b-idea-06",
+            "b-emotion-10"
+          ]
+        },
+        {
+          "id": "neg-0010",
+          "query": "潜水证",
+          "layer": "keyword",
+          "ranked_top3": [
+            "c-21",
+            "b-todo-18",
+            "b-todo-11"
+          ]
+        },
+        {
+          "id": "neg-0011",
+          "query": "威士忌",
+          "layer": "keyword",
+          "ranked_top3": [
+            "b-todo-04",
+            "b-todo-10",
+            "b-todo-11"
+          ]
+        },
+        {
+          "id": "neg-0012",
+          "query": "天文望远镜",
+          "layer": "keyword",
+          "ranked_top3": [
+            "b-todo-17",
+            "b-todo-11",
+            "b-idea-08"
+          ]
+        },
+        {
+          "id": "neg-0013",
+          "query": "寿司",
+          "layer": "keyword",
+          "ranked_top3": [
+            "b-todo-10",
+            "b-emotion-04",
+            "c-04"
+          ]
+        },
+        {
+          "id": "neg-0014",
+          "query": "股票",
+          "layer": "keyword",
+          "ranked_top3": [
+            "b-todo-04",
+            "b-emotion-05",
+            "b-todo-10"
+          ]
+        },
+        {
+          "id": "neg-0015",
+          "query": "瑜伽垫",
+          "layer": "keyword",
+          "ranked_top3": [
+            "c-22",
+            "b-idea-13",
+            "b-idea-07"
+          ]
+        },
+        {
+          "id": "neg-0016",
+          "query": "机械键盘",
+          "layer": "keyword",
+          "ranked_top3": [
+            "b-idea-06",
+            "c-22",
+            "b-todo-09"
+          ]
+        },
+        {
+          "id": "neg-0020",
+          "query": "上个月的股票复盘",
+          "layer": "time",
+          "ranked_top3": [
+            "d-photo-00"
+          ]
+        },
+        {
+          "id": "neg-0021",
+          "query": "上个月的威士忌品鉴笔记",
+          "layer": "time",
+          "ranked_top3": [
+            "d-photo-00"
+          ]
+        },
+        {
+          "id": "neg-0022",
+          "query": "上个月去沙漠的记录",
+          "layer": "time",
+          "ranked_top3": [
+            "d-photo-00"
+          ]
+        },
+        {
+          "id": "neg-0023",
+          "query": "在冰岛拍的照片",
+          "layer": "place",
+          "ranked_top3": [
+            "d-photo-04",
+            "d-photo-05",
+            "c-09"
+          ]
+        },
+        {
+          "id": "neg-0024",
+          "query": "去埃及旅游的行程",
+          "layer": "place",
+          "ranked_top3": [
+            "d-place-02",
+            "c-05",
+            "d-place-03"
+          ]
+        },
+        {
+          "id": "neg-0025",
+          "query": "在青岛吃的海鲜",
+          "layer": "place",
+          "ranked_top3": [
+            "d-photo-02",
+            "b-emotion-04",
+            "d-time-01"
+          ]
+        },
+        {
+          "id": "neg-0026",
+          "query": "重庆的火锅攻略",
+          "layer": "place",
+          "ranked_top3": [
+            "c-05",
+            "d-place-03",
+            "d-place-02"
+          ]
+        },
+        {
+          "id": "neg-0027",
+          "query": "在敦煌看壁画",
+          "layer": "place",
+          "ranked_top3": [
+            "b-idea-08",
+            "d-place-00",
+            "c-16"
+          ]
+        },
+        {
+          "id": "neg-0028",
+          "query": "去清迈的旅行笔记",
+          "layer": "place",
+          "ranked_top3": [
+            "d-photo-04",
+            "d-time-01",
+            "b-idea-15"
+          ]
+        },
+        {
+          "id": "neg-0029",
+          "query": "和健身教练的聊天记录",
+          "layer": "person",
+          "ranked_top3": [
+            "b-idea-06",
+            "c-18",
+            "c-29"
+          ]
+        },
+        {
+          "id": "neg-0030",
+          "query": "跟房东谈续租",
+          "layer": "person",
+          "ranked_top3": [
+            "b-todo-02",
+            "b-mixed-05",
+            "b-todo-11"
+          ]
+        },
+        {
+          "id": "neg-0031",
+          "query": "和钢琴老师约课",
+          "layer": "person",
+          "ranked_top3": [
+            "b-todo-06",
+            "c-14",
+            "b-todo-11"
+          ]
+        },
+        {
+          "id": "neg-0032",
+          "query": "同事推荐的潜水点",
+          "layer": "person",
+          "ranked_top3": [
+            "c-21",
+            "d-photo-04",
+            "b-mixed-01"
+          ]
+        },
+        {
+          "id": "neg-0033",
+          "query": "姑姑寄来的明信片",
+          "layer": "person",
+          "ranked_top3": [
+            "b-todo-19",
+            "b-todo-00",
+            "b-todo-01"
+          ]
+        },
+        {
+          "id": "neg-0034",
+          "query": "和兽医约的驱虫",
+          "layer": "person",
+          "ranked_top3": [
+            "b-todo-06",
+            "c-14",
+            "c-06"
+          ]
+        },
+        {
+          "id": "neg-0035",
+          "query": "拍的潜水照片",
+          "layer": "image",
+          "ranked_top3": [
+            "d-photo-04",
+            "d-photo-02",
+            "d-photo-05"
+          ]
+        },
+        {
+          "id": "neg-0036",
+          "query": "拍的雪山照片",
+          "layer": "image",
+          "ranked_top3": [
+            "d-photo-04",
+            "d-photo-02",
+            "d-photo-05"
+          ]
+        },
+        {
+          "id": "neg-0037",
+          "query": "演唱会现场视频截图",
+          "layer": "image",
+          "ranked_top3": [
+            "b-mixed-02",
+            "d-photo-03",
+            "d-photo-04"
+          ]
+        },
+        {
+          "id": "neg-0038",
+          "query": "烘焙成品特写",
+          "layer": "image",
+          "ranked_top3": [
+            "b-emotion-04",
+            "b-idea-08",
+            "b-idea-10"
+          ]
+        },
+        {
+          "id": "neg-0039",
+          "query": "马拉松终点线照片",
+          "layer": "image",
+          "ranked_top3": [
+            "d-photo-02",
+            "d-photo-04",
+            "d-photo-00"
+          ]
+        },
+        {
+          "id": "neg-0040",
+          "query": "关于潜水旅行的所有记录",
+          "layer": "route",
+          "ranked_top3": [
+            "d-photo-04",
+            "b-idea-15",
+            "c-18"
+          ]
+        },
+        {
+          "id": "neg-0041",
+          "query": "威士忌品鉴相关的笔记和照片",
+          "layer": "route",
+          "ranked_top3": [
+            "d-photo-04",
+            "d-photo-00",
+            "b-idea-01"
+          ]
+        },
+        {
+          "id": "neg-0042",
+          "query": "钢琴练习的音频和笔记",
+          "layer": "route",
+          "ranked_top3": [
+            "b-idea-04",
+            "b-todo-09",
+            "d-photo-03"
+          ]
+        },
+        {
+          "id": "neg-0043",
+          "query": "股票复盘的图表和文字",
+          "layer": "route",
+          "ranked_top3": [
+            "d-photo-03",
+            "b-emotion-05",
+            "d-time-02"
+          ]
+        },
+        {
+          "id": "neg-0044",
+          "query": "瑜伽和健身的打卡记录",
+          "layer": "route",
+          "ranked_top3": [
+            "c-18",
+            "b-idea-00",
+            "d-time-02"
+          ]
+        },
+        {
+          "id": "neg-0045",
+          "query": "烘焙食谱的语音备忘",
+          "layer": "route",
+          "ranked_top3": [
+            "d-time-02",
+            "d-photo-03",
+            "b-idea-00"
+          ]
+        }
+      ],
+      "file": "research/truth-data/rag/rag_negative_20261201.json",
+      "n_new": 45,
+      "construction_rules": [
+        "R1 主题不在库：每条查询的 `topic` 字段（核心主题词，≥2 字）必须不是任何一条语料文本的子串——机器校验，见 `verified`。语料 = corpora/corpus_b_text.json + corpus_c_voice.json + corpus_d_filter.json 共 131 条。",
+        "R2 不与正样本同义：topic 必须取自语料完全没有的生活领域（乐器/潜水/烘焙/股票/极地/外语地名/雪山/演唱会等），禁止把 7 层正样本（情绪、点子、待办、金句、闲聊、语音、照片事件）改写成近义句——否则测的是同义改写能力，不是误召回。",
+        "R3 层形态一致：沿用 truth_queries_50 的语法形态（descriptive 用口语叙述、keyword 用 2~4 字名词、time 带相对时间、place 带地名、person 带人物关系、image 带照片类型、route 跨模态）。time 层刻意分两半：3 条落在 corpus-D 的**保留空窗** 2026-10-02~2026-10-09（该段任何条目都不许写 taken_at），3 条落在**非空窗口**（锚点 2026-10-16 ⇒『上个月』=2026-09，库里有 d-photo-00），用来区分『时间过滤挡住了』与『真的没这条内容』。",
+        "R4 期望为空：expected=[]、expected_label=__none__、expect_empty=true，与原有 7 条同构。",
+        "R5 数量与分布：45 条（≥40），7 层 8/8/6/6/6/5/6，与 truth_queries_50 的层分布同形，避免把误召回率的变化归因到层占比变化。"
+      ],
+      "verified": {
+        "corpus_items": 131,
+        "topic_substring_hits": 0,
+        "checked_at": "2026-12-01",
+        "checker": "每个 query.topic 在 131 条语料文本拼接串里做子串查找，命中数必须为 0"
+      }
+    },
+    "command": "/Users/silver/GHapp/research/rag_benchmark/run_eval.py --truth-50 --truth-neg --out research/rag_benchmark/evaluation_report_20261201.json",
+    "generated_at": "2026-12-01T03:47:18.667736+08:00",
+    "settings": {
+      "mock_external_ai": true,
+      "llm_provider": "dashscope",
+      "rerank_enabled": false,
+      "rerank_llm_enabled": true,
+      "retrieval_min_dense_score": 0.0,
+      "answerability_reject_enabled": false
+    },
+    "env": {
+      "embed_device": "cpu",
+      "python": "3.11.18",
+      "torch": "2.15.0",
+      "cuda_available": false
+    }
+  },
+  "overall_pass": false
+}

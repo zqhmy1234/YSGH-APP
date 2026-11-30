@@ -27,6 +27,8 @@
         "export_knowledge_collections",
         "fetch_url_content",
         "find_file",
+        "search_favorites",
+        "list_recent_events",
         "list_persons",
         "record_person"
     ]

@@ -210,7 +210,7 @@ class _BrokenClient:
     def search(self, _payload):
         raise bc.BackendUnavailable("timeout", kind="timeout")
 
-    def read_memory(self):
+    def read_memory(self, limit=None):
         raise bc.BackendUnavailable("timeout", kind="timeout")
 
 
@@ -234,3 +234,95 @@ def test_read_unavailable_is_not_fake_empty(backend, ctx, monkeypatch):
     stats = _invoke(mt.get_memory_stats)
     assert recent["status"] == "unavailable" and recent["memories"] == []
     assert stats["status"] == "unavailable" and stats["success"] is False
+
+
+# ---------------------------------------------------------------------------
+# #46 get_recent_memories 的 limit 必须透传到后端（后端可给到 100 条）。
+# ---------------------------------------------------------------------------
+def test_recent_memories_passes_limit_through_to_backend(backend, ctx):
+    ctx()
+    _invoke(mt.get_recent_memories, days=7, limit=100)
+    reads = [c for c in backend.calls if c["method"] == "GET" and c["url"].endswith("/memory/agent")]
+    assert reads, "必须真的读了 read model"
+    assert reads[-1]["params"].get("limit") == 100, "limit 不透传，后端仍会按默认条数截断"
+
+    # 越界由工具层夹到 100，不把非法值直接丢给后端。
+    _invoke(mt.get_recent_memories, days=7, limit=1000)
+    reads = [c for c in backend.calls if c["method"] == "GET" and c["url"].endswith("/memory/agent")]
+    assert reads[-1]["params"].get("limit") == 100
+
+
+# ---------------------------------------------------------------------------
+# #61 entry_id 由**完整归一化正文**派生，不再截前 50 字。
+# ---------------------------------------------------------------------------
+_PREFIX_50 = "今天下午我在小区门口那家开了很多年的老面馆和老板聊了很久，他说现在生意越来越难做，房租也一直在涨呢，"
+# 长度为 50 字：正好覆盖旧实现 `_norm(content)[:50]` 的撞车边界。
+
+
+def test_entry_id_distinguishes_two_items_sharing_first_50_chars():
+    """同消息、前 50 字相同但正文不同 ⇒ 必须是两个 entry_id（#61 的核心回归）。"""
+    uid, mid = "u1", "mid-1"
+    a = mt._entry_id_for(_PREFIX_50 + "，他说生意越来越难做。", uid, mid)
+    b = mt._entry_id_for(_PREFIX_50 + "，他提到儿子明年要高考。", uid, mid)
+    assert a != b, "前 50 字相同就被算成同一条，第二件会被 backend 幂等吃掉"
+    assert _ENTRY_ID_RE.match(a) and _ENTRY_ID_RE.match(b)
+
+
+def test_entry_id_is_stable_for_retries_of_same_content():
+    """同内容重试仍收敛到同一个 entry_id（幂等不能被这次修改破坏）。"""
+    uid, mid = "u1", "mid-2"
+    content = _PREFIX_50 + "，他说生意越来越难做。"
+    # 归一化口径不变：空白差异（换行/空格）视为同一条。
+    assert mt._entry_id_for(content, uid, mid) == mt._entry_id_for(
+        content.replace("，", "， ").replace("。", "\n。"), uid, mid
+    )
+
+
+def test_two_distinct_items_in_same_message_both_persist(backend, ctx, monkeypatch):
+    """端到端：同一条消息里的两件不同事都落库，第二条不再被 entry_id 撞掉。
+
+    前缀近似判重（带 10 分钟窗口）按设计会拦"近似重复"，这里把窗口设为 0
+    隔离掉它，只验证 entry_id 不再因前 50 字相同而撞车。
+    """
+    monkeypatch.setenv("AGENT_DEDUP_WINDOW_MIN", "0")
+    ctx(message_id="11111111-2222-3333-4444-555555555555")
+    first = _invoke(mt.save_memory, content=_PREFIX_50 + "，他说生意越来越难做。")
+    second = _invoke(mt.save_memory, content=_PREFIX_50 + "，他提到儿子明年要高考。")
+    assert first["success"] is True and second["success"] is True
+    assert first["entry_id"] != second["entry_id"]
+    assert len(backend.store) == 2, "同一消息里两件不同的事必须各落一行"
+
+
+# ---------------------------------------------------------------------------
+# #55 纠正旧记忆：save_memory(supersedes=旧id) 一次调用完成写新 + 关旧。
+# ---------------------------------------------------------------------------
+def test_save_with_supersedes_sends_old_id_in_same_request(backend, ctx):
+    ctx()
+    old_id = _invoke(mt.save_memory, content="我养了一只猫")["entry_id"]
+    result = _invoke(mt.save_memory, content="我养了两只猫，一只橘的一只黑的", supersedes=old_id)
+    assert result["success"] is True and result["status"] == "ok"
+    assert result["entry_id"] != old_id
+    write = [c for c in backend.calls if c["method"] == "POST" and c["url"].endswith("/memory/agent")][-1]
+    assert write["json"]["supersedes"] == old_id, "旧 id 必须随同一次写入发给后端（不能拆成两次调用）"
+
+
+def test_save_with_supersedes_bypasses_near_prefix_dedup(backend, ctx):
+    """纠正内容与旧条目写法相近时，不能被前缀近似判重拦成 idempotent。"""
+    ctx()
+    old_content = _PREFIX_50 + "，他说生意越来越难做。"
+    old_id = _invoke(mt.save_memory, content=old_content)["entry_id"]
+    new_content = _PREFIX_50 + "，他说其实生意还行。"
+    # 前置条件：不带 supersedes 时，这段内容会被判成近似重复。
+    assert mt._find_existing_memory(new_content, "contract-user", [{"entry_id": old_id, "text": old_content}])[0]
+
+    result = _invoke(mt.save_memory, content=new_content, supersedes=old_id)
+    assert result["success"] is True and result["status"] == "ok"
+    assert len(backend.store) == 2
+
+
+def test_save_with_malformed_supersedes_is_rejected_without_write(backend, ctx):
+    ctx()
+    result = _invoke(mt.save_memory, content="要纠正的记忆", supersedes="1234")
+    assert result["success"] is False
+    assert result["status"] == "rejected" and result["reason"] == "invalid_supersedes"
+    assert not backend.store, "形状不对的旧 id 不能产生任何写入"

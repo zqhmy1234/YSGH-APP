@@ -32,6 +32,10 @@ logger = logging.getLogger(__name__)
 #     循环已经发生、垃圾记忆已经写入、延迟已经付出去了。
 # 结论：判重必须做在**工具层**（唯一能事中终止循环的位置），且前缀长度须与
 # validator 同口径，否则两层各判各的，永远对不上。
+#
+# ⚠️ 该常量现在**只剩一个用途**：截断 `_common_prefix_len` 的比较范围（前缀近似
+# 判重的性能上限）。entry_id 已改为完整正文哈希（#61），不再引用它——不要再把
+# 它接回 entry_id，否则同一消息里开头雷同的两件事会撞成一条。
 DEDUP_PREFIX_LEN = 50
 # 前缀过短（如"今天"两个字）时做近似去重会误伤真实的不同记忆，低于此长度不启用。
 DEDUP_MIN_PREFIX = 12
@@ -100,8 +104,8 @@ def _norm(text: str) -> str:
 
 
 def _common_prefix_len(a: str, b: str) -> int:
-    """公共前缀长度（只看前 `DEDUP_PREFIX_LEN` 字：超出这个范围仍相同就不算同一条，
-    否则两条开头雷同的长记忆会被误判为重复）。"""
+    """公共前缀长度（只比较前 `DEDUP_PREFIX_LEN` 字：更长的相同前缀对"近似重复"
+    的判定没有增量信息，截断只为控制比较成本；不代表超出部分不同就不算重复）。"""
     limit = min(len(a), len(b), DEDUP_PREFIX_LEN)
     i = 0
     while i < limit and a[i] == b[i]:
@@ -184,12 +188,20 @@ def _remember_for_dedup(user_id: str, entry_id: str, content: str) -> None:
 
 
 def _entry_id_for(content: str, user_id: str, message_id: str) -> str:
-    """生成 ``m_<12hex>``：由**真实 message_id** + 正文前缀派生，重试收敛。
+    """生成 ``m_<12hex>``：由**真实 message_id** + **完整归一化正文**派生。
 
-    同一条用户消息上的多次 save（模型重试）得到同一个 entry_id，backend 按
-    entry_id 幂等；同一句话在不同消息里说出则是两条独立记忆（不误合并）。
+    为什么用完整正文而不是前 50 字（#61）：同一轮对话里模型可能并行发起两次
+    save（两件不同的事），它们的 message_id 相同；若只哈希前 50 字，正文开头
+    雷同的两条会算出同一个 entry_id，后端按 entry_id 幂等 ⇒ 第二条被静默吃掉。
+    用完整正文哈希后：同内容重试仍收敛到同一个 entry_id（后端幂等不变），
+    同一消息里正文不同的两条则各得一个 id，互不覆盖。
+
+    近似重复（尾部只差日期/标点）不靠这里兜，靠 ``_find_existing_memory`` 的
+    前缀判重（``DEDUP_MIN_PREFIX`` / ``NEAR_PREFIX_LEN`` / 时间窗）。
     """
-    digest = hashlib.sha256(f"{user_id}|{message_id}|{_norm(content)[:DEDUP_PREFIX_LEN]}".encode()).hexdigest()[:12]
+    digest = hashlib.sha256(
+        f"{user_id}|{message_id}|{_norm(content)}".encode()
+    ).hexdigest()[:12]
     return f"m_{digest}"
 
 
@@ -505,10 +517,14 @@ def _find_related_collections(
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-def _read_entries() -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """读 canonical read model；不可用时空列表 + 原样 data（status=unavailable）。"""
+def _read_entries(limit: int | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """读 canonical read model；不可用时空列表 + 原样 data（status=unavailable）。
+
+    ``limit`` 只决定 ``entries`` 的条数（后端 1-100，默认 20）；不传时用后端
+    默认值。``narrative`` 快照条数由后端固定，不随此参数变化（#46）。
+    """
     backend = get_backend_client()
-    data = backend.read_memory().data
+    data = backend.read_memory(limit=limit).data
     entries = [item for item in (data.get("entries") or []) if isinstance(item, dict)]
     return entries, data
 
@@ -770,6 +786,7 @@ def save_memory(
     location: str | None = None,
     people: str | list[str] | None = None,
     content_format: str | None = None,
+    supersedes: str = "",
 ) -> str:
     """存一条记忆到账本（按消息与内容算幂等，同一句不会重复写）。
     什么时候用：对方在讲自己的经历、想法、情绪、计划、反思。
@@ -788,15 +805,21 @@ def save_memory(
         location: 地点，可选。
         people: 同行的人，可选。
         content_format: 内容形式，当前不落库；只在消息以「[语音输入]」开头时传 voice。
+        supersedes: 要纠错的旧条目 entry_id（形如 m_ 后接 12 位十六进制），
+            只从 search_memories / get_recent_memories 的返回值里取，**不要自己编**。
+            传了它，后端会在同一事务里「写新条目 + 关闭旧条目（valid_to + superseded_by）」：
+            任一步失败整笔不落库，不会留下两条并存。不纠正就不要传。
 
     Returns:
         JSON。成功：success=true、status=ok|idempotent、entry_id，
         并回显 category/mood/topics/people/location 与 related_memories。
-        status=rejected：没有写入（缺证据 / 内容为空 / 证据被拒）——
-        这时不要给用户回执，照实说没存上。
+        传了 supersedes 且成功时另有 superseded=true / supersedes=旧ID。
+        status=rejected：没有写入（缺证据 / 内容为空 / 证据被拒 /
+        旧条目不存在、不属于本人、已被关闭）——这时不要给用户回执，照实说没存上。
         status=unavailable：后端没连上，同样不要回执。
 
-    注意：evidence 由系统注入，本工具不接受任何 ID 参数。
+    注意：evidence 由系统注入，本工具不接受任何 ID 参数（supersedes 是**待关闭的
+    旧条目**，不是证据）。
     """
     user_id = _get_user_id()
     # 证据铁律先于一切：没有 backend 注入的真实锚点就直接拒绝，绝不用模型自报兜底。
@@ -821,6 +844,20 @@ def save_memory(
         )
     topics = coerce_str_list(topics)
     people = coerce_str_list(people)
+    # #55：supersedes 只做形状预检，语义（存在/归属/是否已关闭）由后端在同一事务
+    # 里判——agent 侧查不到真实归属，不能凭本地列表冒充"校验通过"。
+    supersedes = str(supersedes or "").strip()
+    if supersedes and not _entry_id_valid(supersedes):
+        return json.dumps(
+            {
+                "success": False,
+                "status": "rejected",
+                "reason": "invalid_supersedes",
+                "entry_id": "",
+                "message": "要纠正的旧条目 ID 形状不对；请先用 search_memories 找到真正的 entry_id，不要自己编。",
+            },
+            ensure_ascii=False,
+        )
 
     from yishu.observability import log_event as _log_enter
 
@@ -844,10 +881,35 @@ def save_memory(
     except BackendError as exc:
         _note_degrade("memory_read_for_dedup_failed", detail=exc.kind)
     existing_id, match_kind = _find_existing_memory(content, user_id, entries)
+    # 纠正路径（#55）：前缀近似判重会误拦"写法相近但事实不同"的纠正（例如把
+    # "养了一只猫"改成"养了两只猫"这类长句的局部改动）。带 supersedes 时只认
+    # 逐字相同（内容没变，确实无需再写），近似命中一律放行给后端事务处理。
+    if existing_id and supersedes and match_kind != "exact":
+        existing_id = None
     if existing_id:
         from yishu.observability import log_event
 
         log_event("save_memory_dedup", entry_id=existing_id, match=match_kind, content_len=len(content))
+        if supersedes:
+            # 纠正路径下没有写新行 ⇒ 旧条目也**没有**被关闭，不能对用户说"改好了"。
+            same_as_old = existing_id == supersedes
+            return json.dumps(
+                {
+                    "success": True,
+                    "duplicate": True,
+                    "status": "idempotent",
+                    "entry_id": existing_id,
+                    "supersedes": supersedes,
+                    "superseded": False,
+                    "message": (
+                        "纠正后的内容与旧条目一字不差，旧条目保持原样，不需要改。"
+                        if same_as_old
+                        else "这条内容账本里已经有了，本次没写新条目，旧条目也未被关闭；"
+                        "如果确实要合并，请换一种更准确的写法。"
+                    ),
+                },
+                ensure_ascii=False,
+            )
         return json.dumps(
             {
                 "success": True,
@@ -879,6 +941,10 @@ def save_memory(
         "sensitivity": "normal",
         "operation_id": f"save:{entry_id}",
     }
+    # 只在真正要纠正时才带字段：backend 的 wire 模型是 extra="forbid"，
+    # 老后端（未升级）收到空串字段也会 422，所以空值一律不发。
+    if supersedes:
+        entry["supersedes"] = supersedes
 
     try:
         result = backend.write_memory(entry).data
@@ -908,13 +974,25 @@ def save_memory(
 
     status = str(result.get("status") or "ok")
     if status == "rejected":
+        # #55：纠正失败必须给出可行动的原因，不能统一说"证据校验未通过"。
+        first = (result.get("results") or [{}])
+        detail = first[0] if isinstance(first, list) and first and isinstance(first[0], dict) else {}
+        reason = str(detail.get("reason") or result.get("reason") or "evidence_rejected")
+        messages = {
+            "supersedes_not_found": "要纠正的旧条目不存在，本次没有写入；请重新 search_memories 确认。",
+            "supersedes_foreign_entry": "要纠正的旧条目不属于当前用户，本次没有写入。",
+            "supersedes_already_closed": "要纠正的旧条目已经被关闭过，本次没有写入。",
+            "invalid_supersedes": "要纠正的旧条目 ID 形状不对，本次没有写入。",
+        }
         return json.dumps(
             {
                 "success": False,
                 "status": "rejected",
                 "entry_id": entry_id,
-                "reason": result.get("reason") or "evidence_rejected",
-                "message": "记忆未写入：证据校验未通过。",
+                "reason": reason,
+                "supersedes": supersedes,
+                "superseded": False,
+                "message": messages.get(reason, "记忆未写入：证据校验未通过。"),
             },
             ensure_ascii=False,
         )
@@ -940,12 +1018,19 @@ def save_memory(
     except Exception as exc:  # noqa: BLE001 —— 双保险
         logger.warning("记忆镜像失败(不影响保存): %s", exc)
 
+    # 旧条目是否真的被关闭，以后端回执为准（本地只有"请求带了 supersedes"这一事实）。
+    results = result.get("results")
+    first_result = results[0] if isinstance(results, list) and results and isinstance(results[0], dict) else {}
+    superseded = bool(supersedes) and status == "ok" and bool(first_result.get("superseded"))
+
     return json.dumps(
         {
             "success": True,
             "status": status,
             "entry_id": entry_id,
-            "message": "记忆已成功保存",
+            "supersedes": supersedes,
+            "superseded": superseded,
+            "message": "记忆已成功保存" + ("（旧条目已关闭）" if superseded else ""),
             "category": validated["category"],
             "mood": validated["mood"],
             "topics": topics or [],
@@ -955,6 +1040,7 @@ def save_memory(
             "_hint": (
                 "回复里只说已经记好；不要输出 entry_id、content_format 或回执模板。"
                 "有 related_memories 就自然提一句，最多一条。"
+                + ("这是纠正，说'改过来了'即可，不要提新旧两条。" if superseded else "")
             ),
         },
         ensure_ascii=False,
@@ -1074,9 +1160,12 @@ def get_recent_memories(days: int = 7, limit: int = 20) -> str:
     """取最近的记忆（只读叙事层）。
     Args:
         days: 回看天数，默认 7。
-        limit: 期望条数，默认 20。
+        limit: 返回条数，默认 20，上限 100。
 
-    实际上限：后端一次最多给 5 条。days/limit 只做二次过滤，拿不到更多。
+    真实上限：后端按 `limit` 直接截取 entries（1-100），所以 limit=100 时确实能
+    拿到最多 100 条；`days` 是拿到之后的时间过滤，若窗口内条数不足就少于 limit。
+    `narrative` 字段是每轮注入用的精简快照，恒为后端固定条数（当前 5 条），
+    不要拿它当"全部记忆"。
 
     Returns:
         JSON。成功时 memories 含 entry_id、content、summary、valid_from、
@@ -1087,9 +1176,11 @@ def get_recent_memories(days: int = 7, limit: int = 20) -> str:
         days_n = max(0, min(int(days), 3650))
     except (TypeError, ValueError):
         days_n = 7
+    want = _clamp_limit(limit, default=20, upper=100)
     cutoff = datetime.now(UTC) - timedelta(days=days_n)
     try:
-        entries, data = _read_entries()
+        # #46：把 limit 透传给后端，而不是让后端固定只给 5 条再本地二次截断。
+        entries, data = _read_entries(limit=want)
     except BackendError as exc:
         _note_degrade("memory_read_unavailable", detail=exc.kind)
         return json.dumps(
@@ -1149,7 +1240,7 @@ def get_recent_memories(days: int = 7, limit: int = 20) -> str:
         return _parse_dt(m.get("recorded_at")) or _parse_dt(m.get("valid_from")) or datetime.min.replace(tzinfo=UTC)
 
     selected.sort(key=_sort_key, reverse=True)
-    selected = selected[: _clamp_limit(limit, default=20, upper=100)]
+    selected = selected[:want]
     return json.dumps(
         {
             "success": True,
@@ -1227,7 +1318,8 @@ def update_memory_summary(entry_id: str, summary: str) -> str:
         status=idempotent 表示之前已改过、本轮没变（success=false）；
         status=rejected 表示越权/不存在/已关闭/空摘要。
 
-    只改摘要。要改内容本身，请写新条目再用 delete_memory 关闭旧条目。
+    只改摘要。要改内容本身，请用 save_memory(content=新事实, supersedes=旧entry_id)
+    一次完成（后端同事务写新行 + 关旧行）；delete_memory 只用于"用户确实要删"。
     """
     entry_id = str(entry_id or "").strip()
     if not _entry_id_valid(entry_id):
@@ -1318,9 +1410,14 @@ def update_memory_summary(entry_id: str, summary: str) -> str:
 @tool
 def delete_memory(entry_id: str, superseded_by: str | None = None) -> str:
     """关闭一条记忆（软删，保留替代链，可追回）。
+
+    **只用于用户明确要删掉这条记忆**（"把这条删了""不想留了"）。
+    纠正事实不要用它：请改用 `save_memory(content=新事实, supersedes=旧ID)`，
+    那是一次事务调用；"先写后删"两步会在中间失败时留下两条并存。
+
     Args:
         entry_id: 必填，m_ 后接 12 位十六进制。
-        superseded_by: 可选，替代它的新条目 ID（用户纠错时用）。
+        superseded_by: 可选，替代它的新条目 ID（仅在确有必要时用来留链）。
 
     Returns:
         success=true 时含 soft=true、valid_to、superseded_by。

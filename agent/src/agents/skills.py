@@ -3,8 +3,8 @@
 本仓 LangChain 1.0.3 的 `langchain.agents.middleware` **没有** SkillsMiddleware /
 FilesystemMiddleware（设计稿按更新版本写的）。这里用现成的 `@dynamic_prompt`
 中间件 + 一个白名单 `read_skill` 工具实现同样的渐进披露语义：
-  · 启动时只把 5 个 skill 的 name/description 注入 system prompt
-  · 模型按需调 read_skill(name) 读正文，不把 5 篇正文一次性塞进上下文
+  · 启动时只把 7 个 skill 的 name/description 注入 system prompt
+  · 模型按需调 read_skill(name) 读正文，不把 7 篇正文一次性塞进上下文
   · read_skill 只经 create_agent 的 tools 参数挂入，**不进 _TOOL_LIST**、不计入
     工具数 parity、不改 sp 配置文件
 
@@ -14,7 +14,7 @@ FilesystemMiddleware（设计稿按更新版本写的）。这里用现成的 `@
 G3 加固（2026-11-28）：
   · frontmatter 改 `yaml.safe_load`，支持多行（`|`）/引号/含冒号的值；
   · `skill_catalog()` 加 lru_cache —— SKILL.md 是部署时静态资源，避免每轮
-    模型调用重读 5 个文件；
+    模型调用重读全部文件；
   · `read_skill` 记"本轮已读"，重复请求只回简短提示，不再把整篇正文重复
     注入上下文。用「带锁 dict + 会话键」而非 ContextVar：LangChain 每次
     tool.invoke 会复制 ContextVar 上下文（写入传不回调用方），会话键取
@@ -45,6 +45,11 @@ ALLOWED_SKILLS: frozenset[str] = frozenset(
         "record-person",
         "manage-collection",
         "review-memory",
+        # 2026-12-01（#14 / #20）：新增两个能力都配技能，否则模型不会主动选——
+        # find-file 管"要不要取正文/怎么处理截断与无正文"，
+        # recall-events 管"口语指代的一段经历怎么锚到 event_id"。
+        "find-file",
+        "recall-events",
     }
 )
 
@@ -184,7 +189,8 @@ def read_skill(name: str) -> str:
     """按需读取某个技能的完整操作步骤。
 
     Args:
-        name: record-memory / revise-memory / record-person / manage-collection / review-memory 之一。
+        name: record-memory / revise-memory / record-person / manage-collection /
+            review-memory / find-file / recall-events 之一。
     """
     if _already_read(name):
         return f"技能 {name} 的正文已在本轮读取过，请直接按已读步骤执行；不要重复请求整篇正文（重复注入会浪费上下文）。"

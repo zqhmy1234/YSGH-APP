@@ -51,6 +51,8 @@ from app.ports.file_cards import (
     RESULT_OK,
     RESULT_REJECTED,
     RESULT_UNAVAILABLE,
+    TEXT_MAX_CHARS,
+    TEXT_MODE_MAX_ITEMS,
     attachment_filename,
     build_card,
     build_collection_markdown,
@@ -58,6 +60,7 @@ from app.ports.file_cards import (
     export_object_key,
     is_active_memory,
     normalize_collection_payload,
+    project_text,
     result,
     validate_link_input,
     validate_markdown,
@@ -183,11 +186,28 @@ def agent_find_file(
     content_id: str | None = Query(None, max_length=64, description="按 id 精确取回（别人的 → rejected）"),
     content_type: str | None = Query(None, max_length=32, description="按 file_kind 或 content_type 过滤"),
     limit: int = Query(10, ge=1, le=50),
+    include_text: bool = Query(
+        False,
+        description=(
+            "是否带出已抽取的正文（默认 False，只回卡片元数据）。"
+            f"True 时每份截断到 {TEXT_MAX_CHARS} 字、一次最多 {TEXT_MODE_MAX_ITEMS} 份；"
+            "仅供用户明确要求总结/问答时使用"
+        ),
+    ),
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
     storage: StoragePort = Depends(get_storage_port),
 ):
-    """找回原件：只回卡片元数据，不把文件正文/字节读进模型上下文。"""
+    """找回原件：默认只回卡片元数据，不把文件正文/字节读进模型上下文。
+
+    #14（2026-12-01）：用户明确要求"帮我总结这份文件/回答关于这份文件的问题"时，
+    调用方显式传 include_text=True —— 后端返回已抽取正文的**截断投影**
+    （≤4000 字/份、≤3 份/次），并带 truncated/text_chars 让模型如实说明看到了多少；
+    没正文回 text_status=empty，绝不用空字符串冒充成功。默认行为完全不变。
+    """
+    if include_text:
+        # 总量上限：3 份 × 4000 字。超出部分必须逐份再取，不能一次灌进上下文。
+        limit = min(limit, TEXT_MODE_MAX_ITEMS)
     sign_preview, sign_download = _signers(str(user.id), storage)
     if content_id:
         try:
@@ -227,6 +247,7 @@ def agent_find_file(
 
     cards = []
     skipped = 0
+    text_chars_sent = 0
     for row in rows:
         projection = _row_projection(row)
         card, ok = build_card(projection, sign_preview=sign_preview, sign_download=sign_download)
@@ -241,6 +262,22 @@ def agent_find_file(
             # 这里强制收回到"仅下载"，绝不把原件当假预览下发。
             card["preview_url"] = None
             card["download_only"] = True
+        if include_text:
+            # 敏感内容只打标签、正文不清空（file_handlers.py:58）；服务间代读不是
+            # 用户本人解锁保险箱，故正文一律不外发，只回明确状态。
+            if (row.sensitive_status or "正常") != "正常":
+                card.update(
+                    {
+                        "text": None,
+                        "text_chars": 0,
+                        "truncated": False,
+                        "text_status": "blocked_sensitive",
+                    }
+                )
+            else:
+                text_projection = project_text(row.text, max_chars=TEXT_MAX_CHARS)
+                card.update(text_projection)
+                text_chars_sent += int(text_projection["text_chars"] or 0)
         cards.append(card)
 
     # D1 §314 懒预转：首次读到尚无派生件的 Office/视频时投低优 job。
@@ -262,6 +299,13 @@ def agent_find_file(
     if not cards:
         return ApiResponse(
             data=result(RESULT_UNAVAILABLE, reason="文件存储暂不可用，请稍后再试").as_dict()
+        )
+    if include_text:
+        # 只记"带出了多少字"，绝不记正文本身（txt 可能含证件号/病历）。
+        _audit(
+            "find_file_text", str(user.id), request, cards=len(cards),
+            text_chars=text_chars_sent, result="success",
+            request_id=_request_id(request),
         )
     reason = f"{skipped} 张卡片的存储签名暂不可用，已跳过" if skipped else ""
     return ApiResponse(data=result(RESULT_OK, reason=reason, items=cards).as_dict())

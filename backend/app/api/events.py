@@ -5,13 +5,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import make_router
-from app.api.deps import get_current_user, uuid4_str
+from app.api.deps import agent_service_user, get_current_user, uuid4_str
 from app.core.errors import ERR_EVENT_004, ERR_EVENT_006, ERR_EVENT_007, ApiError
 from app.db.alive import alive
 from app.db.models import User
 from app.db.session import get_db
 from app.infra.timeline import get_timeline_port
 from app.ports.timeline import TimelinePort
+from app.schemas.agent_event import AgentEventListOut, AgentEventSummary
 from app.schemas.common import ApiResponse, Page
 from app.schemas.event import (
     EventConfirmRequest,
@@ -191,6 +192,46 @@ def timeline(
     # 分页形态：游标取**本页最后一条**（下一请求据此续页）；has_more 由服务层多取一条判定
     next_cursor = encode_timeline_cursor(events[-1]) if (has_more and events) else None
     return ApiResponse(data=Page(items=items, cursor=next_cursor, has_more=has_more))
+
+
+@router.get("/agent", response_model=ApiResponse[AgentEventListOut], include_in_schema=False)
+def agent_recent_events(
+    days: int = Query(30, ge=1, le=365, description="回看最近多少天（按 start_time）"),
+    limit: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    timeline_port: TimelinePort = Depends(get_timeline_port),
+    user: User = Depends(agent_service_user),
+):
+    """#20 事件定位（服务间）：给 agent 一个"事件"入口，补上 event_id 缺口。
+
+    背景：`api/chat.py` / `services/external/agent.py` 此前完全没有事件概念，
+    用户问"上次那趟旅行""那天拍了什么"时模型只能靠记忆条目猜，猜不到就编。
+
+    口径直接复用时间轴端口（`TimelinePort.page(since=)`）：
+    本人 + 未软删 + start_time 落在 [now-days, now]；按 start_time 倒序取前 limit。
+    只回 event_id / 标题 / 开始时间 / 成员条数 / 状态——不回事件正文、不回原图，
+    模型拿到 event_id 后再按事件项接口展开，避免一次把整段时间轴灌进上下文。
+    归属只取服务间身份（X-On-Behalf-Of），无任何跨用户参数。
+
+    为什么走端口而不是 service：`TimelinePort` 已切片，L3 直调
+    `services.events.get_timeline_page` 会被边界门禁判违规（2026-12-01 实测 3 红）。
+    """
+    from datetime import UTC, datetime, timedelta
+
+    since = datetime.now(UTC) - timedelta(days=days)
+    page = timeline_port.page(str(user.id), limit=limit, since=since)
+    counts = _batch_counts(db, [e.id for e in page.events])
+    items = [
+        AgentEventSummary(
+            event_id=e.id,
+            title=e.title,
+            start_time=e.start_time,
+            item_count=int(counts.get(e.id, {}).get("content_count", 0)),
+            status=e.status,
+        )
+        for e in page.events
+    ]
+    return ApiResponse(data=AgentEventListOut(days=days, total=len(items), items=items))
 
 
 def _attach_thumbnail_urls(db: Session, items: list[dict], user_id: str) -> None:

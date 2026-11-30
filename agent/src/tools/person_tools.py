@@ -78,11 +78,12 @@ def list_persons(limit: int = 50) -> str:
 
     Returns:
         JSON：items 为人物数组（含 origin/closeness/side/effective_state 等），
-        suppressed 只在服务不可用时非空。
+        suppressed 只在未授权或服务不可用时非空。
 
-    注意：未授权和「确实没有人物」都返回 items=[] 且 suppressed=""，两者同形。
-    所以 items 为空不能断定没授权：可以说「我这儿现在没有记下的人」，
-    不要断言「你没开权限」。要确认权限，用 record_person 试写一条，它会明确回未授权。
+    未授权与「确实没有人物」现在是**可区分**的：后端未授权返回 403（此前错误地
+    返回 200 + 空数组），本工具据此把 suppressed 置为未授权提示；而 200 + [] 才是
+    真的没人，suppressed 为空。所以 suppressed 非空时可以直接说「我这儿没开权限」，
+    请用户去设置里开启 personalization；suppressed 为空且 items 为空才说「没记下的人」。
     这里只列生活里的人；角色卡名字不写入 persons，也不在这个列表里。
     """
     try:

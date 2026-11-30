@@ -53,9 +53,8 @@ def evaluate(port: ConsentPort, user_id: str, scope: str) -> GateDecision:
     return GateDecision(scope=scope, granted=granted, enforced=enforced, reason=reason)
 
 
-def all_for_user(port: ConsentPort, user_id: str) -> tuple[GateDecision, ...]:
-    """一次取全部五项的判定，供设置页/审计展示真实状态。"""
-    return tuple(evaluate(port, user_id, scope) for scope in CONSENT_SCOPES)
+# all_for_user 已删除（2026-12-01）：全仓零调用方，只被测试引用。它的语义是
+# "一次列五项给设置页/审计看"，但设置页直接读 ConsentPort.list() 就够；留着
+# 会让人误以为有消费方在跑 SCOPE_STATUS。需要时再按真实调用点重建。
 
-
-__all__ = ["SCOPE_STATUS", "GateDecision", "evaluate", "all_for_user"]
+__all__ = ["SCOPE_STATUS", "GateDecision", "evaluate"]

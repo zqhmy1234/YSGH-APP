@@ -8,15 +8,12 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, date, datetime
-from typing import Literal
 
 from fastapi import Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import make_router
-from app.api.agent_profile_dto import person_out
 from app.api.deps import agent_service_user
 from app.api.rules.echo import peek_today_echo
 from app.db.models import User, UserProfile
@@ -24,14 +21,19 @@ from app.db.session import get_db
 from app.domain.memory.agent_write import (
     ENTRY_ID_RE,
     batch_hash_for,
+    close_superseded,
     restore_snapshot,
+    supersede_rejection_reason,
     update_summaries,
     valid_evidence,
 )
 from app.domain.person import PersonRuleError
+from app.domain.trust.consent_gate import evaluate
 from app.infra.consent import get_consent_port
 from app.infra.person import get_person_port
+from app.infra.persona import get_persona_port
 from app.ports.person import PersonPort
+from app.ports.persona import PersonaPort
 from app.ports.ports_extra import ConsentPort
 from app.schemas.agent_digest import (
     AgentDigestOut,
@@ -52,88 +54,15 @@ router = make_router(prefix="/api/v1", tags=["agent-internal"])
 # ---------------------------------------------------------------------------
 # T17 写入 wire 契约（backend 侧 L3）——单条与整批共用一份请求/响应模型。
 # 写入核心（证据校验 / 幂等键 / 快照回滚 / 摘要更新）已下沉到
-# ``app.domain.memory.agent_write``；这里只保留 Pydantic schema 与路由编排。
+# ``app.domain.memory.agent_write``；Pydantic 模型 2026-12-01 起搬到
+# ``api/agent_profile_dto``（路由文件 600 行是结构棘轮阈值），这里只留路由编排。
 # ---------------------------------------------------------------------------
-class AgentMemoryWriteItem(BaseModel):
-    """一条 canonical 写入项；字段名沿用 MemoryWriteIn，额外补双时间与幂等键。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    entry_id: str = Field(min_length=1, max_length=64, pattern=r"^m_[0-9a-f]{12}$")
-    person_id: str = Field(default="p1", max_length=64)
-    # create 路径仍要求非空（由 AgentMemoryWriteIn._require_text_for_create 校验，
-    # 保持 422）；update_summary 路径忽略 text，故允许省略。
-    text: str = Field(default="", max_length=4000)
-    kind: Literal["episode", "impression", "story_segment", "emotion_trace"] = "episode"
-    layer: Literal["narrative", "fact_claim"] = "narrative"
-    evidence: list[dict] = Field(default_factory=list)
-    valid_from: date | None = None
-    recorded_at: datetime | None = None
-    summary: str = Field(default="", max_length=120)
-    story_arc: str = Field(default="", max_length=200)
-    confidence: float = Field(default=0.6, ge=0.0, le=1.0)
-    sensitivity: Literal["normal", "sensitive", "forbidden"] = "normal"
-    category: Literal["情绪", "事件", "想法", "灵感", "人物", "地点", "待分类"] | None = None
-    mood: str | None = Field(default=None, max_length=20)
-    topics: list[str] = Field(default_factory=list, max_length=10)
-    operation_id: str | None = Field(default=None, max_length=128)
-
-
-class AgentMemoryWriteIn(BaseModel):
-    """整批写入请求；单条旧形状自动包成一项。
-
-    ``op`` 是**显式意图标记**，默认 ``create`` 保持历史幂等语义（同 entry_id
-    只回执、不覆盖任何字段）。只有显式传 ``op='update_summary'`` 才走摘要
-    更新分支：同 entry_id 仅覆盖 ``summary``，text/evidence/valid_from 一律
-    不可改。这样跨平台重试（不带标记）与真正的摘要更新不会互相误伤。
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    entries: list[AgentMemoryWriteItem] = Field(default_factory=list, min_length=1, max_length=100)
-    op: Literal["create", "update_summary"] = "create"
-    operation_id: str | None = Field(default=None, max_length=128)
-    batch_hash: str | None = Field(default=None, max_length=64)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _wrap_single(cls, values: object) -> object:
-        if not isinstance(values, dict):
-            return values
-        data = dict(values)
-        if "entries" not in data:
-            # 单条旧形状：把批次级字段从 item 里提出来，避免 extra=forbid 把
-            # op/batch_hash 判为未知字段（B 链 update_memory_summary 会带 op）。
-            item = dict(data)
-            wrapped: dict[str, object] = {"entries": [item]}
-            for key in ("op", "operation_id", "batch_hash"):
-                if key in item:
-                    wrapped[key] = item.pop(key)
-            return wrapped
-        return data
-
-    @model_validator(mode="after")
-    def _require_text_for_create(self) -> AgentMemoryWriteIn:
-        """create 路径必须带正文（422），update_summary 路径不需要。"""
-        if self.op == "create":
-            for entry in self.entries:
-                if not entry.text.strip():
-                    raise ValueError("text 不能为空（create 路径；update_summary 无需正文）")
-        return self
-
-
-class AgentMemoryWriteOut(BaseModel):
-    """逐条结果 + 整批回执；单条字段保持旧名以兼容已上线工具。"""
-
-    entry_id: str = ""
-    status: Literal["ok", "rejected", "idempotent", "updated"] = "ok"
-    reason: str = ""
-    idempotent: bool = False
-    operation_id: str = ""
-    batch_hash: str = ""
-    written: int = 0
-    rejected: int = 0
-    results: list[dict] = Field(default_factory=list)
+from app.api.agent_profile_dto import (
+    AgentMemoryWriteIn,
+    AgentMemoryWriteItem,
+    AgentMemoryWriteOut,
+    person_out,
+)
 
 
 @router.get(
@@ -157,7 +86,9 @@ def agent_profile_digest(
 
     # B6 用途授权：画像投影属 personalization 用途，未授权时不给 Agent 画像内容。
     # 默认不勾 ⇒ 存量用户升级后 Agent 暂时拿不到画像，须在设置里主动开启（产品拍板 2026-11-24）。
-    if not consent.is_granted(str(user.id), "personalization"):
+    # 走统一 gate evaluate：SCOPE_STATUS 的 enforced 标记参与判定（不再只看授权位）。
+    decision = evaluate(consent, str(user.id), "personalization")
+    if decision.enforced and not decision.granted:
         return ApiResponse(data=AgentDigestOut(
             status="unavailable",
             text="用户未授权个性化画像用途",
@@ -186,6 +117,7 @@ def create_person_for_agent(
     req: PersonAgentCreate,
     consent: ConsentPort = Depends(get_consent_port),
     person_port: PersonPort = Depends(get_person_port),
+    persona_port: PersonaPort = Depends(get_persona_port),
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
 ):
@@ -195,13 +127,14 @@ def create_person_for_agent(
     ``user_confirmed|imported`` and never parses ``memories.people`` here.
     """
     # B6 用途授权：人物关系属 personalization 用途，未授权不得新建（与 list/digest 同闸）
-    if not consent.is_granted(str(user.id), "personalization"):
+    # 统一走 gate evaluate，SCOPE_STATUS.enforced 参与判定。
+    decision = evaluate(consent, str(user.id), "personalization")
+    if decision.enforced and not decision.granted:
         raise HTTPException(status_code=403, detail={"code": "CONSENT_REQUIRED",
                                                       "message": "未授权个性化画像用途"})
     if not req.confirmed_real_person:
-        from app.domain.persona.service import PERSONA_CARDS
-
-        role_card_names = {str(card.display_name).strip() for card in PERSONA_CARDS}
+        # 角色卡目录经 L2 端口读取（PersonaPort 已切片，L3 不得直连 domain.impl）
+        role_card_names = {str(card.display_name).strip() for card in persona_port.cards()}
         if req.display_name.strip() in role_card_names:
             raise HTTPException(
                 status_code=409,
@@ -318,6 +251,10 @@ def write_memory_for_agent(
        summary，复用原 evidence，op='update' 审计）；默认 ``op='create'`` 的
        同 entry_id 请求仍是幂等 no-op，绝不覆盖正文——这条防重复写入/防越权
        改写的语义必须保留。
+    7. **纠正同事务（#55）**：item 带 ``supersedes=旧entry_id`` 时，写新行与
+       关闭旧行（valid_to + superseded_by + correction + change log 'supersede'）
+       在同一个事务内完成；旧 id 不存在 / 不属于本人 / 已关闭 ⇒ 整批
+       ``status='rejected'``（reason=supersedes_rejected），一行都不落库。
 
     写入默认开、无 personalization 闸：记用户自己的事是基础功能；agent 拿
     记忆做个性化回复（GET /memory/agent）仍受 personalization 约束。
@@ -345,8 +282,9 @@ def write_memory_for_agent(
         ))
 
     # --- 整批校验（在事务外做，失败绝不产生部分写入） ---
-    validated: list[tuple[AgentMemoryWriteItem, list[dict]]] = []
+    validated: list[tuple[AgentMemoryWriteItem, list[dict], object]] = []
     rejected_results: list[dict] = []
+    reject_reason = "evidence_required"
     for item in req.entries:
         if not ENTRY_ID_RE.match(item.entry_id):
             rejected_results.append({"entry_id": item.entry_id, "status": "rejected", "reason": "invalid_entry_id"})
@@ -358,16 +296,26 @@ def write_memory_for_agent(
                 "reason": reason or "missing_evidence",
             })
             continue
-        validated.append((item, evidence))
+        # #55：纠正目标（supersedes）必须在事务外整批校验——旧 id 不存在 /
+        # 不属于本人 / 已关闭都显式 rejected，绝不留"新行写了、旧行没关"的中间态。
+        sup_reason = supersede_rejection_reason(db, user_id, item)
+        if sup_reason:
+            reject_reason = "supersedes_rejected"
+            rejected_results.append({
+                "entry_id": item.entry_id, "status": "rejected", "reason": sup_reason,
+            })
+            continue
+        old_row = db.get(MemoryEntry, item.supersedes) if item.supersedes else None
+        validated.append((item, evidence, old_row))
     if rejected_results:
         return ApiResponse(data=AgentMemoryWriteOut(
-            status="rejected", reason="evidence_required", rejected=len(rejected_results),
+            status="rejected", reason=reject_reason, rejected=len(rejected_results),
             operation_id=operation_id, batch_hash=batch_key, results=rejected_results,
         ))
 
     # --- 快照：已存在条目的 before-image，失败时显式回滚 ---
     snapshot: dict[str, dict] = {}
-    for item, _ in validated:
+    for item, _, _ in validated:
         old = db.get(MemoryEntry, item.entry_id)
         if old is not None:
             snapshot[item.entry_id] = {
@@ -375,15 +323,29 @@ def write_memory_for_agent(
                 "valid_to": old.valid_to, "evidence": list(old.evidence or []),
                 "confidence": old.confidence, "sensitivity": old.sensitivity,
             }
+    # 被纠正的旧行也要快照：回滚时把 valid_to/superseded_by 复原，否则会留下
+    # "旧行已关闭、新行没写成"的状态（正是 #55 要消灭的两条并存/半截修正）。
+    for _item, _evidence, old_row in validated:
+        if old_row is None:
+            continue
+        snapshot[old_row.entry_id] = {
+            "text": old_row.text, "summary": old_row.summary, "valid_from": old_row.valid_from,
+            "valid_to": old_row.valid_to, "superseded_by": old_row.superseded_by,
+            "evidence": list(old_row.evidence or []),
+            "confidence": old_row.confidence, "sensitivity": old_row.sensitivity,
+        }
 
     written = 0
     results: list[dict] = []
     try:
         with db.begin_nested():
-            for item, evidence in validated:
+            for item, evidence, old_row in validated:
                 if item.entry_id in snapshot:
                     # 同 entry_id 幂等：只回执，不覆盖（跨用户也走这条，防越权改写）。
-                    results.append({"entry_id": item.entry_id, "idempotent": True, "status": "idempotent"})
+                    results.append({
+                        "entry_id": item.entry_id, "idempotent": True, "status": "idempotent",
+                        "superseded": False,
+                    })
                     continue
                 now = datetime.now(UTC)
                 row = MemoryEntry(
@@ -417,11 +379,26 @@ def write_memory_for_agent(
                     evidence=evidence,
                 ))
                 record_audit(db, user_id, action="memory_written", target=item.entry_id)
+                # #55：同一事务内关闭被纠正的旧行（valid_to + superseded_by + 审计）。
+                # 任一步抛错都会触发下方整批 rollback + 快照复原，不会留半截修正。
+                if old_row is not None:
+                    close_superseded(
+                        db,
+                        user_id=user_id,
+                        old_row=old_row,
+                        new_entry_id=item.entry_id,
+                        batch_key=batch_key,
+                        reason=operation_id or "agent_supersede",
+                        evidence=evidence,
+                    )
                 written += 1
-                results.append({"entry_id": item.entry_id, "status": "ok"})
+                results.append({
+                    "entry_id": item.entry_id, "status": "ok",
+                    "supersedes": item.supersedes or "", "superseded": old_row is not None,
+                })
             db.add(MemoryBatch(batch_hash=batch_key, receipt={
                 "operation_id": operation_id,
-                "entry_ids": [item.entry_id for item, _ in validated],
+                "entry_ids": [item.entry_id for item, _, _ in validated],
                 "written": written,
             }))
             db.flush()
@@ -515,9 +492,13 @@ def list_persons_for_agent(
     user: User = Depends(agent_service_user),
 ):
     """List only live, user-confirmed persons for the on-behalf account."""
-    # B6 用途授权：人物关系属 personalization 用途；未授权不返回任何 person。
-    if not consent.is_granted(str(user.id), "personalization"):
-        return ApiResponse(data=[])
+    # B6 用途授权：人物关系属 personalization 用途；未授权必须显式 403，不能返回
+    # 200 空数组——agent 侧会把 200+[] 当成「确实没有人」，与真实空态同形，
+    # 用户永远看不到「去设置开启」的提示（功能缺陷 #53）。
+    decision = evaluate(consent, str(user.id), "personalization")
+    if decision.enforced and not decision.granted:
+        raise HTTPException(status_code=403, detail={"code": "CONSENT_REQUIRED",
+                                                      "message": "未授权个性化画像用途"})
     rows = person_port.list(str(user.id), limit=limit)
     # person_id 查询参数此前声明却未使用（审判 nail）：传入时只回该人。
     if person_id:
@@ -535,6 +516,7 @@ def update_person_for_agent(
     req: PersonAgentUpdate,
     consent: ConsentPort = Depends(get_consent_port),
     person_port: PersonPort = Depends(get_person_port),
+    persona_port: PersonaPort = Depends(get_persona_port),
     db: Session = Depends(get_db),
     user: User = Depends(agent_service_user),
 ):
@@ -543,13 +525,14 @@ def update_person_for_agent(
     Only explicitly supplied fields move. A name collision is a 409, never a
     silent merge; unknown persons are 404.
     """
-    if not consent.is_granted(str(user.id), "personalization"):
+    # 统一 gate evaluate：SCOPE_STATUS.enforced 参与判定，行为与旧 is_granted 一致。
+    decision = evaluate(consent, str(user.id), "personalization")
+    if decision.enforced and not decision.granted:
         raise HTTPException(status_code=403, detail={"code": "CONSENT_REQUIRED",
                                                       "message": "未授权个性化画像用途"})
     if req.display_name is not None:
-        from app.domain.persona.service import PERSONA_CARDS
-
-        role_card_names = {str(card.display_name).strip() for card in PERSONA_CARDS}
+        # 角色卡目录经 L2 端口读取，不直连 domain.impl
+        role_card_names = {str(card.display_name).strip() for card in persona_port.cards()}
         if req.display_name.strip() in role_card_names:
             raise HTTPException(
                 status_code=409,

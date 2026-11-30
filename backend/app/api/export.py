@@ -31,7 +31,14 @@ from app.api import make_router
 from app.api.deps import get_current_user
 from app.db.models import User
 from app.db.session import get_db
-from app.infra.export import build_export_zip, get_export_port
+# 每类导出上限只从 infra 侧取——唯一定义在 app/infra/export.py:EXPORT_MAX_PER_TYPE，
+# api 层不另抄一份 2000，免得两处漂移。调大它会按条数线性抬高单次响应的内存占用
+# （payload 全在内存里拼完才序列化），改之前必须先估内存，不能只改数字。
+from app.infra.export import (
+    EXPORT_MAX_PER_TYPE,
+    build_export_zip,
+    get_export_port,
+)
 from app.ports.ports_extra import ExportPort
 
 router = make_router(prefix="/api/v1", tags=["export"])
@@ -82,6 +89,11 @@ def export_user_data(
 
     安全：需登录（get_current_user）；数据按当前用户隔离（services 层按 user_id
     过滤）；分块取数 + 每类上限截断（truncated）+ 每用户限流（超限 429）。同步返回。
+
+    为什么保持同步 `def` 而不是改 `async def` + run_in_threadpool（#38 复核结论）：
+    FastAPI 本来就把同步路由丢进线程池跑，事件循环不会被这段读库/打包阻塞；
+    改成 async def 后只有 run_in_threadpool 包住的那一小段下线，其余逻辑（限流、
+    审计提交、响应组装）反而回到事件循环上，纯负收益。故不改，只补截断指引。
     """
     if not _export_allowed(str(user.id)):
         return Response(
@@ -124,6 +136,19 @@ def export_user_data(
         db.rollback()
 
     stamp = time.strftime("%Y%m%d")
+
+    # 截断指引（#38）：truncated 原来只有一个布尔值，用户拿到文件既不知道"是被砍了"，
+    # 也不知道下一步做什么。这里只**追加**一个说明键 truncated_hint，不动任何既有字段名
+    # 与六段结构；导入侧 validate_import_payload 只校验六段存在与类型，未知键被忽略，
+    # 所以对旧版本导入无影响。指引写"带 next_cursor 续拉"而不是"按时间分段"——本接口
+    # 没有时间区间参数，唯一的多页手段就是响应里已有的 next_cursor。
+    if payload.get("truncated"):
+        payload["truncated_hint"] = (
+            f"单次导出每类（内容/事件/纠错/记忆/人物）最多 {EXPORT_MAX_PER_TYPE} 条，"
+            "超出部分已截断（truncated=true）。把本次的 next_cursor 原样带到下一次请求："
+            "GET /api/v1/export?cursor=<next_cursor>，直到 truncated=false 即已拉全。"
+        )
+
     if format == "zip":
         archive, zip_truncated = build_export_zip(payload)
         if zip_truncated:

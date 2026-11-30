@@ -6,6 +6,8 @@
 - 归一化：去空格/全半角/大小写 → 防简单变体绕过
 - 词表：Apache-2.0 开源词库（backend/data/sensitive/，含 LICENSE），按类加载
 - 无词表文件时回退内置最小词表（不阻断系统启动）
+- 词表热更新（#12 · 2026-12-01）：按文件指纹（mtime_ns+size）失效重载，
+  改词表文件不必重启服务
 
 返回：{"pass": bool, "action": "reject"|"mask"|"pass", "reason": str,
        "masked_text": str|None, "matched": [词], "categories": [类]}
@@ -14,8 +16,9 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import unicodedata
-from functools import lru_cache
+from collections.abc import Mapping
 from pathlib import Path
 
 logger = logging.getLogger("yishu.sensitive")
@@ -129,9 +132,57 @@ def _load_word_file(path: Path) -> set[str]:
     return words
 
 
-@lru_cache(maxsize=1)
+# ---------------------------------------------------------------------------
+# 词表缓存（#12 · 2026-12-01）
+#
+# 原实现用 `@lru_cache(maxsize=1)` 缓存词表：**进程活多久缓存就活多久**，
+# 运维改完 `backend/data/sensitive/*.txt` 必须重启整个服务才生效（改文件静默
+# 不生效——最难查的一类配置问题）。
+#
+# 现改为**按文件指纹（mtime_ns + size）失效**：每次取词表先 stat 一遍（几个
+# 小文件，开销 µs 级），指纹变了就重载。无词表文件时仍回退内置最小词表
+# （不阻断启动），这是模块原有承诺。
+#
+# 线程安全：`_CACHE_LOCK` 只保护「读/写缓存句柄」，**构建过程在锁外**——
+# 词表构建要读磁盘，持锁做 IO 会让并发请求排队。两个线程同时重建是安全的
+# （各自构建出内容相同的 dict，后写者覆盖，值一致）。
+#
+# 已知语义边界（刻意保留，不做额外机制）：`add_violation_word` 热加入的词
+# 直接写进缓存里的 set，**词表文件一旦变更就会随重载丢失**——与进程重启
+# 等价，调用方本来就要负责持久化（见该函数 docstring）。
+_CACHE_LOCK = threading.Lock()
+
+
+def _files_stamp(files: Mapping[str, str]) -> tuple[tuple[str, int | None, int | None], ...]:
+    """词表文件指纹：((文件名, mtime_ns, size), ...)；文件缺失记 (name, None, None)
+
+    缺失也要进指纹：文件「从无到有」同样要求重载（否则新建词表文件不生效）。
+    用 st_mtime_ns（纳秒）而非 st_mtime：秒级精度下同一秒内的两次写入会被
+    判成"没变"，测试与快速连续编辑都会踩到。
+    """
+    stamp: list[tuple[str, int | None, int | None]] = []
+    for fname in files:
+        try:
+            st = (_DATA_DIR / fname).stat()
+        except OSError:
+            stamp.append((fname, None, None))
+        else:
+            stamp.append((fname, st.st_mtime_ns, st.st_size))
+    return tuple(stamp)
+
+
+# 缓存句柄：(指纹, 词表)。指纹不一致即视为失效重载。
+_words_cache: tuple[tuple, dict[str, set[str]]] | None = None
+_event_words_cache: tuple[tuple, dict[str, set[str]]] | None = None
+
+
 def _load_words() -> dict[str, set[str]]:
-    """加载全部词表文件（缓存；文件缺失回退内置）"""
+    """加载全部词表文件（按文件指纹缓存；文件缺失回退内置）"""
+    global _words_cache
+    stamp = _files_stamp(_CATEGORY_FILES)
+    cached = _words_cache
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
     result: dict[str, set[str]] = {}
     for fname, cat in _CATEGORY_FILES.items():
         p = _DATA_DIR / fname
@@ -141,19 +192,27 @@ def _load_words() -> dict[str, set[str]]:
             result[cat] = set()
         # 合并内置补充词（开源词库缺的高频词，2026-08-20 实测）
         result[cat] |= set(_FALLBACK_WORDS.get(cat, []))
-    return result
+    with _CACHE_LOCK:
+        _words_cache = (stamp, result)
+        return _words_cache[1]
 
 
-@lru_cache(maxsize=1)
 def _load_event_words() -> dict[str, set[str]]:
-    """加载事件级敏感类别词表（缓存；文件缺失回退内置词）"""
+    """加载事件级敏感类别词表（按文件指纹缓存；文件缺失回退内置词）"""
+    global _event_words_cache
+    stamp = _files_stamp(_EVENT_CATEGORY_FILES)
+    cached = _event_words_cache
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
     result: dict[str, set[str]] = {}
     for fname, cat in _EVENT_CATEGORY_FILES.items():
         p = _DATA_DIR / fname
         words = _load_word_file(p) if p.exists() else set()
         words |= set(_EVENT_FALLBACK_WORDS.get(cat, []))
         result[cat] = words
-    return result
+    with _CACHE_LOCK:
+        _event_words_cache = (stamp, result)
+        return _event_words_cache[1]
 
 
 def add_violation_word(word: str, category: str | None = None, *, hard: bool = False) -> None:

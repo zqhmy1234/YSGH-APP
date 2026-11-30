@@ -201,6 +201,10 @@ def narrative_snapshot_rows(db: Session | None, user_id: str, limit: int = NARRA
     与 `read_snapshot` 的 `narrative`（精简版）同源同过滤条件：active、
     non-forbidden、按 recorded_at 倒序。敏感观察期由 API 层的 consent 闸统一处理，
     这里不重复判定，避免两处口径漂移。
+
+    ``limit`` 由调用方决定（``/memory/agent`` 的 query 参数，1-100）；默认值仍是
+    ``NARRATIVE_LIMIT``，供不需要更多条数的调用方保持旧口径。注意不要用它去改
+    `read_snapshot` 的注入快照条数——那条链路要控制 prompt 长度。
     """
     if db is None:
         return []

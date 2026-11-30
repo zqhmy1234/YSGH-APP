@@ -9,6 +9,8 @@
   --truth-50      50 条真值评测集（research/rag_benchmark/truth_queries_50.json）
   --truth-a       A 批真值（research/truth-data/a/a_v*.json；expected 经 manifest 重映射）
                   ——含 expect_empty 负样本钩子 + 行为层占位 + 跨模态 route 聚合
+  --truth-neg     并入负样本扩充集（45 条，research/truth-data/rag/rag_negative_20261201.json；
+                  #16 把负样本分母从 7 拉到 52，构造规则见文件 _meta）
   --rewrite-check Query 改写层正确率（相对时间→filter 解析 + NER + 显式参数优先）
   --truth-corpus  用 build_truth_corpus.py 生成的采集语料（缺省回退合成 B+C）
 
@@ -69,6 +71,11 @@ GATE = {
 
 # 真值评测独立 collection（采集语料/合成兜底语料专用，避免与生产/合成基准混同）
 TRUTH_COLLECTION = "yishu_benchmark_truth"
+
+# 负样本扩充集（#16 · 2026-12-01）：原 --truth-50 只有 7 条负样本（n 太小，
+# 4 条误召回的 0.5714 既不能判过也不能判不过）。本文件 45 条，构造规则与机器
+# 校验结果都写在文件 _meta 里，合并跑即可把 negative_error_rate 的分母拉到 52。
+TRUTH_NEG_PATH = Path(__file__).resolve().parent.parent / "truth-data" / "rag" / "rag_negative_20261201.json"
 
 
 def _load_json(path: Path) -> dict:
@@ -537,9 +544,24 @@ def _run_truth_eval(args, report: dict) -> dict:
     # 2. 加载真值查询
     queries: list[dict] = []
     sources: list[str] = []
+    negative_meta: dict = {}
     if args.truth_50:
         queries += _load_truth_queries(BENCH_DIR / "truth_queries_50.json")
         sources.append("truth_queries_50")
+    if getattr(args, "truth_neg", False):
+        # 负样本扩充集（#16）：只贡献 expect_empty 的查询，不改动正样本。
+        neg_path = Path(args.truth_neg_path) if getattr(args, "truth_neg_path", "") else TRUTH_NEG_PATH
+        neg_doc = _load_json(neg_path)
+        neg_queries = _load_truth_queries(neg_path)
+        queries += neg_queries
+        sources.append(f"{neg_path.parent.name}/{neg_path.name}")
+        negative_meta = {
+            "file": str(neg_path.relative_to(BENCH_DIR.parent.parent))
+            if neg_path.is_relative_to(BENCH_DIR.parent.parent) else str(neg_path),
+            "n_new": len(neg_queries),
+            "construction_rules": list((neg_doc.get("_meta") or {}).get("construction_rules") or []),
+            "verified": (neg_doc.get("_meta") or {}).get("verified"),
+        }
     if args.truth_a:
         a_dir = BENCH_DIR.parent.parent / "research" / "truth-data" / "a"
         # 2026-10-27：优先用 a_remapped.json —— 它把采集 id 换成
@@ -560,24 +582,28 @@ def _run_truth_eval(args, report: dict) -> dict:
 
     # 3. 跑真值评估
     ranker = _make_ranker(collection=TRUTH_COLLECTION)
-    res = _eval_truth_queries(
-        queries, ranker, corpus_labels, modality_map,
-        collect_details=getattr(args, "details", False),
-    )
+    # 逐条明细常开（#16）：负样本误召回的 id/query/ranked 是归因的唯一证据，
+    # 只放在 --details 后面 ⇒ 报告默认自证不了"哪几条误召回"。明细体积很小
+    # （每条约 10 个 id），只有 --details 才写进报告正文（见下）。
+    res = _eval_truth_queries(queries, ranker, corpus_labels, modality_map, collect_details=True)
     overall = res["overall"]
     hr3 = overall["retrieval"].get("hit_rate@3", 0.0) if overall.get("retrieval") else 0.0
     neg_rate = overall["negative_error_rate"]
+    neg_n = overall["negative_n"]
     # 假绿修复（2026-10-09）：原式 `hr3 >= 阈值 or n_queries == 0` 把「没测到任何查询」
     # 当成 PASS —— 于是 `--truth-a`（数据不足）这类场景会打印「门禁 ✅ PASS」并输出
     # hit_rate@3=0.0，看起来像"过了"。现改为：无可测查询 → gate 置 None（无法判定），
     # 且不计入通过（overall_ok 为 False）。报告里同时保留 n_queries 便于区分两种 0.0。
     n_q = (overall.get("retrieval") or {}).get("n_queries", 0)
     gate_hr = (hr3 >= GATE["hit_rate@3"]) if n_q else None
-    gate_neg = neg_rate <= GATE["negative_error_rate"]
+    # 同类假绿（#16）：neg_total=0 时 neg_rate 恒 0.0 ⇒ 误召回门禁"直接通过"。
+    # 负样本一条都没测到 = 无法判定，不能算通过。
+    gate_neg = (neg_rate <= GATE["negative_error_rate"]) if neg_n else None
     truth_gates = {
         "hit_rate@3": hr3,
         "gate_hit_rate@3": gate_hr,
         "n_queries": n_q,
+        "negative_n": neg_n,
         "negative_error_rate": neg_rate,
         "gate_negative_error_rate": gate_neg,
         "threshold_hit_rate@3": GATE["hit_rate@3"],
@@ -587,10 +613,31 @@ def _run_truth_eval(args, report: dict) -> dict:
     # 否则「同一语料两次跑出不同数字」无法归因。2026-10-23 补 answerability 开关。
     from app.core.config import settings
 
+    # 逐条误召回证据（#16）：报告默认自带，便于直接定位"哪几条、命中什么"
+    neg_fps = [
+        {
+            "id": d.get("id"),
+            "query": d.get("query"),
+            "layer": d.get("layer"),
+            "ranked_top3": (d.get("ranked") or [])[:3],
+        }
+        for d in res.get("details", [])
+        if d.get("kind") == "negative" and d.get("false_positive")
+    ]
+    neg_fp_n = len(neg_fps)
     truth_block = {
         "queries": len(queries), "sources": sources,
         "corpus_size": len(items), "layers": res["layers"],
         "overall": overall, "gates": truth_gates,
+        # 负样本口径自证（#16）：本次的负样本从哪来、多少条、构造规则是什么，
+        # 以及逐条误召回证据——否则"0.5714 是 4/7 还是 4/52"读报告的人分不清。
+        "negative_scope": {
+            "n_negatives": neg_n,
+            "n_false_positives": neg_fp_n,
+            "n_positive_retrieval": n_q,
+            "false_positives": neg_fps,
+            **(negative_meta or {}),
+        },
         "command": " ".join(sys.argv),
         "generated_at": datetime.now().astimezone().isoformat(),
         "settings": {
@@ -626,8 +673,10 @@ def _run_truth_eval(args, report: dict) -> dict:
     report["truth"] = truth_block
     hr_txt = (f"hit_rate@3={hr3}（门禁 ≥{GATE['hit_rate@3']}）" if n_q
               else "hit_rate@3 无法判定（n_queries=0，没有可测查询）")
-    print(f"[truth] 检索 {hr_txt}"
-          f" | 负样本误召回率={neg_rate}（门禁 ≤{GATE['negative_error_rate']}）")
+    neg_txt = (f"负样本误召回率={neg_rate}（{neg_fp_n}/{neg_n}）" if neg_n
+               else "负样本误召回率无法判定（negative_n=0，没有负样本）")
+    print(f"[truth] 检索 {hr_txt} | {neg_txt}"
+          f" | 门禁 ≤{GATE['negative_error_rate']}，target ≤{GATE['negative_target']}")
     for layer, lr in res["layers"].items():
         r = lr.get("retrieval")
         b = lr.get("behavior_acc")
@@ -643,8 +692,9 @@ def _run_truth_eval(args, report: dict) -> dict:
     # 否则返回值可能是 None 而不是 bool，调用方按 exit code 判断时会落到意外分支。
     overall_ok = bool(gate_hr) and bool(gate_neg)
     hr_mark = "⏭️ 无法判定" if gate_hr is None else ("✅" if gate_hr else "❌")
+    neg_mark = "⏭️ 无法判定" if gate_neg is None else ("✅" if gate_neg else "❌")
     print(f"[truth] 门禁: {'✅ PASS' if overall_ok else '❌ FAIL'}"
-          f"（hit_rate@3 {hr_mark} | 负样本误召回 {'✅' if gate_neg else '❌'}）")
+          f"（hit_rate@3 {hr_mark} | 负样本误召回 {neg_mark}）")
     return overall_ok
 
 
@@ -668,6 +718,10 @@ def main() -> None:
                         help="50 条真值评测集（research/rag_benchmark/truth_queries_50.json）")
     parser.add_argument("--truth-a", action="store_true",
                         help="A 批真值（research/truth-data/a/a_v*.json；expected 经 manifest 重映射）")
+    parser.add_argument("--truth-neg", action="store_true",
+                        help="并入负样本扩充集（#16；默认 research/truth-data/rag/rag_negative_20261201.json）")
+    parser.add_argument("--truth-neg-path", default="",
+                        help="自定义负样本集路径（需与 --truth-neg 同用）")
     parser.add_argument("--truth-corpus", action="store_true",
                         help="用 build_truth_corpus.py 生成的采集语料（缺省回退合成 B+C）")
     parser.add_argument("--details", action="store_true",
@@ -688,7 +742,7 @@ def main() -> None:
         if rew["failed"]:
             print(f"  ✗ 失败用例: {[f['case_id'] for f in rew['failed']]}")
 
-    if args.truth_50 or args.truth_a:
+    if args.truth_50 or args.truth_a or args.truth_neg:
         overall_ok = _run_truth_eval(args, report)
         report["overall_pass"] = overall_ok
         _write_report(report, Path(args.out) if args.out else None)

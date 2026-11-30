@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
-from fastapi import Depends
+from fastapi import Depends, Query
 from sqlalchemy.orm import Session
 
 from app.api import make_router
@@ -17,6 +17,7 @@ from app.api.deps import agent_service_user
 from app.db.models import User
 from app.db.session import get_db
 from app.domain.memory import compute_stats, narrative_snapshot_rows, unavailable_snapshot
+from app.domain.trust.consent_gate import evaluate
 from app.infra.consent import get_consent_port
 from app.infra.memory import get_memory_port
 from app.ports.memory import MemoryPort
@@ -68,6 +69,16 @@ def _payload(snapshot, *, stats=None, entries: list[dict] | None = None) -> dict
 
 @router.get("/agent", response_model=ApiResponse[dict], include_in_schema=False)
 def get_memory_for_agent(
+    # #46：entries 与 narrative 快照的条数此前被写死（read model 恒定 5 条），
+    # 而 agent 工具 `get_recent_memories` 的 limit 上限是 100 —— 两层口径对不上，
+    # 调用方要 100 条实际只拿到 5 条。这里把上限显式开放到与工具层一致；
+    # `read_snapshot()`（每轮注入的 narrative 快照）仍固定 NARRATIVE_LIMIT=5，
+    # 避免单轮 prompt 无条件变长。
+    #
+    # 默认值保持 5（历史口径）：不传 limit 的调用方是 save_memory 的判重预检
+    # 与 get_memory_stats，把默认值抬到 20 会扩大前缀判重的命中面，属于另一类
+    # 行为变化。要更多条数的调用方必须显式传 1-100。
+    limit: int = Query(5, ge=1, le=100, description="entries 返回条数上限（1-100，默认 5）"),
     db: Session = Depends(get_db),
     consent: ConsentPort = Depends(get_consent_port),
     memory: MemoryPort = Depends(get_memory_port),
@@ -76,14 +87,16 @@ def get_memory_for_agent(
     """One snapshot per turn, three honest states; no user id in the query."""
     # B6 用途授权：叙事记忆属 personalization 用途。默认不勾 ⇒ 未授权时只回
     # unavailable 快照，不泄露画像/叙事原文（与 profile/agent/digest 同口径）。
-    if not consent.is_granted(str(user.id), "personalization"):
+    # 走统一 gate evaluate：SCOPE_STATUS.enforced 参与判定，不再只读 is_granted。
+    decision = evaluate(consent, str(user.id), "personalization")
+    if decision.enforced and not decision.granted:
         return ApiResponse(data=_payload(unavailable_snapshot(
             user.id, note="consent_not_granted:personalization"
         )))
     try:
         snapshot = memory.read(str(user.id))
         stats = compute_stats(db, str(user.id))
-        entries = narrative_snapshot_rows(db, str(user.id))
+        entries = narrative_snapshot_rows(db, str(user.id), limit=limit)
     except Exception as exc:  # noqa: BLE001 —— storage failure must be visible, not an empty list
         snapshot = unavailable_snapshot(user.id, note=f"store_error:{type(exc).__name__}")
         stats = None

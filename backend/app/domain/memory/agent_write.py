@@ -111,6 +111,9 @@ def batch_hash_for(req: Any, user_id: str) -> str:
                     "category": e.category or "",
                     "mood": e.mood or "",
                     "topics": sorted(str(t) for t in (e.topics or [])),
+                    # #55：supersedes 改变"关哪条旧行"这一副作用，必须进幂等键，
+                    # 否则同 entry_id 换了纠正目标会被旧批次回执当成重试吞掉。
+                    "supersedes": getattr(e, "supersedes", "") or "",
                 }
                 for e in req.entries
             ],
@@ -118,6 +121,63 @@ def batch_hash_for(req: Any, user_id: str) -> str:
     return hashlib.sha256(
         json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
     ).hexdigest()
+
+
+def supersede_rejection_reason(db: Any, user_id: str, item: Any) -> str:
+    """校验 ``supersedes``（要关闭的旧条目）是否可关；通过返回空串。
+
+    #55：纠正旧记忆必须在**同一个事务**里"写新行 + 关旧行"。旧 id 不存在 /
+    不属于本人 / 已经关闭，都必须显式拒绝整笔写入——静默成功会让用户以为
+    改好了，实际旧事实还活着（或压根没这条记忆）。
+    """
+    old_id = str(getattr(item, "supersedes", "") or "").strip()
+    if not old_id:
+        return ""
+    if old_id == item.entry_id:
+        return "supersedes_self"
+    if not ENTRY_ID_RE.match(old_id):
+        return "invalid_supersedes"
+    from app.db.models.memory import MemoryEntry
+
+    row = db.get(MemoryEntry, old_id)
+    if row is None:
+        return "supersedes_not_found"
+    if str(row.user_id) != str(user_id):
+        return "supersedes_foreign_entry"
+    if row.valid_to is not None:
+        return "supersedes_already_closed"
+    return ""
+
+
+def close_superseded(
+    db: Any,
+    *,
+    user_id: str,
+    old_row: Any,
+    new_entry_id: str,
+    batch_key: str,
+    reason: str,
+    evidence: list[dict],
+) -> None:
+    """关闭被纠正的旧行（valid_to + superseded_by）并留审计。
+
+    只在调用方已开启的事务内调用；本函数不 commit，失败由外层整批回滚。
+    口径与 ``DELETE /memory/agent/{entry_id}`` 的软删保持一致：物理行保留，
+    ``superseded_by`` 记新条目，correction + change log 各写一条。
+    """
+    from app.db.models.memory import MemoryChangeLog, MemoryCorrection
+
+    old_row.valid_to = datetime.now(UTC).date()
+    old_row.superseded_by = new_entry_id
+    db.add(MemoryCorrection(
+        user_id=user_id, target_type="entry", target_id=old_row.entry_id,
+        field="text", value=new_entry_id, reason="agent_supersede",
+    ))
+    db.add(MemoryChangeLog(
+        user_id=user_id, batch_hash=batch_key, entry_id=old_row.entry_id,
+        op="supersede", before=str(old_row.text or "")[:2000], after=new_entry_id,
+        reason=reason, evidence=evidence or list(old_row.evidence or []),
+    ))
 
 
 def restore_snapshot(db: Any, snapshot: dict[str, dict]) -> None:
@@ -229,7 +289,9 @@ def update_summaries(
 __all__ = [
     "ENTRY_ID_RE",
     "batch_hash_for",
+    "close_superseded",
     "restore_snapshot",
+    "supersede_rejection_reason",
     "update_summaries",
     "valid_evidence",
 ]

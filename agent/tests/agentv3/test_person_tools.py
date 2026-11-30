@@ -148,6 +148,24 @@ def test_list_tool_403_gives_empty_items_and_hint(monkeypatch):
     assert out == {"items": [], "suppressed": "未授权，去设置开启 personalization"}
 
 
+def test_list_tool_unauthorized_and_truly_empty_are_distinguishable(monkeypatch):
+    """#53 回归：未授权(403) → suppressed 非空；正常空(200 []) → suppressed 为空。
+
+    后端 ``GET /persons/agent`` 未授权已改为 403（此前 200+[]），这条锁住
+    agent 侧不再把「没授权」和「确实没人」当成同一种输出。
+    """
+    error = bc.BackendUnavailable("http_403:/api/v1/persons/agent", kind="http", status_code=403)
+    monkeypatch.setattr(pt, "get_backend_client", lambda: _FakeClient(error=error))
+    unauthorized = _invoke(pt.list_persons, {})
+    assert unauthorized["items"] == []
+    assert unauthorized["suppressed"] != ""
+
+    empty = _FakeClient(response=bc.BackendResponse(200, []))
+    monkeypatch.setattr(pt, "get_backend_client", lambda: empty)
+    truly_empty = _invoke(pt.list_persons, {})
+    assert truly_empty == {"items": [], "suppressed": ""}
+
+
 def test_record_tool_403_gives_rejected_and_hint(monkeypatch):
     error = bc.BackendUnavailable("http_403:/api/v1/persons/agent", kind="http", status_code=403)
     monkeypatch.setattr(pt, "get_backend_client", lambda: _FakeClient(error=error))
@@ -265,6 +283,6 @@ def test_two_tools_registered_in_single_source():
     from agents.agent import _TOOL_LIST
 
     names = [getattr(item, "name", "") for item in _TOOL_LIST()]
-    assert len(names) == 16  # D1 find_file 14→15；C2 export_knowledge_collections 15→16
+    assert len(names) == 18  # #50/#20 纳入后 16→18；person 两工具仍在末尾
     assert "list_persons" in names
     assert "record_person" in names

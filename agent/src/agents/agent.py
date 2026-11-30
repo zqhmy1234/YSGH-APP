@@ -25,6 +25,8 @@ from lingqu_chat_model import active_model_info, build_model, reset_gateway_cach
 from storage.memory.memory_saver import get_memory_saver
 
 # 工具导入
+from tools.event_tools import list_recent_events
+from tools.favorite_tools import search_favorites
 from tools.file_tools import find_file
 from tools.memory_tools import (
     delete_memory,
@@ -169,6 +171,12 @@ def _TOOL_LIST() -> list:
     拍板重新纳入本清单（15→16）。sp 已同步宣传导出路由，避免"宣传了但模型
     调不到"的缺口。历史背景：2026-10-06 曾因 Coze 依赖必然失败而摘除；该
     根因已随 C2 契约改造消失。
+
+    **2026-12-01 更新（16→18）**：补两个能力缺口——`search_favorites`（搜 App 侧
+    `contents.extra.favorite_at` 收藏，与 knowledge_collections 是两个域）与
+    `list_recent_events`（把 event_id 暴露给 agent，回答"上次那趟旅行"）。
+    两工具插在 find_file 之后、person 两工具之前，保持「新增工具在末尾」的
+    历史顺序断言只落在 person 两工具上。
     """
     return [
         # ── 记忆域（设计内：F1/F2 的对话侧承载）──
@@ -190,6 +198,10 @@ def _TOOL_LIST() -> list:
         fetch_url_content,
         # ── 找回原件（D1，2026-11-27）：只回卡片元数据，不读文件字节进上下文 ──
         find_file,
+        # ── #50 App 收藏检索（2026-12-01）：contents.extra.favorite_at，≠ knowledge_collections ──
+        search_favorites,
+        # ── #20 事件定位（2026-12-01）：只回 event_id/标题/时间/条数，供"上次那趟旅行" ──
+        list_recent_events,
         # ── 人际关系（第25项新增；英文工具名 + 中文参数值，写前由 sp 复述确认）──
         list_persons,
         record_person,

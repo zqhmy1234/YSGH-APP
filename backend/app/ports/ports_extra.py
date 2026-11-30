@@ -1,7 +1,8 @@
-"""The remaining L2 protocols: ingest(deprecated)/consent/vault/lifecycle/export/eval.
-(timeline + persona 已独立为 ports/timeline.py / ports/persona.py；经 ports/__init__.py 导出。)
+"""The remaining L2 protocols: ingest(deprecated)/consent/vault/lifecycle/export.
+(timeline + persona 已独立为 ports/timeline.py / ports/persona.py；经 ports/__init__.py 导出。
+ EvalPort 已于 2026-12-01 删除——零实现零消费方，不留死协议。)
 
-They are declared here as one frozen contract file so the 15-port count has a
+They are declared here as one frozen contract file so the port count has a
 single place to audit. Implementations appear only when the corresponding
 domain task lands; calling an unimplemented port is an explicit
 ``PortUnavailable``, never a fake success.
@@ -206,7 +207,6 @@ class ExportPort(Protocol):
 
 # PersonaPort 已独立到 ports/persona.py（2026-11-25 切片 11），请从 ports/__init__.py 或新模块导入。
 
-
-@runtime_checkable
-class EvalPort(Protocol):
-    def run(self, dataset: str) -> Literal["pass", "warn", "fail", "unavailable"]: ...
+# EvalPort 已删除（2026-12-01）：原契约 run(dataset)->pass/warn/fail/unavailable
+# 全仓零实现、零调用方，只被 ports/__init__.py re-export。留着一个永远无法
+# 满足的协议等于假契约，按「不留死协议」直接移除；真要做评测请另立有消费方的契约。

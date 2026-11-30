@@ -7,7 +7,7 @@
   4. url_fetch_tools 不再有 _export_unavailable_reason 死代码 / Coze 过时注释
   5. read_skill 本会话去重；skill_catalog lru_cache；重试轮不注入 inject_skills
   6. C2 新契约：export_markdown 只发 {scope, collection_ids}，本地不拼 Markdown
-  7. sp 路由补全（find_file / 导出 / 关联 / skill 渐进披露），tools 数组 16 项逐项同序
+  7. sp 路由补全（find_file / 导出 / 关联 / skill 渐进披露），tools 数组 18 项逐项同序
   8. sp 宣传的每个工具名都必须在运行时可调用（防"宣传了调不到"）
 """
 
@@ -202,7 +202,8 @@ def test_skill_catalog_is_lru_cached(skill_dir) -> None:
         a = skills.skill_catalog()
         b = skills.skill_catalog()
         assert a == b
-        assert calls["n"] == 5, f"期望 5 次读盘，实际 {calls['n']}"
+        expected = len(skills.ALLOWED_SKILLS)
+        assert calls["n"] == expected, f"期望每个技能读 1 次盘（{expected} 次），实际 {calls['n']}"
     finally:
         monkeypatch_target._parse_skill = original
         skills.skill_catalog.cache_clear()
@@ -281,7 +282,7 @@ def test_sp_has_all_new_routes_and_tools_unchanged() -> None:
     # 过时口径必须消失
     assert "该工具只认旧编号" not in sp
     assert "| 要把收藏和记忆关联 | 不做 |" not in sp
-    # tools 数组逐项同序，共 16 项（C2 导出纳入后），find_file 在位
+    # tools 数组逐项同序，共 18 项（2026-12-01 补 search_favorites / list_recent_events），find_file 在位
     expected = [
         "save_memory",
         "search_memories",
@@ -297,15 +298,17 @@ def test_sp_has_all_new_routes_and_tools_unchanged() -> None:
         "export_knowledge_collections",
         "fetch_url_content",
         "find_file",
+        "search_favorites",
+        "list_recent_events",
         "list_persons",
         "record_person",
     ]
     assert cfg["tools"] == expected
-    assert len(cfg["tools"]) == 16
+    assert len(cfg["tools"]) == 18
 
 
 def test_every_new_tool_named_in_sp_is_callable_at_runtime() -> None:
-    """sp 宣传的每个工具都必须真能被模型调到：_TOOL_LIST（16）或 read_skill 挂载（+1）。"""
+    """sp 宣传的每个工具都必须真能被模型调到：_TOOL_LIST（18）或 read_skill 挂载（+1）。"""
     from agents.agent import _TOOL_LIST
     from agents.skills import read_skill
 
@@ -314,11 +317,13 @@ def test_every_new_tool_named_in_sp_is_callable_at_runtime() -> None:
         "find_file",
         "export_knowledge_collections",
         "link_memory_to_collection",
+        "search_favorites",
+        "list_recent_events",
         "read_skill",
     ):
         assert name in runtime_names, f"sp 宣传了 {name}，但运行时工具清单里没有"
     assert "[*tools, read_skill]" in AGENT_PY.read_text(encoding="utf-8")
-    assert len(_TOOL_LIST()) == 16
+    assert len(_TOOL_LIST()) == 18
 
 
 # ── 差距 6 补充：G2 实际契约（空收藏 = 422 + details.status=empty）──────

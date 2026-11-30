@@ -5,6 +5,8 @@ URL 补全、游标/DTO 转换、两种响应形态）留在 L3 api/events.py。
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 from fastapi import Depends
 from sqlalchemy.orm import Session
 
@@ -37,10 +39,11 @@ class DbTimelineAdapter:
         pending: bool = False,
         limit: int = 20,
         cursor: str | None = None,
+        since: datetime | None = None,
     ) -> TimelinePageData:
         events, has_more = get_timeline_page(
             self._db, user_id, level=level, status=status,
-            pending=pending, limit=limit, cursor=cursor,
+            pending=pending, limit=limit, cursor=cursor, since=since,
         )
         return TimelinePageData(events=tuple(_to_view(e) for e in events), has_more=has_more)
 

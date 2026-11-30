@@ -19,6 +19,9 @@ import pytest
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 AGENT_FILE_MODULE = BACKEND_ROOT / "app" / "api" / "contents" / "agent_file.py"
+# 2026-12-01（#50 拆模块）：App 收藏检索从 agent_file.py 搬到 agent_favorites.py，
+# 原因是 agent_file.py 已到 590 行、再加端点会越过结构棘轮 600 行阈值。
+AGENT_FAVORITES_MODULE = BACKEND_ROOT / "app" / "api" / "contents" / "agent_favorites.py"
 HELPERS_MODULE = BACKEND_ROOT / "app" / "services" / "file_cards.py"
 
 FAKE_USER = "22222222-2222-4222-8222-222222222222"
@@ -538,3 +541,88 @@ def test_linked_schemas_expose_ids_and_titles() -> None:
     )
     assert col_out.linked_memories[0].memory_id == "m_abcdef123456"
     assert mem_out.linked_collections[0].title == "洱海攻略"
+
+
+# ══════════════ 10. #14 文件正文 include_text（默认仍不外发）══════════════
+@pytest.mark.unit
+def test_project_text_truncates_and_never_fakes_empty_success() -> None:
+    """正文投影：4000 字截断 + 原文长度如实上报；没正文返回 empty，不是空串。"""
+    from app.ports.file_cards import TEXT_MAX_CHARS, project_text
+
+    assert TEXT_MAX_CHARS == 4000, "单份文件上下文预算变动必须同步注释与文档"
+    out = project_text("字" * 5000)
+    assert len(out["text"]) == TEXT_MAX_CHARS
+    assert out["text_chars"] == 5000
+    assert out["truncated"] is True
+    assert out["text_status"] == "ok"
+
+    exact = project_text("字" * 4000)
+    assert exact["truncated"] is False
+
+    empty = project_text("  \n ")
+    assert empty["text"] is None and empty["text_status"] == "empty"
+    assert empty["text_chars"] == 0 and empty["truncated"] is False
+    assert project_text(None)["text_status"] == "empty"
+
+
+@pytest.mark.unit
+def test_text_mode_limits_are_bounded() -> None:
+    """一次最多 3 份 × 4000 字，防止"全部文件正文"一次性进上下文。"""
+    from app.ports.file_cards import TEXT_MAX_CHARS, TEXT_MODE_MAX_ITEMS
+
+    assert TEXT_MODE_MAX_ITEMS == 3
+    assert TEXT_MAX_CHARS * TEXT_MODE_MAX_ITEMS <= 12_000
+
+
+@pytest.mark.unit
+def test_include_text_is_opt_in_and_defaults_off() -> None:
+    """默认响应不得带正文：schema 的正文四字段默认 None/False。"""
+    from app.schemas.agent_file import AgentFileCard
+
+    card = AgentFileCard(content_id="11111111-1111-4111-8111-111111111111")
+    assert card.text is None and card.text_status is None
+    assert card.truncated is None and card.text_chars is None
+
+    tree = ast.parse(AGENT_FILE_MODULE.read_text(encoding="utf-8"))
+    fn = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "agent_find_file"
+    )
+    args = {a.arg for a in fn.args.args + fn.args.kwonlyargs}
+    assert "include_text" in args
+
+
+# ══════════════ 11. #50 App 收藏检索（≠ knowledge_collections）════════════
+@pytest.mark.unit
+def test_favorite_snippet_is_single_line_and_bounded() -> None:
+    """收藏摘要必须折叠空白并截断，不能把整篇正文带进搜索结果。"""
+    from app.ports.file_cards import FAVORITE_SNIPPET_CHARS, summarize_text
+
+    assert FAVORITE_SNIPPET_CHARS == 200
+    out = summarize_text("洱海 骑行\n\n" + "字" * 1000)
+    assert "\n" not in out
+    assert len(out) == FAVORITE_SNIPPET_CHARS
+    assert summarize_text(None) == ""
+
+
+@pytest.mark.unit
+def test_app_favorite_search_route_is_agent_only() -> None:
+    """新端点必须：挂 agent 鉴权、不进 OpenAPI、只读 GET。"""
+    tree = ast.parse(AGENT_FAVORITES_MODULE.read_text(encoding="utf-8"))
+    fn = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "agent_search_favorites"
+    )
+    dec = fn.decorator_list[0]
+    assert isinstance(dec, ast.Call) and dec.args[0].value == "/agent/favorites"
+    assert dec.func.attr == "get"
+    keywords = {kw.arg: kw.value for kw in dec.keywords}
+    assert keywords["include_in_schema"].value is False
+    defaults = [ast.unparse(d) for d in fn.args.defaults]
+    assert any("agent_service_user" in d for d in defaults)
+    # 参数只有 query/limit，不接受 user_id（归属只能来自服务间身份）
+    params = {a.arg for a in fn.args.args}
+    assert "query" in params and "limit" in params
+    assert "user_id" not in params

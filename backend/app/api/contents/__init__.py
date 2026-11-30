@@ -730,6 +730,9 @@ from app.api.contents.agent_file import (  # noqa: E402, F401 —— T2 服务�
     agent_find_file,
     agent_link_collection_memory,
 )
+from app.api.contents.agent_favorites import (  # noqa: E402, F401 —— #50 App 收藏检索
+    agent_search_favorites,  # noqa: E402, F401
+)
 from app.api.contents.file_upload import upload_file  # noqa: E402, F401 —— D1 多类型收件
 from app.api.contents.favorites import favorites_router  # noqa: E402, F401
 from app.api.contents.profile_sensitive import profile_sensitive_router  # noqa: E402, F401

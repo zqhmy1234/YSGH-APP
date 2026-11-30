@@ -724,16 +724,20 @@ def test_nail_person_api_must_honor_consent_gate(b5env, case):
     没有任何 is_granted(..., "personalization") 调用，而同文件 :65 的 digest
     和 app/api/memory.py:49 的记忆快照都做了 B6 闸。用户撤回个性化授权后，
     Agent 仍可枚举/新建该用户的人物关系——B6 授权被旁路。
-    产品应有行为：未授权时 list 返回空/unavailable，create 被拒。
+    产品应有行为：未授权时 list 返回 403（显式未授权，不与「确实没人」同形），
+    create 被拒。
     """
     db, user, uid = b5env
     _person(db, uid, "不该泄露的家人")
     c = _agent_client(user)
     if case == "list":
         r = c.get("/api/v1/persons/agent")
-        assert _body(r) == [], (
-            f"未授权时 person 列表泄露 {len(_body(r))} 条（agent_profile.py:158-166 无 consent 闸）"
+        # 2026-12-01：#53 未授权由 200+[] 改为 403——agent 侧才能区分「没授权」
+        # 与「确实没人」（后者才是 200+[]，suppressed 为空）。
+        assert r.status_code == 403, (
+            f"未授权时 person 列表应 403，实际 HTTP {r.status_code} / {_body(r)}"
         )
+        assert r.json()["detail"]["code"] == "CONSENT_REQUIRED"
     else:
         r = c.post("/api/v1/persons/agent", json={
             "idempotency_key": "consent-denied-1", "display_name": "未授权创建",

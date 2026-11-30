@@ -8,7 +8,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class AgentFileCard(BaseModel):
-    """文件卡片所需元数据（客户端渲染可点开的卡片；Agent 不读字节）。"""
+    """文件卡片所需元数据（客户端渲染可点开的卡片；Agent 不读字节）。
+
+    #14（2026-12-01）：默认**不含正文**；只有请求显式 include_text=True 时才带
+    text/text_chars/truncated/text_status 四个字段，且正文按 4000 字截断。
+    """
 
     content_id: str
     file_name: str | None = None
@@ -20,6 +24,20 @@ class AgentFileCard(BaseModel):
     preview_url: str | None = None
     download_url: str | None = None
     download_only: bool = False
+    # 以下四项仅在 include_text=True 时出现（None = 本次没请求正文）
+    text: str | None = None
+    text_chars: int | None = None
+    truncated: bool | None = None
+    # ok=拿到正文 / empty=没抽到正文 / blocked_sensitive=敏感内容，正文不外发
+    text_status: str | None = None
+
+
+class AgentFavoritesOut(BaseModel):
+    """#50：App 侧收藏（contents.extra.favorite_at）搜索结果，不是 knowledge_collections。"""
+
+    query: str = ""
+    total: int = 0
+    items: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AgentFileResult(BaseModel):
