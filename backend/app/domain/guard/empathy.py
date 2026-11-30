@@ -109,10 +109,19 @@ def _has_addressee(user_text: str, reply_text: str) -> bool:
         return True
     if any(k in user_text and k in reply_text for k in _KINSHIP):
         return True
+    # 2026-11-30：整词匹配会被"我"字挡掉——用户说"我妈住院了"、回复说"妈住院了"，
+    # `_KINSHIP` 里的"妈妈"两处都不成立，于是把**最该表扬的复述**判成没点名。
+    # 改看人物核心字（妈/爸/孩子…）在两边是否同时出现。
+    if any(h in user_text and h in reply_text for h in _PERSON_HINTS):
+        return True
     # 话题关键词：用户原话里 2-4 字片段在回复中复现（排除停用词）
     for seg in re.findall(r"[\u4e00-\u9fff]{2,4}", user_text or ""):
         if seg in _NAME_STOPWORDS or seg not in reply_text:
             continue
+        return True
+    # 2026-11-30：整段复述但没写"你"的回复（第三人称式回应）也算点名——
+    # 只要它引用了用户话里的实义内容（≥3 个实字重合），就是在说这件事。
+    if len(_content_chars(user_text) & _content_chars(reply_text)) >= 3:
         return True
     return False
 
@@ -153,14 +162,34 @@ def _name_axis_applicable(user_text: str) -> bool:
     return _empathy_axes_applicable(user_text) or _mentions_person(user_text)
 
 
+#: 判定"是否真的提到对方说的东西"时排除的高频虚字。
+#: 这些字几乎在任何回复里都会出现，算进重合度等于白送分。
+_STOP_CHARS = frozenset(
+    "的了在是我你他她它这那有就都也很还吗呢吧啊么和与跟把被给对从到说个不没要会能可先再才又"
+    # 时间字单独排除：否则「记好了。今天早点休息。」会因为撞上"今/天/点"三个时间字
+    # 被算作"引用了他的经历"，把纯确认句放过去（2026-11-30 实测踩到）。
+    "今昨明早晚点分秒周年月日"
+)
+
+
+def _content_chars(text: str) -> set[str]:
+    """取一段话里的实义汉字（去掉高频虚字）。"""
+    return {c for c in re.findall(r"[\u4e00-\u9fff]", text or "") if c not in _STOP_CHARS}
+
+
 def _has_acknowledgement(user_text: str, reply_text: str) -> bool:
     """acknowledge 轴：感受复述 / 意义承认 / 经历引用，任一命中即通过。"""
     if any(w in user_text and w in reply_text for w in _EMOTION_WORDS):
         return True
     if any(p in reply_text for p in _ACK_PHRASES):
         return True
-    core = (user_text or "")[:12]
-    return any(seg in reply_text for seg in re.findall(r"[\u4e00-\u9fff]{2,4}", core) if seg not in _NAME_STOPWORDS)
+    # 2026-11-30：原来只比对「用户前 12 字的 2–4 字片段」，中文分词边界一变就落空：
+    # 用户"昨天去看了海，风很大"、回复"风大的海边是另一种味道"（明明接住了），
+    # 因为"海边"≠"了海"被判 acknowledge:no_ack。改看**实字重合度**：
+    # 回复里出现了用户话中至少 3 个不同的实义汉字，就算引用了他的经历。
+    # 阈值取 3 而不是 2：像"记好了"这种只撞上"了"的确认句仍需重写。
+    shared = _content_chars(user_text) & _content_chars(reply_text)
+    return len(shared) >= 3
 
 
 def check_empathy(

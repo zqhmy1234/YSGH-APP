@@ -117,7 +117,16 @@ class LingquGateway:
             )
             started = time.monotonic()
             try:
-                reply = self._engine.complete(profile, model_request, credential)
+                # 内层：DeepSeek 思考模式偶发要求回传上一轮 reasoning_content；官方 litellm
+                # 镜像在多轮工具循环里会丢掉它（2026-11-30 实测，未能稳定复现）。这类失败
+                # 没有产出任何内容，且每次请求都从完整历史重建 ⇒ 原样重发一次，无副作用。
+                try:
+                    reply = self._engine.complete(profile, model_request, credential)
+                except Exception as _first:  # noqa: BLE001
+                    if "reasoning_content" not in str(_first):
+                        raise
+                    logger.warning("llm reasoning 丢失，重试一次 purpose=%s", request.purpose)
+                    reply = self._engine.complete(profile, model_request, credential)
             except Exception as exc:  # noqa: BLE001 - normalized below
                 error = exc if isinstance(exc, LingquError) else _classify_unknown(exc)
                 last_error = error

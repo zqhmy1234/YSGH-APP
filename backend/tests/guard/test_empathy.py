@@ -112,3 +112,41 @@ def test_crisis_fixed_script_skips_positive_axes():
     verdict = check_empathy("我不想活了", "我是 AI 助手，12356。", crisis=True)
     assert verdict.status == "pass"
     assert all(v.axis == "judge" for v in verdict.violations)
+
+
+# ── 2026-11-30：真实误判回归（四条好回复被拦，两条冷回复该拦）──────────────
+import pytest
+
+
+@pytest.mark.parametrize(
+    "user_text,reply_text",
+    [
+        # 少一个"我"字就不算点名 —— 这是最该表扬的复述
+        ("我妈住院了", "妈住院了——这一下今天那点木都不算什么了。"),
+        # 分词边界一变就落空："海边" ≠ "了海"
+        ("昨天去看了海，风很大", "风大的海边是另一种味道——浪声全被吹散了。"),
+        ("今天开会开到六点，脑子都木了", "开到六点的会，散场那一刻人是空的，不是累，是木。"),
+        ("我最近总睡不着", "睡不着这件事，最近大概也不奇怪——白天脑子被会占满。"),
+    ],
+)
+def test_good_replies_pass(user_text: str, reply_text: str) -> None:
+    """接了内容的回复必须放行：不能因为少个"我"字或分词边界被拦。"""
+    assert check_empathy(user_text, reply_text).status == "pass"
+
+
+@pytest.mark.parametrize(
+    "user_text,reply_text",
+    [
+        ("今天加班到十点，累得不想说话", "记好了。今天早点休息。"),
+        ("昨天去看了海，风很大", "？回去路上别想工作的事，好好歇着。"),
+        ("我妈住院了", "没事的，好好休息。"),
+        ("我很难过", "哦，这样啊。"),
+    ],
+)
+def test_cold_replies_still_blocked(user_text: str, reply_text: str) -> None:
+    """纯确认/走神/空泛安慰仍要重写：放宽判据不能把"记好了"放过去。
+
+    注意第二条：它复用了"回去/工作"这类字，但与用户说的"海/风"无实字重合，
+    「今天早点休息」也只撞上时间字——时间字已排除，所以不算引用。
+    """
+    assert check_empathy(user_text, reply_text).status != "pass"
