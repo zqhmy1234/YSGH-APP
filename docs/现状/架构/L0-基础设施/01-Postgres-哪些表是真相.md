@@ -14,6 +14,8 @@
 | 模型里的表名 | **50** | `backend/app/db/models/*.py` 中 `__tablename__` 去重 |
 | 库内实际表 | **51** | `information_schema.tables`，多出的是 `alembic_version` |
 
+**两套口径别混**：11-25 基线里的「ORM 32 表 = Alembic 32 表」指当时的核心业务表；现在按 `__tablename__` 去重是 **50**，库内 **51**（含 `alembic_version`）。说“表数对上了”必须带口径。
+
 两个数字不一样时，先怀疑“镜像模型”（`models/memory_agent.py` 里为 schema 对齐而写的模型），不要直接当成“有表没建”。
 
 ## 四类表，四种命运
