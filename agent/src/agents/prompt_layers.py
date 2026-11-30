@@ -1,7 +1,6 @@
 """Prompt assembly: static base + typed dynamic blocks, one authority ladder.
 
 设计依据：
-  · docs/harness/档1_提示词精简_20261126.md（原五段层序）
   · 忆述动态注入实现预研_20261128.md（PromptContext / PromptBlock / 权威四档）
 
 层序（低 priority 在前）：

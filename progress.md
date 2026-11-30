@@ -1005,7 +1005,7 @@ ShareSheet（须真机验"保存到相册"）。
 
 ## 2026-11-23 LiteLLM 网关接入：Lingqu 默认模型迁移 + 20 场真实对话
 
-- 接手 `docs/handoff-20261123-litellm-gateway.md`，不重做已完成的服务器部署；本机服务端/网关均无可用 SSH 凭据，未修改服务器 .env、未轮换 Key、未重启服务。
+- 接手上一轮网关落地（交接件已随 harness 清理删除，内容见 git 历史），不重做已完成的服务器部署；未修改服务器 .env、未轮换 Key、未重启服务。
 - Lingqu 目录迁移到 `2026-11-23.2`：默认 `deepseek/deepseek-v4.1-flash`（上游 `deepseek/deepseek-flash`），修正 context window 为官方 `/models` 返回值 1,048,576；保留 `deepseek-v4-flash` 网关别名仅兼容旧调用方。
 - 修复公司网关接线：设置 `COMPANY_LLM_BASE_URL` 时 LiteLLM 使用 `openai/<model>`，直连厂商仍使用 `deepseek/`、`dashscope/` 等目录前缀；新增回归断言。
 - DeepSeek V4.1 会先输出隐藏 reasoning：`max_tokens≤128` 可只拿到 reasoning、正文为空。Lingqu 统一加 **256 tokens 下限**，probe 从 64 提到 256；实测 256 有正文。

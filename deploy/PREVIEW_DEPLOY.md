@@ -2,7 +2,8 @@
 
 > 适用范围：Agent 工具集 D1 `find_file` 的文件卡片预览 —— Office 文档（doc/docx/xls/xlsx/ppt/pptx/csv）
 > 经 headless LibreOffice 异步转成 PDF/HTML 派生件，供客户端卡片渲染。
-> 权威需求来源：`docs/harness/Agent工具集_逐项承诺与测试方案_v2_20261127.md` §D1（274–329 行）。
+> 需求口径：`find_file` 返回文件卡片（文件名/大小/时间）与可渲染的派生件；Office 文档预览异步转 PDF/HTML，
+> 转不出来时降级为原文件下载，不阻塞检索。
 > 资源依据：`docs/服务器规格核算_20260921.md` §0/§2/§7。
 >
 > **状态：本机无 docker / 无 soffice，以下命令均未在本机实测**；语法已用 `yaml.safe_load` 与

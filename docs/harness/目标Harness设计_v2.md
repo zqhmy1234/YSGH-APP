@@ -570,7 +570,6 @@ agent 侧 `search_memories` 负责生成 alternates 并组装请求；backend �
 | 路径 | 作用 |
 | --- | --- |
 | `docs/harness/目标Harness设计_v2.md` | 本文，目标口径文档 |
-| `docs/harness/开发计划_多Agent协作.md` | 执行层：P0–P6 阶段、35 条 WBS、4 开发 Agent + 4 审判 Agent 分工与门禁 |
 | `docs/harness/业务域卡外功能清单.md` | B1–B9 之外的功能清单、语音归属、F4 与 B5 修正链的区别 |
 | `docs/harness/完整功能清单.md` | 完整功能清单（已纳入 B1–B9 + 未纳入单列），一行一个 |
 | `docs/harness/assets/目标Harness架构_v2.svg` | 架构图 |
