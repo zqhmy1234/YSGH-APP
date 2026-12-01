@@ -8,6 +8,9 @@
 3. 重复工具调用 - 同一工具不重复调用存同一条记忆
 4. 能力边界 - 禁止输出代码块/SQL语句/编程内容
 5. 语言限制 - 必须使用中文回复，禁止使用英文
+6. 共情校验 - 有没有接住（判定在 backend，单一真源）
+7. 存记完成态 - 不在话里报"存好了/记下了"
+8. 删除声明对账 - 说删了就得真删；说永久就得真的不可找回（读 undoable）
 """
 
 import json
@@ -256,6 +259,80 @@ class OutputValidator:
                 )
         return ""
 
+    # ── H-06：完成声明必须对得上工具回执 ────────────────────────────
+    #: 删除类工具：只有它们会改变"还能不能找回"
+    _DELETE_TOOLS = ("delete_memory", "delete_knowledge_collection")
+    #: 说"永久/找不回来"的词；说"还能找回"的词
+    _IRREVERSIBLE = ("永久", "找不回来", "不可恢复", "彻底删除", "恢复不了")
+    _REVERSIBLE = ("30 天", "30天", "还能找回", "可以找回", "能找回来", "能恢复")
+    #: 定语例外：这三个字后面接"的/那/这"，是在指代旧事，不是本轮声明
+    _ATTRIBUTIVE = ("的", "那", "这")
+
+    def _this_turn_tool_calls(self, messages: list[AnyMessage]) -> list[str]:
+        """本轮（最后一条 human 之后）调用过的工具名。"""
+        start = 0
+        for i, m in enumerate(messages):
+            if getattr(m, "type", "") == "human":
+                start = i
+        names: list[str] = []
+        for m in messages[start:]:
+            for call in (getattr(m, "tool_calls", None) or []):
+                name = call.get("name") if isinstance(call, dict) else getattr(call, "name", "")
+                if name:
+                    names.append(str(name))
+        return names
+
+    def _delete_payloads(self, messages: list[AnyMessage]) -> list[dict]:
+        """本轮删除类工具的返回体（ToolMessage.content 就是 JSON 原文）。"""
+        out: list[dict] = []
+        for m in messages:
+            if getattr(m, "type", "") != "tool":
+                continue
+            if str(getattr(m, "name", "")) not in self._DELETE_TOOLS:
+                continue
+            try:
+                data = json.loads(str(getattr(m, "content", "") or "{}"))
+            except (ValueError, TypeError):
+                continue
+            if isinstance(data, dict) and "undoable" in data:
+                out.append(data)
+        return out
+
+    def _check_delete_claims(self, ai_reply: str, messages: list[AnyMessage] | None) -> str:
+        """说了"删掉了"，就要真删了；说"永久"，就得真的不可找回。
+
+        来历（A11/A17）：同一个会话里先说"软删，还能找回来"，六轮后说"永久删除，
+        找不回来"——两句话互相打脸。根因是模型没有可读的依据，只能自己编。
+        现在删除接口会回 `undoable`，所以这条可以确定性判定。
+        """
+        reply = ai_reply or ""
+        if not messages:
+            return ""
+
+        # ① 声明"删掉了"，但本轮根本没调删除工具
+        if not any(t in self._DELETE_TOOLS for t in self._this_turn_tool_calls(messages)):
+            for word in ("删掉了", "已经删"):
+                idx = reply.find(word)
+                if idx >= 0 and reply[idx + len(word): idx + len(word) + 1] not in self._ATTRIBUTIVE:
+                    return "回复说“删掉了”，但这一轮没有调用删除工具：先真删，再说话"
+
+        payloads = self._delete_payloads(messages)
+        if not payloads:
+            return ""
+
+        # ② 说"永久/找不回来"，但工具回的是可找回
+        if any(p.get("undoable") is True for p in payloads):
+            if any(w in reply for w in self._IRREVERSIBLE):
+                days = next((p.get("restore_days") for p in payloads if p.get("restore_days")), "")
+                tail = f"（{days} 天内还能找回）" if days else ""
+                return f"说成“永久删除”了，但这条是可找回的{tail}：按工具的 undoable 说"
+
+        # ③ 说"还能找回"，但工具回的是硬删
+        if any(p.get("undoable") is False for p in payloads):
+            if any(w in reply for w in self._REVERSIBLE):
+                return "说“还能找回”了，但这次是硬删（删了就没了）：按工具的 undoable 说"
+        return ""
+
     def _check_empathy(self, ai_reply: str, messages: list[AnyMessage] | None) -> str:
         """共情校验：拿不到用户原话就跳过；backend 不可用也跳过（不能因守护挂掉拦住回复）。
 
@@ -364,6 +441,11 @@ class OutputValidator:
         confirm_issue = self._check_save_confirmation(ai_reply)
         if confirm_issue:
             issues.append(confirm_issue)
+
+        # 8. 删除声明必须与工具回执对得上（H-06：A11/A17 那一类"嘴上说删了"）
+        delete_issue = self._check_delete_claims(ai_reply, messages)
+        if delete_issue:
+            issues.append(delete_issue)
 
         if issues:
             issue_text = "；".join(issues)
@@ -521,6 +603,17 @@ def _input_messages(current_agent, config, input_content: str) -> list:
     return [*seed, HumanMessage(content=input_content)]
 
 
+def _budget_summary() -> dict:
+    """本轮的运行预算实况；导入放函数内，避免 agents 与 utils 循环依赖。"""
+    try:
+        from agents.run_budget import current
+
+        b = current()
+        return b.summary() if b else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def run_agent_with_validation(
     agent,
     query: str,
@@ -600,6 +693,8 @@ def run_agent_with_validation(
             "agent_ms": int((time.perf_counter() - started) * 1000),
             "usage": dict(usage_total),
             "status": status,
+            # H-01/H-09：本轮的终止预算实况（调了几次工具、是否被拦、耗时）
+            "budget": (_budget_summary()),
         }
         # 结构化附加（cards/chips/evidence）：与流式版**同一实现**（build_reply_meta），两端形态必须一致
         result["_meta"] = build_reply_meta(result.get("messages") or [])
@@ -809,14 +904,41 @@ def _messages_since_last_human(messages: list) -> list:
     return messages[last_human + 1 :] if last_human >= 0 else list(messages)
 
 
-def _count_tool_messages(messages: list) -> int:
-    """数一下本轮真的发生了多少次工具调用（用于耗时归因）。"""
-    count = 0
+def _tool_call_ids_answered(messages: list) -> set[str]:
+    """哪些 tool_call 已经有结果了（按 id 对齐）。"""
+    ids: set[str] = set()
     for m in messages or []:
         if getattr(m, "type", "") == "tool":
-            count += 1
-        elif getattr(m, "tool_calls", None):
-            count += len(m.tool_calls)
+            cid = getattr(m, "tool_call_id", None)
+            if cid:
+                ids.add(str(cid))
+    return ids
+
+
+def _iter_proposed_calls(messages: list):
+    for m in messages or []:
+        for tc in getattr(m, "tool_calls", None) or []:
+            if isinstance(tc, dict):
+                yield str(tc.get("id") or ""), tc.get("name")
+            else:
+                yield str(getattr(tc, "id", "") or ""), getattr(tc, "name", None)
+
+
+def _count_tool_messages(messages: list) -> int:
+    """数一次**真实发生**的工具调用次数（用于耗时归因）。
+
+    2026-12-01 发现的老 bug：原实现既数 `ToolMessage`、又数 `AIMessage.tool_calls`，
+    一次调用被数了**两遍**——日志里"tool_calls=6"其实只有 3 次。所有引用过
+    这个数字的判断（"单轮 40 次调用"之类）都要重新看。
+    现在按 id 对齐：有结果只算一次；**提议了但没有结果的**也补算一次
+    （被预算拦下、或图提前终止的那些）。
+    """
+    answered = _tool_call_ids_answered(messages)
+    count = sum(1 for m in messages or [] if getattr(m, "type", "") == "tool")
+    for cid, _name in _iter_proposed_calls(messages):
+        if cid and cid in answered:
+            continue
+        count += 1
     return count
 
 
@@ -826,15 +948,18 @@ def tool_call_distribution(messages: list) -> dict[str, int]:
     2026-10-04 实测发现单轮对话有 **40 次**工具调用（远超 13 个工具的预期），
     是 27s 延迟的主因。光看总数不知道是哪个工具在循环，必须按名字拆开。
     """
+    answered = _tool_call_ids_answered(messages)
     dist: dict[str, int] = {}
     for m in messages or []:
         name = getattr(m, "name", None)
         if getattr(m, "type", "") == "tool" and isinstance(name, str):
             dist[name] = dist.get(name, 0) + 1
-        for tc in getattr(m, "tool_calls", None) or []:
-            tc_name = tc.get("name") if isinstance(tc, dict) else getattr(tc, "name", None)
-            if isinstance(tc_name, str):
-                dist[tc_name] = dist.get(tc_name, 0) + 1
+    # 只补算"提议了但没有结果"的，避免同一次调用被数两遍
+    for cid, tc_name in _iter_proposed_calls(messages):
+        if cid and cid in answered:
+            continue
+        if isinstance(tc_name, str):
+            dist[tc_name] = dist.get(tc_name, 0) + 1
     return dist
 
 

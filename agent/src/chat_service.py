@@ -102,6 +102,28 @@ def _is_production() -> bool:
     return is_production()
 
 
+def _model_name() -> str:
+    """本轮用的模型名（只用于日志，不暴露给用户）。"""
+    try:
+        from lingqu_chat_model import active_model_info
+
+        return str(active_model_info().get("model") or "")
+    except Exception:  # noqa: BLE001 —— 取不到就不记，不影响对话
+        return ""
+
+
+def _ctx_prompt_fp() -> str:
+    """本轮装配出的 prompt 指纹（由 prompt_layers 写进请求上下文）。"""
+    try:
+        from yishu.context import request_context
+
+        ctx = request_context.get()
+        extra = getattr(ctx, "extra", None) or {}
+        return str(extra.get("assembly_fp") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _agent_summary_fields(summary: dict) -> dict:
     """把 agent 运行时摘要摊平成可安全入日志的标量字段。
 
@@ -689,6 +711,10 @@ def chat(req: ChatRequest, x_agent_token: str | None = Header(default=None)) -> 
             validator_status=diag.get("status"),
             agent_ms=diag.get("agent_ms"),
             usage=diag.get("usage"),
+            # H-04：一轮能还原——用的哪个模型、装配出的 prompt 是哪一版
+            model=_model_name(),
+            assembly_fp=_ctx_prompt_fp(),
+            budget=(diag.get("budget") or {}),
         )
         meta = result.get("_meta") if isinstance(result, dict) else None
         reply = _normalize_reply(result)

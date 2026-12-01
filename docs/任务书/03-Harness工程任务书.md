@@ -17,6 +17,28 @@
 
 ---
 
+
+---
+
+## 进度（2026-12-01 夜，第一批）
+
+| 编号 | 状态 | 落地位置 |
+|---|---|---|
+| **H-01** 六项终止 | **部分完成**：墙钟 / 工具次数 / 同签名重复 已生效；步数沿用 `recursion_limit`；**token 暂时做不了**（网关不回 usage） | `agents/run_budget.py` + `agent.py` 中间件 |
+| **H-07** 失败四类 | **完成**：arg / transient / permission / unknown，各类话术不同 | `run_budget.classify_failure` + 中间件回灌 |
+| **H-06** 完成声明对账 | **完成（删除域）**：说"删掉了"必须真调删除工具；说"永久"必须 `undoable=false` | `OutputValidator._check_delete_claims` |
+| **H-04** Trace 补齐 | **完成**：`assembly_fp` + 每块字数 + `model` + `budget` 进日志 | `prompt_layers` · `chat_service` |
+| H-02 预算前置 | 部分（"执行前判断"已做；"预留收尾额度"未做） | 同上 |
+| H-08 大结果落库 | 未开始 | — |
+| H-09 指标 | 部分（长度分布 / 块大小已进日志；token 统计被网关挡住） | — |
+| H-10 灰度回滚 | 未开始 | — |
+
+**这一批顺手抓到的两个老 bug**：
+
+1. 工具调用次数**一直被数了两遍**（`_count_tool_messages` 同时数 ToolMessage 与 AIMessage.tool_calls）。日志里"tool_calls=6"其实只有 3 次——所有引用过这个数字的判断都要重看。
+2. 我自己第一版把运行预算放在独立 ContextVar 里，LangGraph 丢线程池时被复制，计数回不到主线程（日志 `budget.tool_calls=2` 而实际 4 次）。改成挂在请求上下文对象上才准。
+
+
 ## 一、完全体长什么样
 
 一次对话在系统里是这样跑完的：

@@ -1,0 +1,209 @@
+"""单轮运行预算与终止条件（任务书 03 · H-01）+ 工具失败分类（H-07）。
+
+为什么要有这个模块
+------------------
+现在只有 `AGENT_RECURSION_LIMIT=10`。它只能防"无限循环"，防不了三件事：
+  ① 跑了 9 步、什么都没干成、还烧了 3 万 token；
+  ② 同一个工具同样的参数反复试；
+  ③ 用户等了 40 秒，最后收到一个报错。
+
+所以这里把"终止条件"从一根绳变成六项，并且在**工具执行之前**判断——
+等花完了再停，等于把半句话留给用户。
+
+六项里砍掉了"费用预算"（单轮成本以分为单位，是 coding agent 的指标），
+换成"单轮最长 60 秒"，那是用户真正能感知的那一项。
+
+状态放在 ContextVar 里：一个请求一份预算，并发请求互不影响。
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import time
+from dataclasses import dataclass, field
+
+# ── 默认值（都可用环境变量覆盖，便于灰度与压测）──────────────────────
+DEFAULT_DEADLINE_S = 60.0        # 单轮墙钟上限
+DEFAULT_MAX_TOOL_CALLS = 12      # 单轮工具调用总次数
+DEFAULT_MAX_REPEAT = 2           # 同签名（同名同参）允许次数；第 3 次即停
+
+# 失败四类（H-07）：参数可纠正 / 瞬时重试 / 权限拒绝 / 需人工
+FAIL_ARG = "arg"
+FAIL_TRANSIENT = "transient"
+FAIL_PERMISSION = "permission"
+FAIL_UNKNOWN = "unknown"
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+@dataclass
+class RunBudget:
+    started: float = field(default_factory=time.monotonic)
+    deadline_s: float = DEFAULT_DEADLINE_S
+    max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
+    max_repeat: int = DEFAULT_MAX_REPEAT
+    tool_calls: int = 0
+    repeat_streak: int = 0
+    last_signature: str = ""
+    stop_reason: str = ""
+    tool_dist: dict[str, int] = field(default_factory=dict)
+    failures: dict[str, int] = field(default_factory=dict)
+
+    # ── 判定 ──────────────────────────────────────────────────
+    def elapsed(self) -> float:
+        return time.monotonic() - self.started
+
+    def check(self, tool: str, args: object) -> str:
+        """执行**之前**调用。返回非空字符串 = 不要执行，直接把这句话回给模型。"""
+        if self.stop_reason:
+            return self.stop_reason
+        if self.elapsed() > self.deadline_s:
+            self.stop_reason = (
+                f"这一轮已经超过 {int(self.deadline_s)} 秒了。别再调工具，"
+                f"用已有信息把话说完；没做完就直说没做完。"
+            )
+            return self.stop_reason
+        if self.tool_calls >= self.max_tool_calls:
+            self.stop_reason = (
+                f"这一轮工具已经调了 {self.tool_calls} 次。别再调，"
+                f"用已有信息回答；不够就告诉他这次只做到哪一步。"
+            )
+            return self.stop_reason
+
+        sig = signature(tool, args)
+        if sig == self.last_signature:
+            self.repeat_streak += 1
+        else:
+            self.last_signature = sig
+            self.repeat_streak = 1
+        if self.repeat_streak > self.max_repeat:
+            self.stop_reason = (
+                f"你已经用同样的参数调过 {tool} {self.max_repeat} 次了，结果不会变。"
+                f"换个做法，或者直接告诉他这次没成。"
+            )
+            return self.stop_reason
+        return ""
+
+    def record(self, tool: str) -> None:
+        """执行之后调用（无论成功失败）。"""
+        self.tool_calls += 1
+        self.tool_dist[tool] = self.tool_dist.get(tool, 0) + 1
+
+    def record_failure(self, kind: str) -> None:
+        self.failures[kind] = self.failures.get(kind, 0) + 1
+
+    def summary(self) -> dict:
+        return {
+            "tool_calls": self.tool_calls,
+            "elapsed_ms": int(self.elapsed() * 1000),
+            "repeat_streak": self.repeat_streak,
+            "stopped": self.stop_reason[:60],
+            "tool_dist": dict(self.tool_dist),
+            "failures": dict(self.failures),
+        }
+
+
+def signature(tool: str, args: object) -> str:
+    """同名同参的指纹。只取摘要，不落参数值（隐私纪律同 observability）。"""
+    raw = f"{tool}|{args!r}"
+    return f"{tool}:{hashlib.sha1(raw.encode('utf-8', 'ignore')).hexdigest()[:12]}"
+
+
+# ── 存放位置：挂在请求上下文上，而不是单独的 ContextVar ──────────────
+# 2026-12-01 实测踩过的坑：一开始用独立 ContextVar 存预算，结果
+# `budget.tool_calls=2` 而实际调了 4 次——LangGraph 把节点丢进线程池，
+# ContextVar 被**复制**到子线程，子线程里的 `record()` 改的是副本，
+# 回不到主线程。改成"对象挂在 request_context.extra 上"：ContextVar 复制的是
+# **引用**，改对象字段处处可见。
+_FALLBACK = RunBudget()
+
+
+def start_run() -> RunBudget:
+    """每轮开头重置。参数从环境变量读，便于按环境调。"""
+    global _FALLBACK
+    b = RunBudget(
+        deadline_s=_env_float("AGENT_RUN_DEADLINE_S", DEFAULT_DEADLINE_S),
+        max_tool_calls=_env_int("AGENT_MAX_TOOL_CALLS", DEFAULT_MAX_TOOL_CALLS),
+        max_repeat=_env_int("AGENT_MAX_REPEAT_CALL", DEFAULT_MAX_REPEAT),
+    )
+    try:
+        from yishu.context import request_context
+
+        ctx = request_context.get()
+        if ctx is not None and isinstance(getattr(ctx, "extra", None), dict):
+            ctx.extra["run_budget"] = b
+            return b
+    except Exception:  # noqa: BLE001 —— 没有上下文时退回模块级实例（测试/脚本）
+        pass
+    _FALLBACK = b
+    return b
+
+
+def current() -> RunBudget | None:
+    try:
+        from yishu.context import request_context
+
+        ctx = request_context.get()
+        b = (getattr(ctx, "extra", None) or {}).get("run_budget") if ctx else None
+        if isinstance(b, RunBudget):
+            return b
+    except Exception:  # noqa: BLE001
+        pass
+    return _FALLBACK
+
+
+def reset() -> None:
+    """清空（测试用）。"""
+    global _FALLBACK
+    _FALLBACK = RunBudget()
+    try:
+        from yishu.context import request_context
+
+        ctx = request_context.get()
+        if ctx is not None and isinstance(getattr(ctx, "extra", None), dict):
+            ctx.extra.pop("run_budget", None)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ── H-07：失败分四类 ──────────────────────────────────────────────
+#: 判定顺序有意义：先看权限（最确定），再看参数（可纠正），再看瞬时。
+_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (FAIL_PERMISSION, ("403", "权限", "未授权", "forbidden", "consent_required", "不属于当前用户")),
+    (FAIL_ARG, ("422", "参数", "invalid", "missing", "required", "schema", "类型", "枚举")),
+    (FAIL_TRANSIENT, ("timeout", "timed out", "429", "503", "unavailable", "connection", "transient")),
+)
+
+
+def classify_failure(text: str, exc_type: str = "") -> str:
+    """把工具失败归到四类之一。只看返回文本与异常类型，**不读隐私内容**。"""
+    blob = f"{text} {exc_type}".lower()
+    for kind, needles in _HINTS:
+        if any(n.lower() in blob for n in needles):
+            return kind
+    return FAIL_UNKNOWN
+
+
+#: 四类各自的回灌话术：告诉模型"下一步该做什么"，不是只说"失败了"。
+REPLY = {
+    FAIL_ARG: "参数不对（{tool}）。看一下必填项和类型，改对再试一次。",
+    FAIL_TRANSIENT: "这次没连上（{tool}）。可以再试一次；还不行就跟他说稍后再试。",
+    FAIL_PERMISSION: "没权限（{tool}）。别换别的工具绕，直接告诉他去设置里开一下。",
+    FAIL_UNKNOWN: "这个错处理不了（{tool} / {exc}）。先告诉他这次没成，别反复试。",
+}
+
+
+def failure_reply(kind: str, tool: str, exc_type: str = "") -> str:
+    return REPLY.get(kind, REPLY[FAIL_UNKNOWN]).format(tool=tool, exc=exc_type or "未知")

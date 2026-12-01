@@ -17,6 +17,7 @@ from langgraph.graph import MessagesState
 from langgraph.graph.message import add_messages
 
 from agents.prompt_layers import PromptAssembler, PromptPersonaView
+from agents import run_budget
 from agents.skills import read_skill, reset_read_skills
 
 # 唯一模型出口（设计 v2 §3.5）：`build_model()` 按 AGENT_LLM_BACKEND 决定走
@@ -133,6 +134,19 @@ def handle_tool_errors(request, handler):
     except Exception:  # noqa: BLE001,S110 —— 取名字失败不能连带影响主流程
         pass
 
+    # ── H-01：执行**之前**判预算 ────────────────────────────────
+    # 等花完了再停，等于把半句话留给用户；所以先看还能不能调。
+    b = run_budget.current()
+    _args_now = (request.tool_call or {}).get("args") or {}
+    if b is not None:
+        blocked = b.check(tool_name, _args_now)
+        if blocked:
+            from yishu.observability import log_event
+
+            log_event("tool_blocked_by_budget", level=logging.WARNING,
+                      tool=tool_name, reason=blocked[:60])
+            return ToolMessage(content=blocked, tool_call_id=request.tool_call["id"])
+
     started = time.perf_counter()
     try:
         result = handler(request)
@@ -171,6 +185,23 @@ def handle_tool_errors(request, handler):
     # 工具失败在日志里完全不可见，只表现为 LLM 反复重试直到撞递归上限。
     # 因此必须从返回值里识别这层包装，否则这类故障永远查不出来。
     is_error = "Error invoking tool" in result_text or "操作遇到问题" in result_text
+    if b is not None:
+        b.record(tool_name)
+
+    # ── H-07：失败分四类，回灌的话术跟着变 ─────────────────────
+    # 原来一律回「请检查入参后重试」：参数错、没权限、网络抖、真出故障
+    # 收到同一句话，模型只能瞎试，用户听到的永远是"服务不可用"。
+    failure_kind = ""
+    if is_error:
+        failure_kind = run_budget.classify_failure(result_text)
+        if b is not None:
+            b.record_failure(failure_kind)
+        result = ToolMessage(
+            content=run_budget.failure_reply(failure_kind, tool_name),
+            tool_call_id=getattr(result, "tool_call_id", None) or request.tool_call["id"],
+        )
+        result_text = str(result)
+
     log_event(
         "tool_failed" if is_error else "tool_done",
         level=logging.ERROR if is_error else logging.INFO,
@@ -182,6 +213,7 @@ def handle_tool_errors(request, handler):
         # 错误摘要截到 200 字：足够看出"哪类错"（参数校验/DB/权限），又不至于把
         # 整段入参回显进日志。
         err_head=result_text[-200:].replace("\n", " ") if is_error else "",
+        failure_kind=failure_kind,
         # 默认空。排查"工具到底返回了什么"时才设 AGENT_DEBUG_TOOL_RESULT=1——
         # 隐私纪律要求默认不落内容，但这一个开关的缺失曾让"空 ToolMessage"
         # 这类事实无法确认，只能靠 result_len 反推。
@@ -493,6 +525,8 @@ def _prepare_run(user_id: str, ctx):
     # 每轮开头清空"本轮已读 skill"集合（ContextVar 并发隔离）：避免上一轮读过
     # 的技能在下一轮被误判为"已读"而拿不到正文。
     reset_read_skills()
+    # 单轮预算（H-01）：每轮一份，含墙钟 / 工具次数 / 同签名重复
+    run_budget.start_run()
 
     # 对话上下文隔离：优先用调用方给的 thread_id（run_agent HTTP 入口传的是
     # 会话 id），缺省才退回 user_id。
