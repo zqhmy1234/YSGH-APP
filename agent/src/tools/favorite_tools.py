@@ -90,7 +90,7 @@ def search_favorites(query: str = "", limit: int = 20) -> str:
                 "success": True,
                 "favorites": [],
                 "total": 0,
-                "message": "已确认没有匹配的 App 收藏；如实告诉用户没收藏过/没匹配上，不要编造",
+                "message": "这个用户名下没有匹配的 App 收藏，可以如实说没收藏过/没匹配上",
             },
             ensure_ascii=False,
         )

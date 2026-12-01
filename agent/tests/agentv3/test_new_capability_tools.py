@@ -117,7 +117,8 @@ def test_list_recent_events_empty_is_honest(monkeypatch) -> None:
     # 原来断言 success=False，会把"没事件"和"服务坏了"混成一类。
     assert out["status"] == "empty"
     assert out["success"] is True
-    assert "不要编造" in out["message"]
+    # D-003：消息说"是什么状态"，不再用"不要编造"去堵（那句话已收敛到 sp 与 file_tools 一处）
+    assert "没有事件" in out["message"]
 
 
 def test_list_recent_events_clamps_bounds(monkeypatch) -> None:

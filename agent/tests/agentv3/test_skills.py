@@ -48,7 +48,10 @@ def test_read_skill_is_whitelisted_and_path_safe() -> None:
     from agents.skills import read_skill_body
 
     body = read_skill_body("record-person")
-    assert "复述" in body and "点头" in body
+    # 2026-12-01 口径变更（规范 §6.4 D1）：记人不再"先复述等点头"，改成直接写。
+    # 原断言锁的是"复述+点头"，与产品决定相反，故改为锁新口径。
+    assert "先记，不用问" in body
+    assert "第三人的敏感信息" in body      # 例外仍在：敏感/推断要先问
     for bad in ("../../etc/passwd", "__init__", "no-such-skill", ""):
         with pytest.raises(ValueError):
             read_skill_body(bad)

@@ -46,8 +46,9 @@ def _project_events(raw_items: Any) -> list[dict[str, Any]]:
 
 @tool
 def list_recent_events(days: int = 30, limit: int = 20) -> str:
-    """列出用户最近的事件（应用按时间/地点/内容聚合出的"一趟旅行""一场聚会"）。
-    用之前先 `read_skill('recall-events')`：怎么从口语时间落到事件，再决定是否展开。
+    """列出用户最近的事件（应用按时间/地点/内容归成的"一趟旅行""一场聚会"）。
+    用户用的是口语线索（「上个月那趟」「那天」「去年生日」）而不是具体日期时，
+    先 `read_skill('recall-events')`——里面有把口语落到某个事件的步骤与停手条件。
 
     什么时候用：用户用**口语指代过去的一段经历**时先用它定位——
     「上次那趟旅行」「那天拍的照片」「我上个月去大理那次」。
@@ -95,10 +96,10 @@ def list_recent_events(days: int = 30, limit: int = 20) -> str:
                 "events": [],
                 "days": data.get("days", days),
                 "total": 0,
+                # D-003：说清"是什么状态"，不用"不要编"去堵。状态本身就是答案。
                 "message": (
-                    "已确认这段时间没有事件；如实告诉用户，不要编造一趟旅行或一次聚会。"
-                    "最多把 days 放大一次再试，仍为空就停——不要改用 find_file / "
-                    "search_memories 继续硬找（会撞递归上限，整轮作废）。"
+                    "这段时间确实没有事件。可以把 days 放大一档再试一次；"
+                    "第二次还是空就告诉他没找到，问一句大概月份或同行的人。"
                 ),
             },
             ensure_ascii=False,
@@ -111,7 +112,7 @@ def list_recent_events(days: int = 30, limit: int = 20) -> str:
             "days": data.get("days", days),
             "total": len(events),
             "message": (
-                "这些是应用聚合出的事件（只有标题/时间/条数）。"
+                "这些是应用归成的事件（只有标题/时间/条数）。"
                 "要回答「那天怎么样」需按 event_id 再看事件项；"
                 "status=draft 表示还没确认，转述时留余地。"
             ),

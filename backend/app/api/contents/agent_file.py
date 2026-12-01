@@ -41,6 +41,7 @@ from app.api.contents.serializers import router
 from app.api.deps import agent_service_user
 from app.core.config import settings
 from app.core.errors import ERR_AUTH_001, ERR_CONTENT_005, ERR_CONTENT_010, ERR_FILE_001, ApiError
+from app.domain.memory.undo import PERMANENT_UNDO_PAYLOAD
 from app.db.models import CollectionMemoryLink, Content, KnowledgeCollection, MemoryEntry, User
 from app.db.session import get_db
 from app.infra.query_helpers import alive_clause
@@ -577,7 +578,12 @@ def agent_delete_collection(
         "collection_delete", str(user.id), request, collection_id=collection_id,
         result="success", request_id=_request_id(request),
     )
-    return ApiResponse(data=CollectionDeleteOut(collection_id=collection_id, deleted=True))
+    # 硬删：不可找回。字段照样给，和记忆删除保持同一形状（D-018）
+    return ApiResponse(data=CollectionDeleteOut(
+        collection_id=collection_id, deleted=True,
+        undoable=PERMANENT_UNDO_PAYLOAD["undoable"],
+        restore_days=PERMANENT_UNDO_PAYLOAD["restore_days"],
+    ))
 
 
 # ── exports/ 生命周期（差距 5）────────────────────────────────────────────

@@ -377,7 +377,7 @@ class OutputValidator:
         """检查回复中是否包含禁展示字段"""
         for pattern, field_name in FORBIDDEN_PATTERNS:
             if re.search(pattern, text):
-                return f"回复中不应展示{field_name}，请移除该字段"
+                return f"请把回复里的{field_name}去掉，换成用户看得懂的标题或时间"
         return ""
 
     def _check_category(self, text: str) -> str:
@@ -440,7 +440,9 @@ class OutputValidator:
         words = ENGLISH_WORD_PATTERN.findall(text_without_urls.lower())
         non_whitelisted = [w for w in words if w not in ENGLISH_WHITELIST]
         if non_whitelisted:
-            return "回复中包含英文内容，违反语言限制。必须使用中文回复，禁止使用英文。请用中文重新组织回复。"
+            # 给模型的重写指令用正向表述：说"要什么"，不说"禁止什么"。
+            # 原来写"禁止使用英文"，等于把"英文"这个词又强调一遍。
+            return "这段回复里夹了英文，请用中文重写一遍；人名、产品名这类专有名词照原样保留。"
         return ""
 
 

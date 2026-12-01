@@ -134,6 +134,9 @@ def fetch_url_content(url: str) -> str:
 @tool
 def delete_knowledge_collection(collection_id: int) -> str:
     """永久删除一条收藏（硬删，不可恢复，只删本人的）。
+
+    和 `delete_memory` 相反：那边是软删、能找回。所以对收藏**不要使用**「以后还能找回」
+    「30 天内」这类词；依据返回值里的 `undoable=false` 说话。
     Args:
         collection_id: 必填整数，只能来自 search_knowledge_collections。
 
@@ -147,7 +150,18 @@ def delete_knowledge_collection(collection_id: int) -> str:
         response = get_backend_client().delete_collection(collection_id=int(collection_id))
         data = response.data if isinstance(response.data, dict) else {}
         if data.get("deleted"):
-            return json.dumps({"success": True, "message": f"收藏 {collection_id} 已删除"}, ensure_ascii=False)
+            # D-018：收藏是硬删。和记忆删除回同一组字段，模型不用记两套口径。
+            return json.dumps(
+                {
+                    "success": True,
+                    "status": "ok",
+                    "undoable": bool(data.get("undoable", False)),
+                    "restore_days": data.get("restore_days", 0),
+                    "restore_until": data.get("restore_until"),
+                    "message": f"收藏 {collection_id} 已永久删除，找不回来",
+                },
+                ensure_ascii=False,
+            )
         return json.dumps({"success": False, "message": f"未找到ID为 {collection_id} 的收藏"}, ensure_ascii=False)
     except (BackendUnavailable, BackendContractError):
         logger.warning("收藏删除端点不可用", exc_info=True)

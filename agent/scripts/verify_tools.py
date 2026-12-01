@@ -44,6 +44,8 @@ from tools.favorite_tools import search_favorites  # noqa: E402
 from tools.file_tools import find_file  # noqa: E402
 
 results: list[tuple[str, str, str]] = []
+# D-021：把每个工具的**返回原文**录下来，供离线回放做结构契约检查
+PAYLOADS: dict[str, object] = {}
 
 
 def run(name: str, fn, /, **kw):
@@ -54,6 +56,7 @@ def run(name: str, fn, /, **kw):
         raw = target(**kw)
         data = json.loads(raw) if isinstance(raw, str) and raw.strip().startswith("{") else raw
         if isinstance(data, dict):
+            PAYLOADS[name.split("(")[0]] = data
             # list_persons 这类老工具只回 items/suppressed、没有 status 字段：
             # 按条数补一个可读状态，别在汇总里显示成 "?"（"?" 会被误读成未知故障）。
             if data.get("status"):
@@ -77,6 +80,7 @@ def run(name: str, fn, /, **kw):
             results.append((name, str(status), extra.strip()))
             print(f"[OK ] {name:34s} status={status}{(' ' + extra) if extra else ''}")
         else:
+            PAYLOADS.setdefault(name.split("(")[0], {"raw": str(raw)[:400]})
             results.append((name, "raw", str(raw)[:40]))
             print(f"[OK ] {name:34s} (非 JSON 返回) {str(raw)[:60]}")
         return data
@@ -150,6 +154,14 @@ if (p1 or {}).get("person_id"):
 
 if cid:
     run("delete_knowledge_collection", delete_knowledge_collection, collection_id=int(cid))
+
+# D-021：录下来给离线回放用。结构契约检查（check_tool_result）读的就是这份文件。
+rec = os.environ.get("VRECORD", "")
+if rec:
+    import pathlib as _p
+    _p.Path(rec).parent.mkdir(parents=True, exist_ok=True)
+    _p.Path(rec).write_text(json.dumps(PAYLOADS, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"工具返回已录制：{rec}（{len(PAYLOADS)} 个工具）")
 
 print("-" * 78)
 bad = [r for r in results if r[1] in {"EXC", "rejected", "unavailable", "?"}]

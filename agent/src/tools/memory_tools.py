@@ -789,10 +789,11 @@ def save_memory(
     supersedes: str = "",
 ) -> str:
     """存一条记忆到账本（按消息与内容算幂等，同一句不会重复写）。
-    写之前先 `read_skill('record-memory')` 读字段规则（什么时候算一条、evidence 怎么给）。
-    **如果用户是在纠正旧记忆**（说"记错了/其实是/改成"）：必须先
-    `read_skill('revise-memory')`，然后用 `supersedes=旧 entry_id` **一次写完新的并关掉旧的**；
-    不要直接再存一条，否则两条矛盾的事实会并存。
+    要写一条记忆时（也就是调本工具时），先 `read_skill('record-memory')`——
+    里面有两件容易做错的事：分类/证据怎么填，以及**存完不要在话里复述"记下了"**
+    （应用会另外弹确认，复述等于说两遍）。
+    用户在纠正旧记忆（说「记错了」「其实是」「改成」）时，走 `read_skill('revise-memory')` 的流程：
+    带 `supersedes=旧 entry_id` 一次写完新的并关掉旧的——这样只留一条事实，不会两条并存。
     什么时候用：对方在讲自己的经历、想法、情绪、计划、反思。
     什么时候不用：外来的文章/帖子/截图 → 用 save_knowledge_collection。
 
@@ -1117,7 +1118,7 @@ def search_memories(
         gap = list(data.get("gaps") or [])
     hint = ""
     if status == "partial":
-        hint = "只召回到了部分记忆（有通道缺口），请诚实说明「记得不太全」，不要编造。"
+        hint = "只召回到了部分记忆（有通道缺口），说「记得不太全」就行。"
     elif data.get("clarify"):
         hint = f"查询较模糊，请先向用户澄清：{data.get('clarify')}"
     elif status == "empty":
@@ -1262,8 +1263,8 @@ def get_recent_memories(days: int = 7, limit: int = 20) -> str:
 def get_memory_stats() -> str:
     """看账本计数：总条数、各层计数、最早与最近时间，以及分类/情绪/主题汇总。
 
-    用户问"我都记了什么/一共多少条/都存了些什么"时，先用 `read_skill('review-memory')`
-    确认该走计数、近期还是检索三条路里的哪条，再决定调哪个工具。
+    用户问的是总量或分布（「一共多少条」「都记了些什么」）时，先 `read_skill('review-memory')`
+    确认该走计数、近期还是检索——三条路给出的东西不一样。
     Returns:
         JSON。总数看 total_memories；分类计数在 category_counts，
         情绪分布看 mood_distribution，主题分布看 topic_distribution。
@@ -1430,7 +1431,8 @@ def delete_memory(entry_id: str, superseded_by: str | None = None) -> str:
         status=not_found 表示这条不存在，别猜「可能已经删过了」。
         idempotent=true 表示之前已经删过。
 
-    这是软删：用户以后说「那次删错了」是能找回的，不要承诺「永久删除」。
+    删完照返回值说话：`undoable=true` 时告诉用户「删掉了，{restore_days} 天内想找回可以跟我说」；
+    `undoable=false` 才是永久删除。不要自己判断能不能找回——看字段。
     """
     entry_id = str(entry_id or "").strip()
     if not _entry_id_valid(entry_id):
@@ -1471,7 +1473,11 @@ def delete_memory(entry_id: str, superseded_by: str | None = None) -> str:
             "idempotent": bool(data.get("idempotent")),
             "valid_to": data.get("valid_to"),
             "superseded_by": data.get("superseded_by"),
-            "message": "记忆已软删除",
+            # D-018：能不能找回，看这三个字段，不要凭印象说「永久」
+            "undoable": bool(data.get("undoable", True)),
+            "restore_days": data.get("restore_days"),
+            "restore_until": data.get("restore_until"),
+            "message": "记忆已软删除，可找回",
         },
         ensure_ascii=False,
     )
@@ -1490,7 +1496,8 @@ def save_knowledge_collection(
     content_format: str | None = None,
 ) -> str:
     """收藏一条外部信息（文章、帖子、观点、数据、图片）。
-    存之前先 `read_skill('manage-collection')` 读参数规则与正文长度限制。
+    存的是网址或文章正文时，先 `read_skill('manage-collection')`——里面有正文长度上限
+    与 title/author/source 的填写口径。
     什么时候用：内容来自外部，不是对方自己的经历。
 
     Args:
@@ -1502,7 +1509,7 @@ def save_knowledge_collection(
     Returns:
         JSON，成功含 collection_id 与回显。ID 只用于后续删除/关联，不展示给用户。
 
-    注意：收藏进的是 Agent 自己的收藏库，App 时间线里看不到——
+    注意：收藏进的是本应用自己存的那一份，App 时间线里看不到——
     不要跟用户说「已经出现在你的时间线里」。同一条重复调用会产生多条，没有自动去重。
     """
     client = _get_client()
@@ -1634,7 +1641,7 @@ def save_knowledge_collection(
 def search_knowledge_collections(
     query: str | None = None, content_type: str | None = None, topics: list[str] | None = None, limit: int = 10
 ) -> str:
-    """在 Agent 自己的收藏库里搜（搜不到 App 侧收藏）。
+    """在本应用自己存的那份收藏里搜（搜不到 App 侧的星标收藏）。
     Args:
         query: 关键词，可选。
         content_type: 必须传中文枚举（文章/帖子/观点/数据/图片/其他）。
@@ -1682,14 +1689,14 @@ def search_knowledge_collections(
 
 @tool
 def get_knowledge_summary(topics: list[str] | None = None, days: int = 7) -> str:
-    """收藏库的统计：数量与分布，按最近 N 天。
+    """本应用存的那份收藏的统计：数量与分布，按最近 N 天。
     Args:
         topics: 限定主题，可选。
         days: 必须是整数天，默认 7。传字符串会直接报错。
 
     Returns:
         JSON，含 total_collections、type_distribution、topic_distribution。
-        统计范围只是 Agent 收藏库，不含 App 侧收藏。
+        只统计本应用存的那份，不含 App 侧的星标收藏。
     """
     client = _get_client()
 

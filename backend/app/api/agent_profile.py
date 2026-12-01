@@ -18,6 +18,7 @@ from app.api.deps import agent_service_user
 from app.api.rules.echo import peek_today_echo
 from app.db.models import User, UserProfile
 from app.db.session import get_db
+from app.domain.memory.undo import entry_undo_payload
 from app.domain.memory.agent_write import (
     ENTRY_ID_RE,
     batch_hash_for,
@@ -444,7 +445,12 @@ def delete_memory_for_agent(
     if row is None or str(row.user_id) != str(user.id):
         return ApiResponse(data={"entry_id": entry_id, "deleted": False})
     if row.valid_to is not None:
-        return ApiResponse(data={"entry_id": entry_id, "deleted": True, "idempotent": True})
+        # 已经删过：可撤销性照样要说清楚，否则模型只能猜「这次是不是真的删了」
+        return ApiResponse(data={
+            "entry_id": entry_id, "deleted": True, "idempotent": True,
+            "soft": True,
+            **entry_undo_payload(row.valid_to if isinstance(row.valid_to, date) else None),
+        })
 
     today = datetime.now(UTC).date()
     try:
@@ -475,6 +481,8 @@ def delete_memory_for_agent(
     return ApiResponse(data={
         "entry_id": entry_id, "deleted": True, "soft": True,
         "valid_to": today.isoformat(), "superseded_by": superseded_by or None,
+        # D-018：把「能不能找回」变成字段，模型照着说，不靠猜
+        **entry_undo_payload(today),
     })
 
 

@@ -106,8 +106,18 @@ class CollectionWriteOut(BaseModel):
 
 
 class CollectionDeleteOut(BaseModel):
+    """收藏删除回执。
+
+    D-018：与记忆删除回同一组可撤销字段。收藏是**硬删**，所以
+    `undoable=False`、`restore_days=0` —— 模型照着字段说话，
+    不会再出现"这次是永久的"和"还能找回来"两套说法并存。
+    """
+
     collection_id: int
     deleted: bool
+    undoable: bool = False
+    restore_days: int = 0
+    restore_until: str | None = None
 
 
 class LinkedMemoryOut(BaseModel):

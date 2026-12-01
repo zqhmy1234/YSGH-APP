@@ -125,7 +125,7 @@ def _card_result(data: Any, *, include_text: bool = False) -> dict[str, Any]:
     if status == "ok" and not items:
         # status=ok 但命中项全被卡片白名单过滤空：不能再说"已找到文件"——
         # success=false 时 message 必须与 not_found/unavailable 同一口径，
-        # 明确告诉模型"没找到可用卡片，不要编造下载链接"。
+        # 唯一一处保留的显式兜底：伪造下载链接的代价最高（点开是别人的文件或死链）。
         message = "没有找到可用的文件卡片，请如实告知用户，不要编造下载链接"
     else:
         message = {
@@ -152,7 +152,9 @@ def find_file(
     include_text: bool = False,
 ) -> str:
     """找回用户以前提交过的文件（含很久以前、已滚出对话窗口的）。
-    要正文（include_text=True）之前先 `read_skill('find-file')` 读正文口径与截断规则。
+    要回答"文件里写了什么"（也就是带 `include_text=True` 调本工具）时，先
+    `read_skill('find-file')`——里面有截断怎么报、正文为空或标敏感时怎么说的口径，
+    这几句说错就是把没读到的内容编出来。
 
     什么时候用：用户说「上个月发的那个房产证 PDF 再发我一下」「把我的体检报告找出来」。
     返回的是**文件卡片元数据**（文件名/类型/时间/大小/预览URL/下载URL），
@@ -163,7 +165,7 @@ def find_file(
     include_text=True：后端会带出已抽取的正文，每份最多 4000 字、一次最多 3 份，
     并给出 truncated / text_chars。truncated=true 时只能如实说"只看了前 4000 字"，
     需要更多就让用户下载原件；text_status=empty 表示这份文件没有可读正文，
-    直接说"没有可读正文"，不要编造摘要；text_status=blocked_sensitive 表示
+    直接说"没有可读正文"；text_status=blocked_sensitive 表示
     内容被标记为敏感，正文不提供，只给卡片。
 
     Args:
@@ -173,7 +175,7 @@ def find_file(
         include_text: 是否带出正文（默认 False）。仅用于总结/问答单份文件。
 
     Returns:
-        JSON。status=not_found/rejected/unavailable 时按态如实转述，不要编造下载链接。
+        JSON。status=not_found/rejected/unavailable 时按态如实转述（这几种态下没有可给的链接）。
     """
     try:
         response: BackendResponse = get_backend_client().find_file(
@@ -198,7 +200,7 @@ def find_file(
         result["message"] = (
             "已找到文件并带出已抽取的正文（每份最多 4000 字）；"
             "truncated=true 表示只含前 4000 字，text_status=empty 表示没有可读正文，"
-            "text_status=blocked_sensitive 表示敏感内容不提供正文。不要编造未返回的内容。"
+            "text_status=blocked_sensitive 表示敏感内容不提供正文。"
         )
         result["text_included"] = True
     return json.dumps(result, ensure_ascii=False)
