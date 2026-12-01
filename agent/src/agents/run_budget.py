@@ -54,12 +54,19 @@ class RunBudget:
     deadline_s: float = DEFAULT_DEADLINE_S
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
     max_repeat: int = DEFAULT_MAX_REPEAT
+    #: H-02：给"收尾"预留的额度比例（时间与调用次数共用）。0.2 = 最后 20% 只收尾不再开新事。
+    reserve_ratio: float = 0.2
+    #: H-10 灰度：False = 只观测不拦截（shadow），用于小流量试行新规则
+    enforce: bool = True
+    #: 同一个工具在本轮最多调几次（换参数硬找也算循环）
+    max_per_tool: int = 4
     tool_calls: int = 0
     repeat_streak: int = 0
     last_signature: str = ""
     stop_reason: str = ""
     tool_dist: dict[str, int] = field(default_factory=dict)
     failures: dict[str, int] = field(default_factory=dict)
+    variant: str = "B"
 
     # ── 判定 ──────────────────────────────────────────────────
     def elapsed(self) -> float:
@@ -75,12 +82,36 @@ class RunBudget:
                 f"用已有信息把话说完；没做完就直说没做完。"
             )
             return self.stop_reason
+        # H-02：预留额度 —— 进入收尾区后不再开新动作，保证"能把话说完整"
+        if self.reserve_ratio > 0:
+            if self.elapsed() > self.deadline_s * (1 - self.reserve_ratio):
+                self.stop_reason = (
+                    "时间过去大半了。别开新的事，先把已经查到的说清楚；"
+                    "没做完就说没做完。"
+                )
+                if self.enforce:
+                    return self.stop_reason
+            if self.tool_calls >= max(1, int(self.max_tool_calls * (1 - self.reserve_ratio))):
+                self.stop_reason = (
+                    f"工具已经调了 {self.tool_calls} 次，到收尾的时候了。"
+                    f"用已有信息回答；不够就告诉他这次只做到哪一步。"
+                )
+                if self.enforce:
+                    return self.stop_reason
+        if self.tool_dist.get(tool, 0) >= self.max_per_tool:
+            self.stop_reason = (
+                f"{tool} 这一轮已经调了 {self.tool_dist.get(tool, 0)} 次。"
+                f"换个做法，或者用已有信息回答；不够就说这次只做到哪一步。"
+            )
+            if self.enforce:
+                return self.stop_reason
         if self.tool_calls >= self.max_tool_calls:
             self.stop_reason = (
                 f"这一轮工具已经调了 {self.tool_calls} 次。别再调，"
                 f"用已有信息回答；不够就告诉他这次只做到哪一步。"
             )
-            return self.stop_reason
+            if self.enforce:
+                return self.stop_reason
 
         sig = signature(tool, args)
         if sig == self.last_signature:
@@ -106,6 +137,8 @@ class RunBudget:
 
     def summary(self) -> dict:
         return {
+            "variant": self.variant,
+            "enforce": self.enforce,
             "tool_calls": self.tool_calls,
             "elapsed_ms": int(self.elapsed() * 1000),
             "repeat_streak": self.repeat_streak,
@@ -130,13 +163,31 @@ def signature(tool: str, args: object) -> str:
 _FALLBACK = RunBudget()
 
 
+def _current_user() -> str:
+    try:
+        from yishu.context import request_context
+
+        ctx = request_context.get()
+        return str(getattr(ctx, "user_id", "") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def start_run() -> RunBudget:
     """每轮开头重置。参数从环境变量读，便于按环境调。"""
     global _FALLBACK
+    from agents.rollout import variant_for
+
+    v = variant_for(_current_user())
     b = RunBudget(
         deadline_s=_env_float("AGENT_RUN_DEADLINE_S", DEFAULT_DEADLINE_S),
         max_tool_calls=_env_int("AGENT_MAX_TOOL_CALLS", DEFAULT_MAX_TOOL_CALLS),
         max_repeat=_env_int("AGENT_MAX_REPEAT_CALL", DEFAULT_MAX_REPEAT),
+        max_per_tool=_env_int("AGENT_MAX_PER_TOOL", 4),
+        reserve_ratio=_env_float("AGENT_RESERVE_RATIO", 0.2),
+        # 灰度：B 组才真正拦截，A 组只记录（shadow）——用来验证规则准不准
+        enforce=(v == "B"),
+        variant=v,
     )
     try:
         from yishu.context import request_context

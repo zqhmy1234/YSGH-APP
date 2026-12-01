@@ -17,7 +17,7 @@ from langgraph.graph import MessagesState
 from langgraph.graph.message import add_messages
 
 from agents.prompt_layers import PromptAssembler, PromptPersonaView
-from agents import run_budget
+from agents import artifacts, metrics, run_budget
 from agents.skills import read_skill, reset_read_skills
 
 # 唯一模型出口（设计 v2 §3.5）：`build_model()` 按 AGENT_LLM_BACKEND 决定走
@@ -188,6 +188,18 @@ def handle_tool_errors(request, handler):
     if b is not None:
         b.record(tool_name)
 
+    # ── H-08：读类工具的大结果落库，上下文只留摘要 ───────────────
+    # 只压"可以重跑"的读类工具：标记里让模型用同样参数再调一次即可回捞。
+    # 写类工具结果短，且重跑有副作用，一律不压。
+    artifact_id = ""
+    if not is_error:
+        # 用干净的 content，不用 str(ToolMessage)（那是 repr，会多出 content= 外壳）。
+        # H-08：只留档，**不动返回给模型的正文**——当前轮的结果模型正要拿去回答。
+        _clean = result.content if isinstance(result, ToolMessage) else result_text
+        _text, artifact_id = artifacts.maybe_offload(tool_name, str(_clean))
+        if artifact_id:
+            metrics.observe_artifact()
+
     # ── H-07：失败分四类，回灌的话术跟着变 ─────────────────────
     # 原来一律回「请检查入参后重试」：参数错、没权限、网络抖、真出故障
     # 收到同一句话，模型只能瞎试，用户听到的永远是"服务不可用"。
@@ -196,6 +208,7 @@ def handle_tool_errors(request, handler):
         failure_kind = run_budget.classify_failure(result_text)
         if b is not None:
             b.record_failure(failure_kind)
+        metrics.observe_failure(failure_kind)
         result = ToolMessage(
             content=run_budget.failure_reply(failure_kind, tool_name),
             tool_call_id=getattr(result, "tool_call_id", None) or request.tool_call["id"],

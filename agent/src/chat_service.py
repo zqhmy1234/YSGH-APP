@@ -112,6 +112,26 @@ def _model_name() -> str:
         return ""
 
 
+def _ctx_assembly_chars() -> str:
+    """本轮装配出的 system prompt 总字数（由 prompt_layers 写入）。"""
+    try:
+        from yishu.context import request_context
+
+        ctx = request_context.get()
+        return str((getattr(ctx, "extra", None) or {}).get("assembly_chars") or 0)
+    except Exception:  # noqa: BLE001
+        return "0"
+
+
+def _ctx_history_msgs(result) -> int:
+    """本轮之前的历史消息数（= 总消息数 - 本轮新增）。"""
+    try:
+        msgs = (result or {}).get("messages") or []
+        return max(0, len(msgs) - 4)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _ctx_prompt_fp() -> str:
     """本轮装配出的 prompt 指纹（由 prompt_layers 写进请求上下文）。"""
     try:
@@ -600,6 +620,14 @@ def health() -> HealthResponse:
     )
 
 
+@app.get("/metrics")
+def metrics_snapshot() -> dict:
+    """进程内指标快照（H-09）。没有采集端，先给一个能读的口子。"""
+    from agents import metrics as _metrics
+
+    return _metrics.snapshot()
+
+
 @app.delete("/internal/checkpoints/{user_id}")
 def delete_user_checkpoints(
     user_id: str,
@@ -716,6 +744,22 @@ def chat(req: ChatRequest, x_agent_token: str | None = Header(default=None)) -> 
             assembly_fp=_ctx_prompt_fp(),
             budget=(diag.get("budget") or {}),
         )
+        # H-09：一轮一行指标（进程内累计，/metrics 可读）
+        try:
+            from agents import metrics as _metrics
+
+            _budget = (diag.get("budget") or {})
+            _metrics.observe_turn(
+                prompt_chars=int(_ctx_assembly_chars()),
+                history_msgs=int(_ctx_history_msgs(result)),
+                tool_calls=int(diag.get("tool_calls") or 0),
+                status=str(diag.get("status") or ""),
+                stop_reason=str(_budget.get("stopped") or ""),
+                variant=str(_budget.get("variant") or ""),
+            )
+        except Exception:  # noqa: BLE001 —— 指标不能打断对话
+            pass
+
         meta = result.get("_meta") if isinstance(result, dict) else None
         reply = _normalize_reply(result)
         if not reply.strip():

@@ -31,7 +31,8 @@ def test_wall_clock_stops_further_tool_calls():
 
 
 def test_tool_call_cap():
-    b = _budget(max_tool_calls=2, deadline_s=99)
+    # reserve_ratio=0：这条专测**硬上限**，收尾预留由 test_reserve_* 覆盖
+    b = _budget(max_tool_calls=2, deadline_s=99, reserve_ratio=0)
     assert b.check("a", 1) == ""
     b.record("a")
     assert b.check("b", 2) == ""
@@ -148,3 +149,17 @@ def test_proposed_but_unanswered_still_counted():
     msgs = [HumanMessage(content="x"), AIMessage(content="", tool_calls=[
         {"name": "find_file", "args": {}, "id": "c9"}])]
     assert _count_tool_messages(msgs) == 1
+
+
+def test_same_tool_total_cap_catches_arg_variation():
+    """换参数硬找（签名不同）也要被拦住 —— 这是递归上限被撞的真实原因。
+    2026-12-01 实测：模型换 limit/days 反复调同一个工具，signature 全不同，
+    单靠"同签名重复"拦不住，最后撞 recursion_limit 整轮报废。
+    """
+    b = rb.RunBudget(deadline_s=99, max_tool_calls=20, reserve_ratio=0,
+                     max_repeat=9, max_per_tool=3, enforce=True)
+    for i, days in enumerate((7, 30, 90)):
+        assert b.check("get_recent_memories", {"days": days}) == ""
+        b.record("get_recent_memories")
+    reason = b.check("get_recent_memories", {"days": 365})
+    assert reason and "已经调了 3 次" in reason

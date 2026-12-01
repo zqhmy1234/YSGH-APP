@@ -380,6 +380,7 @@ class PromptAssembler:
             ctx_now = request_context.get()
             if ctx_now is not None and isinstance(getattr(ctx_now, "extra", None), dict):
                 ctx_now.extra["assembly_fp"] = fp
+                ctx_now.extra["assembly_chars"] = len(prompt)
         except Exception:  # noqa: BLE001 —— 记不上指纹不影响出话
             pass
         return prompt
