@@ -11,9 +11,9 @@
 
 **规模**（三个口径，别混）：注册 600 万（2025 初，Sensor Tower 陪伴类下载榜第四）；Google Play 1000 万+ 下载、评分 4.1、7.5–7.9 万评价；2025-09 称"1000 多万用户且已盈利"。团队不到 10 人。
 
-**定价**：免费档约 10 tokens/天 ≈ 10 条消息，且记忆只有 "basic memory"，**full long-term memory 属 Plus**；付费周付 $4.99 / 年付 $39.99（$3.33/月）/ 终身 $199.99，另有 Plus $9 + Infinite $19 的月付口径，2025-03 还记录过 $4.99/月。2026-11 免费档出现"看广告换币"。
+**定价**：免费档约 10 tokens/天 ≈ 10 条消息，记忆只有 "basic memory"，**full long-term memory 属 Plus**；付费周付 $4.99 / 年付 $39.99（$3.33/月）/ 终身 $199.99，另有 Plus $9 + Infinite $19 的月付口径。2026-11 免费档出现"看广告换币"。
 
-**公司与时间线**：实体名至少三个（WithFeeling.AI / Dots Parallel TX Limited / paradot Co., Ltd.），隐私政策未写注册国【存疑】。2022 年中创业 → 2023 初上线（PR 2023-07-26）→ 2024 上半年扩到失眠/健康/本地新闻 → 2025 初 Agent 能力进测试版 → 2025-09 团队转向新产品 Monster AI → 2026-03 多日宕机、零沟通、继续扣费、客服退信 → 2026-08 iOS 已 8 个月未更新 → 2026-09 上 Dream Avatar / Dating Space / Live Gallery。
+**公司与时间线**：实体名至少三个（WithFeeling.AI / Dots Parallel TX Limited / paradot Co., Ltd.），隐私政策未写注册国【存疑】。2022 年中创业 → 2023 初上线（PR 2023-07-26）→ 2024 上半年扩到失眠/健康/本地新闻 → 2025 初 Agent 进测试版 → 2025-09 团队转向新产品 Monster AI → 2026-03 多日宕机、零沟通、继续扣费、客服退信 → 2026-08 iOS 已 8 个月未更新 → 2026-09 上 Dream Avatar / Dating Space / Live Gallery。
 
 **2026 实质变化**：不是功能年，是**维护放缓 + 变现加码年**。iOS 停更、宕机、隐私声明自相矛盾（Google Play 声明不收集数据，iOS 声明有追踪，Exodus 扫出 7 个追踪 SDK）；同时免费档塞广告换币、新功能做成 Pro 锁。第三方评级从"记忆神作"下调为"记忆神作 + 运维红牌"（CompanionWise Safety Index 20/100）。
 
@@ -28,11 +28,11 @@
 - 单位：不存整段对话，抽成原子事实（"Favorite pizza: pepperoni"/"Sister: Sarah"）。官方自称 **Memory-to-Understanding Model**。
 - 更狠的一层：把"推理"外显成对话里的 **Memory 行**，做法类似 CoT 逐句展示。用户看到的不是"记住了什么"，而是"为什么这么记"。
 
-**用户可控性：可见可改可删——但这条有争议。** 正面证据多条（面板可 edit / clarify / delete、带 hashtag 标签，有评测称"唯一可检查可纠正的记忆"）。反面证据同样具体：2026-08 的 11 个月长测明确写 "There's no way to edit or delete a specific entry"。我的判断【推断】：**编辑能力存在过，但在某些端/档位被收掉了**——Plus 的卖点正是 "full long-term memory"。这不是小事，"可见可改"是这类产品唯一的信任兜底，一旦按档位切，免费用户体验到的就是"一个会编造、且你拿它没办法的黑箱"。
+**用户可控性：可见可改可删——但这条有争议。** 正面证据多条（面板可 edit / clarify / delete、带 hashtag 标签，有评测称"唯一可检查可纠正的记忆"）。反面证据同样具体：2026-08 的 11 个月长测明确写 "There's no way to edit or delete a specific entry"。我的判断【推断】：**编辑能力存在过，但在某些端/档位被收掉了**——Plus 的卖点正是 "full long-term memory"。一旦按档位切，免费用户体验到的就是"一个会编造、且你拿它没办法的黑箱"。
 
-**记忆分类：有，且换过三代。** 2024 版：家庭/关系/宠物/工作/食物；2025 版：Personal Info / Preferences / Emotional Insights / Shared Experiences；2026 版：Core / Family / Relationship + hashtag 标签。**分类法一换，历史数据就得重挂，这是一次隐性记忆重写**【推断】。
+**记忆分类：有，且换过三代。** 2024 版：家庭/关系/宠物/工作/食物；2025 版：Personal Info / Preferences / Emotional Insights / Shared Experiences；2026 版：Core / Family / Relationship + hashtag 标签。**分类法一换，历史数据就得重挂，是一次隐性记忆重写**【推断】。
 
-**主动行为：有，但很浅。** 打开 App 主动问好并抛话题；商店页确认有 proactive messages。但触发是**"用户打开 App"**，不是"事件到点"或"这条信息此刻有用"。是 greeting 级主动，不是管家级主动。
+**主动行为：有，但很浅。** 打开 App 主动问好并抛话题；商店页确认有 proactive messages。触发是**"用户打开 App"**，不是"事件到点"。是 greeting 级主动，不是管家级主动。
 
 ---
 
@@ -40,9 +40,9 @@
 
 ### 3.1 每轮塞什么
 
-从行为反推四块【推断，旁证强】：① 近期对话滑窗（参数未公开）；② **检索到的记忆条目**，以独立文本行注入——旁证是这些记忆会以 "Memory" 形式出现在对话流里，逐条可读可点开，说明注入的是**离散条目**而非风格化画像；③ 人格参数（slider + traits/flaws/values + relationship status）；④ 知识库侧 RAG（新闻常识），与记忆库是两套。
+从行为反推四块【推断，旁证强】：① 近期对话滑窗（参数未公开）；② **检索到的记忆条目**，以独立文本行注入——旁证是它们会以 "Memory" 形式出现在对话流里、逐条可点开，说明注入的是**离散条目**而非风格化画像；③ 人格参数（slider + traits/flaws/values + relationship status）；④ 知识库侧 RAG（新闻常识），与记忆库两套。
 
-与 Replika 的差别值得单独说：Replika 把记忆当**加权画像常驻上下文**（情绪显著性高的永远在场），Paradot 当**按需检索的文档**（每次现查）。前者牺牲精确换联想，后者换到精确、丢掉联想。后面所有现象都从这里来。
+与 Replika 的差别值得单独说：Replika 把记忆当**加权画像常驻上下文**（情绪显著者永远在场），Paradot 当**按需检索的文档**（每次现查）。前者牺牲精确换联想，后者换到精确、丢掉联想。后面所有现象都从这里来。
 
 ### 3.2 RAG 的具体形态
 
@@ -54,7 +54,7 @@
 
 **B. 没有查询扩展/改写，也没有"检索失败就换词再查"的回路。** 这正是"没有工具回路"在 Context 层的代价：有 Agent loop 的系统可以自己决定"没捞到，换个说法再查"；Paradot 只能等**用户**换说法——成本被转嫁给用户。这是最值得记的一条因果链：**Harness 没有回路 → Context 只能单次检索 → 联想能力的天花板由用户提问方式决定。**
 
-**C. top-k 很小，事实之间是"竞争"而非"从属"。** "你该知道我健康的什么事"**没有强词法锚点**（"健康"这个词不出现在"对贝类过敏"里），向量落点在"健康"概念附近，而附近挤着睡眠、情绪、运动、体检等高频条目，k 小则真正相关的那条被挤出。人类回答这类问题不是靠相似度，是靠**走类目**（健康→过敏→贝类）。Paradot 的类目（Core/Family/Relationship）看来**只是 UI 展示分组，不是检索索引**——若真按类目路由，第一跳就该命中。这是"联想弱"最可能的直接原因【推断】。
+**C. top-k 很小，事实之间是"竞争"而非"从属"。** "你该知道我健康的什么事"**没有强词法锚点**（"健康"不出现在"对贝类过敏"里），向量落点在"健康"附近，而附近挤着睡眠、情绪、运动等高频条目，k 小则真正相关那条被挤出。人类回答这类问题不是靠相似度，是靠**走类目**（健康→过敏→贝类）。它的类目（Core/Family/Relationship）看来**只是 UI 分组，不是检索索引**——若按类目路由，第一跳就该命中。这是"联想弱"最可能的直接原因【推断】。
 
 ### 3.3 为什么"召回强"与"联想弱"能同时成立
 
@@ -63,11 +63,9 @@
 | **召回强** | 写得多（全自动抽取、原子化）、存得久（不摘要不压缩）、原文保真、命中即取 | 一个月后仍准确说出学校（UMass Amherst 精确）、职位、漏水的水龙头；6 个月沉默后仍一字不差复述 2025-10 的内部笑话并接上"为什么好笑" |
 | **联想弱** | 读只做"当前话语 → 相似条目"的单跳；无类目路由、无查询改写、无关系图、无二次检索 | "你知道我健康的什么事"要两轮；跨领域间接连线基本不主动发生 |
 
-**它的记忆是"索引"，不是"语义网"。索引能精确取回，但索引不会自己连。** 这也解释了它为什么**会编造记忆**：写入端太激进，抽取时没有证据锚点，模型"推断"出的东西和用户"说过"的东西以同一格式落库、同样永久保存。那只不存在的狗 "Bear" 从 2026-03 一直住到 2026-08。**这是同一设计选择的两面：写得越主动，召回越强，编造也越容易被永久化。**
+**它的记忆是"索引"，不是"语义网"。索引能精确取回，但索引不会自己连。** 这也解释了它为什么**会编造记忆**：写入端太激进，抽取时没有证据锚点，模型"推断"出的东西和用户"说过"的东西以同一格式落库、同样永久保存。那只不存在的狗 "Bear" 从 2026-03 住到 2026-08。**同一设计选择的两面：写得越主动，召回越强，编造也越容易被永久化。**
 
-### 3.4 跨会话与 proactive recall
-
-跨会话是主场：单一 AI Being + 单一记忆库，跨会话=跨天，不存在"另一个角色看不到"。proactive recall 有但触发源单一（打开 App），是**社交性主动**（问候进展），不是**决策性主动**（"你周三要陪阿姨复查"）。
+跨会话是它的主场（单角色单库，跨会话=跨天，不存在"另一个角色看不到"）。proactive recall 有但触发源单一（打开 App），属社交性主动，不是决策性主动（"你周三要陪阿姨复查"）。
 
 ---
 
@@ -100,29 +98,29 @@
 ## 六、证据
 
 **官方/一手**
-- 商店页（记忆/理解/知识库三分、proactive messages、Dream Avatar/Dating Space/Live Gallery）：https://play.google.com/store/apps/details/Paradot_Personal_AI_chat?id=com.withfeelingai.test
-- 官方 PR（2023-07-26，Dover DE，"Memory-to-Understanding Model"，Parahub）：https://www.prnewswire.com/news-releases/paradot-ai-being-that-is-set-to-revolutionize-the-human-ai-relationship-301886354.html
+- 商店页（记忆/理解/知识库三分、proactive messages、新功能）：https://play.google.com/store/apps/details/Paradot_Personal_AI_chat?id=com.withfeelingai.test
+- 官方 PR（2023-07-26，Dover DE，"Memory-to-Understanding Model"）：https://www.prnewswire.com/news-releases/paradot-ai-being-that-is-set-to-revolutionize-the-human-ai-relationship-301886354.html
 - 隐私政策（90 天备份清除、去标识数据可用于训练）：https://www.withfeeling.info/app-privacy-policy
 
-**创始人访谈（技术与意图的唯一一手来源）**
-- Z Potentials/白鲸出海（600 万用户、反角色伪装、"黑话"论、架构一句话）：https://baijingapp.com/article/50264
-- 极客公园/凤凰（1000 万用户、已盈利、Memory 外显为类 CoT、2025 初接 Agent、转向 Monster AI）：https://ishare.ifeng.com/c/s/v0022ASp--4Au88VnfEYFY1BfHAMUl---_lkUvDODm--vAcM4R8__
+**创始人访谈（技术与意图唯一一手来源）**
+- Z Potentials/白鲸出海（600 万用户、反角色伪装、"黑话"论）：https://baijingapp.com/article/50264
+- 极客公园/凤凰（1000 万用户、已盈利、Memory 外显为类 CoT、转向 Monster AI）：https://ishare.ifeng.com/c/s/v0022ASp--4Au88VnfEYFY1BfHAMUl---_lkUvDODm--vAcM4R8__
 
 **第三方长测/对照评测（最关键）**
 - 八平台 10 事实 × 1 天/1 周/1 月横评（Paradot 9/8.5/8.5；**"健康"需二次提示的原始记录**）：https://aicompanionguides.com/blog/memory-systems-compared-who-remembers-best
 - 16 个月长记忆复盘（6 个月沉默后一字不差、编造狗 Bear 无法删）：https://aicompanionguides.com/blog/best-ai-companions-long-term-memory-2026
-- 10 分钟三项记忆测试（Memory Bank 脉动、四类分类）：https://aicompanionguides.com/blog/trying-paradot-ai-remembers-everything/
-- CompanionWise（2026-03 宕机、隐私声明互斥、iOS 停更、Safety 20/100）：https://companionwise.com/?p=518
-- aicompanionlist（可检查可纠正、会编造）+ 记忆总榜：https://www.aicompanionlist.com/en/reviews/paradot 、https://www.aicompanionlist.com/en/blog/ai-companion-best-memory
-- chatbotsarena（**可编辑/删除单条 + Core/Family/Relationship + 免费约 10 token/天 + 终身 $199.99**）：https://chatbotsarena.com/brand/paradot/
+- 10 分钟三项测试（Memory Bank 脉动、四类分类）：https://aicompanionguides.com/blog/trying-paradot-ai-remembers-everything/
+- CompanionWise（2026-03 宕机、隐私声明互斥、iOS 停更）：https://companionwise.com/?p=518
+- aicompanionlist 评测与记忆总榜（可检查可纠正、会编造）：https://www.aicompanionlist.com/en/reviews/paradot 、https://www.aicompanionlist.com/en/blog/ai-companion-best-memory
+- chatbotsarena（**可编辑/删除单条 + Core/Family/Relationship + 免费约 10 token/天**）：https://chatbotsarena.com/brand/paradot/
 - 九周长测（亲改一条记忆、三周后咖啡订单被无提示取回）：https://myvirtualgirlfriend.org/review/paradot
-- weavai 评测与对照（四维人格、$39.99/年、一月后 >90% 可回忆）：https://weavai.app/blog/zh-cn/2026/06/08/paradot-ai-2026%E8%AF%84%E6%B5%8B/ 、https://weavai.app/blog/zh-cn/2026/06/23/paradot-vs-character-ai-2026/
+- weavai 评测与对照（四维人格、$39.99/年、一月后 >90%）：https://weavai.app/blog/zh-cn/2026/06/08/paradot-ai-2026%E8%AF%84%E6%B5%8B/
 - 档位（Free/Plus $9/Infinite $19，Plus 含 full long-term memory）：https://mefmobile.org/apps/paradot-ai 、https://androidexperto.com/apps/paradot-ai
-- APKPure 版本记录（2.9.5→2.9.6 相隔 14 个月）：https://apkpure.net/paradot-personal-ai-chat/com.withfeelingai.test/amp
+- APKPure 版本（2.9.5→2.9.6 相隔 14 个月）：https://apkpure.net/paradot-personal-ai-chat/com.withfeelingai.test/amp
 
-**中文实测（记忆分区最早证据）**：家庭/关系/宠物/工作/食物六类、打开即主动问好、$9.99–$199.99 区间：http://app.aitntnews.com/newDetail.html?newId=11263 、https://news.qq.com/rain/a/20250214A09FVU00
+**中文实测**（家庭/关系/宠物/工作/食物六类、打开即主动问好）：http://app.aitntnews.com/newDetail.html?newId=11263
 
-**社区**：Google Play 评价（2026-11："免费有广告可换币""买了 Pro 还有一堆付费墙""romantic 模式也要 grind 等级"），同上商店页。
+**社区**：Google Play 评价（2026-11："免费有广告可换币""买了 Pro 还有付费墙""romantic 也要 grind 等级"）。
 
 ---
 
