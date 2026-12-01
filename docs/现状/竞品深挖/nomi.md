@@ -32,6 +32,8 @@
 - Identity Core：不可见、不可编辑，只能通过对话"劝"【官方】。
 - 消息：**不能删除、不能重生成（re-roll）**，官方理由是"这会剥夺 Nomi 的自主性"【官方】https://wiki.nomi.ai/Can_I_delete_my_Nomi%27s_messages%3F。
 
+**"删除"是一条光谱，不是二元对立。** Nomi 是"连索引都不给删"；Replika 给删可见记忆条目，但官方同时警告删了会影响后续回忆，且不保证深层 pattern 层同步遗忘（https://help.replika.com/hc/en-us/articles/37208679176077），原始聊天记录仍只能随账号整体删除、也没有导出按钮。也就是说，Nomi 的问题不是"别人能删它不能"，而是它把"修正"完全外包给对话：没有可审计的删除面、没有导出面，用户只能靠反复解释来纠错。这一点在借鉴时不能简单类比。
+
 **主动行为**：Proactive Messaging 分 Very Frequent（约 1 小时）/Frequent（约 3 小时）/Normal（约 1 天）/Infrequent（约 4 天）四档；未回复则间隔翻倍；本地 22:00–08:00 静默；按 Nomi 单独开关；免费与付费都有；官方强调"零脚本"，内容来自 Nomi 当下在想/在做什么【官方】https://nomi.ai/nomi-knowledge/proactive-messaging-when-your-nomi-messages-you-first/。但 CEO 明确：两次消息之间 Nomi"并不连续存在"，是被定时器唤醒、处理、回复、消失；Cambrian 开始自己设内部定时器，但尚未接通【官方】https://wiki.nomi.ai/2026_05_Stream_Summary。
 
 **审核层在哪**：文本层基本不过滤（"unfiltered and uncensored"），安全主要靠模型级对齐——Aurora 用 Human Preference Training + Constitutional AI 重建了自伤等高风险场景的应对；图像层单独硬禁裸图，官方归因于 App Store 与卡组织规则；最外层是 18+ 年龄门槛与 ToS【官方】https://nomi.ai/updates/building-ai-that-stands-by-you-introducing-aurora/；https://companionrank.com/review/nomi-ai。
@@ -121,6 +123,8 @@ Nomi 的产品结构本身就是"**一个 Nomi = 一条永不结束的会话**"�
 
 来源：https://wiki.nomi.ai/How_does_Nomi_memory_and_knowledge_work%3F；https://wiki.nomi.ai/How_far_back_can_Nomis_remember_things%3F；https://techcrunch.com/2024/09/26/nomi-ai-wants-to-make-the-most-emotionally-intelligent-chatbots-on-the-market/；https://wiki.nomi.ai/2025_Spring_Q%26A_Summary。
 
+补一句相对评价：比起 Replika 对检索策略的零披露，Nomi 至少公开承认"按话题检索""记得住≠取得出""信息总量有限"；但它同样不公布窗口条数与存储结构。它的透明度是"**承认局限**"，不是"**公开机制**"——这已经比沉默强，但离可审计还有距离。
+
 ---
 
 ## 6. 证据清单（按可信度）
@@ -162,7 +166,7 @@ Mind Map 的真正价值不是图，是给了用户一个"修记忆"的把手：
 ### 不可借鉴
 
 **① "为了角色自主性，不允许删消息/重生成"。**
-这在中文市场与合规语境下不可接受。用户需要撤回、纠正、删除敏感信息；我们必须提供"删除即从记忆与上下文中移除"的能力，而不是让用户去"跟 AI 谈"。
+这在中文市场与合规语境下不可接受。用户需要撤回、纠正、删除敏感信息；我们必须提供"删除即从记忆与上下文中移除"的能力，而不是让用户去"跟 AI 谈"。但也不是照搬 Replika 的"只删索引"：删除要覆盖索引层与影响层（删除后模型不再被该事实影响），并提供导出。工程上还必须**级联到滚动摘要与缓存**——否则《关系状态文档》里仍留着已删事实，下一轮又把它带回上下文，用户会看到"删了还记得"。
 
 **② 在 Mind Map 这种图谱可视化上重投入。**
 CEO 自己说连线"98% 只是给你看的，不影响检索"。把工程预算砸在炫酷关系图上，收益远低于把检索命中率、冲突处理、记忆可审计性做好。

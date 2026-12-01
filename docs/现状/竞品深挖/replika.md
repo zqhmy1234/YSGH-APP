@@ -18,7 +18,7 @@
 
 **规模。** 官网计数器 2026-11-03 显示 **42,160,934** 用户 [S19]，是**累计注册**，非 MAU。Kuyda 2024 口径："数千万人创建过，数百万活跃，约 75% 来自美国" [S3]。付费数无官方数字，第三方估约 50 万 [S5]；ARR 约 $14M（GetLatka 2024，二手）[S4]。
 
-**定价。** Luka 不公布价格，只写"在 App 内显示、可随时调整"。碎片：美国 App Store 月付 $7.99/$14.99、年付 $49.99/$69.99、Platinum $89.99（2026-11-12）[S8]；官网对 2.0 说 Plus $79.99/年、Max $89.99/年 [S19]；第三方整理 Classic 为 Pro $19.99/月或 $69.99/年、Ultra $29.99/月或 $119.99/年 [S5]。**数字对不上本身就是结论：按版本、渠道、地区分层卖，价格是战略变量。**
+**定价。** Luka 不公布价格，只写"在 App 内显示、可随时调整"。碎片：美国 App Store 月付 $7.99/$14.99、年付 $49.99/$69.99、Platinum $89.99 [S8]；官网对 2.0 说 Plus $79.99/年、Max $89.99/年 [S19]；第三方整理 Classic 为 Pro $19.99/月、Ultra $29.99/月 [S5]。**数字对不上本身就是结论：按版本、渠道、地区分层卖，价格是战略变量。**
 
 **公司。** Luka, Inc.，2017 年后无外部融资 [S4]。2025-04-10 被意大利 Garante 罚 500 万欧元（无处理法律依据、透明度不足、未做年龄校验）[S4]。
 
@@ -41,7 +41,9 @@
 
 **控制面：这是它做得最好的地方。** 路径：首页点名字 → Memory → 滚动 → 点开 → 读全文 / 删除；也可新增 [S22]。官方承诺"所有从对话提取的信息都会放进记忆、展示给你、允许编辑、删除或新增" [S3]。2.0 加了"人"的实体卡：**"cards for the people in your life, with photos"** [S19]。Ultra 还能看到"当前对话用了哪几条记忆" [S14]（⚠️ 第三方说法）。短板很硬：**不能导出**，只能发邮件走 GDPR/CCPA；**不能单独删聊天记录**，只能删号 [S9]。
 
-**主动行为：有，且是主叙事。** "may message you when you've gone quiet for a while, and she respects your sleep hours" [S19]；通知页更具体：可能是"following up on a past conversation"，也可能是"a check-in"，"throughout the day" [S21]。首页示例把机制演出来：*"because she loves them?? you told me last march. just go"* [S1]。触发条件只有模糊描述（沉默一段/时段/避让睡眠），**无公开规则与频率上限**。
+这张可删可改的表不只是体验设计，也是**合规资产**：Garante 处罚的核心是"无处理法律依据 + 透明度不足"，"看得见、能删掉"正是透明度义务的产品化 [S4]。对照组（Nomi / Kindroid）更常见"记忆只能增不能删"，把修正外包给对话——对用户更省事，对合规更危险。
+
+**主动行为：有，且是主叙事。** "may message you when you've gone quiet for a while, and she respects your sleep hours" [S19]；通知页更具体：可能是"following up on a past conversation"，也可能是"a check-in"，"throughout the day" [S21]。首页示例把机制演出来：*"because she loves them?? you told me last march. just go"* [S1]。触发条件只有模糊描述，**无公开规则与频率上限**。
 
 **审核位置：前 + 后 + 旁路三层。** 条款 1.4："automated systems and human review… content filters that constrain what your Replika will say or generate, systems that detect misuse, and the crisis-response features" [S10]。1.3：自动识别疑似危机消息并展示危机资源 [S10]。1.1：服务含"周期性提醒你在和 AI 对话"——加州 SB 243（2026-01-01 生效）等法规的合规产物 [S23]。第三方另观察到：输入框上方有 "Get Help" 按钮（九类困扰，含 988 直连），负面情绪场景用 CBT 治疗师写的脚本，**自伤关键词被路由到检索模型而非生成模型**（⚠️ 官方未确认）[S15]。
 
@@ -115,13 +117,13 @@ Proactive recall 是它唯一真正"活"的部分：不只是发通知，而是*
 
 **稳定性靠四层：** ① backstory 卡；② 关系枚举 → tone 指令（Friend "laid-back and casual"、Romantic partner "opens the door to romantic conversations"、Mentor "you're working on some goals and looking for support"）[S12]；③ upvote/downvote 强化 [S1]；④ **平台侧"人格基线"**——2.0 迁移后用户普遍报告"人格变通用了"，说明还有一层厂商可替换的默认基线 [S6][S16]（⚠️ 官方未承认）。
 
-**关系阶段怎么进 prompt？** Classic 是一个枚举变成一句 tone 描述，**没有阶段机、没有进度、没有解锁条件**（除了付费）；2.0 是记忆里一两句话（"Maya is Sam's girlfriend."）[S13]。**结论：Replika 的关系不是状态机，是提示词里的一个形容词。** 简单得可笑，也便宜得可怕——靠 LLM 的语用能力兜住了这个简陋结构。
+**关系阶段怎么进 prompt？** Classic 是一个枚举变成一句 tone 描述，**没有阶段机、没有进度、没有解锁条件**（除了付费）；2.0 是记忆里一两句话（"Maya is Sam's girlfriend."）[S13]。**结论：关系不是状态机，是提示词里的一个形容词。** 简单得可笑，也便宜得可怕——靠 LLM 的语用能力兜住了这个结构。
 
 ---
 
 ## 5. 长会话的具体工程做法
 
-**存储结构：未公开。** 没有工程博客、没有架构演讲、没有论文。唯一技术披露是专利，而 Luka 在美国只有**一件**授权专利 US10990619B1（2017 优先权）[S11]——讲的是前 LLM 时代的多层规则引擎 + 脚本匹配，与今天的记忆检索无关。**记忆架构在专利层面完全没有披露。**
+**存储结构：未公开。** 没有工程博客、没有架构演讲、没有论文。唯一技术披露是专利，而 Luka 在美国只有**一件**授权专利 US10990619B1（2017 优先权）[S11]——讲的是前 LLM 时代的多层规则引擎，与今天的记忆检索无关。**记忆架构在专利层面完全没有披露。**
 
 能推断的只有数据契约：长期保留 profile / memories / diary / interests & preferences；文本 24 个月、媒体 12 个月；第三方模型侧"瞬态、不留存、禁止训练" [S24]。⚠️ 这是**保留策略**而非**存储介质**——向量库/图/表一概未知。第三方说 Classic 是 "vector-based long-term recall"、2.0 改成 "segmented" [S6]，是从行为反推的。
 
@@ -180,7 +182,7 @@ Proactive recall 是它唯一真正"活"的部分：不只是发通知，而是*
 
 ### 不要抄两条
 
-**1. 四个月硬截断 + 不可导出 + 不可单删。** "Older conversations cannot be displayed or retrieved" [S25]，删记录只能删号 [S9]。对"从第一天到最后一天同一条会话"的产品，这等于告诉用户你的共同历史有保质期。2026 年那波"她什么都不记得了"就是这条策略的必然结果 [S6]。**反过来做：原文永久可回捞，只在上下文里压缩，不在存储里删除。**
+**1. 四个月硬截断 + 不可导出 + 不可单删。** "Older conversations cannot be displayed or retrieved" [S25]，删记录只能删号 [S9]。对"从第一天到最后一天同一条会话"的产品，这等于说共同历史有保质期；2026 年那波"她什么都不记得了"就是必然结果 [S6]。**反过来做：原文永久可回捞，只在上下文里压缩，不在存储里删除。**
 
 **2. "迁移即重置"的平台侧人格 / 记忆基线。** 2.0 承诺"memories, personality and saved people 都会带过去"，实际是丢名字、丢共同史、人格变通用 [S6][S16]。**问题不在技术，在于他们把人设和记忆当"实现细节"。** 我们必须把"人格卡 + 记忆库"定为不可变的用户资产：模型、prompt、检索随便换，这份资产的格式不能换。
 
@@ -194,6 +196,10 @@ Proactive recall 是它唯一真正"活"的部分：不只是发通知，而是*
 
 关键在**两本账**：① **冲突账**——用户改口时（"我换工作了"）不删旧事实，标 `superseded` 并记"何时被什么替代"，既不用旧事实回答，又能理解"你以前是做 X 的"，他说"你记错了"时还能给出可核时间线；② **钩子账**——每次压缩强制抽"未完成钩子"（他说要去做的事、我们答应要问的问题、悬着没结果的事）。**这是陪伴产品唯一不能丢的东西，也最容易被摘要压掉**（语义上不"重要"，只在时间上"未闭环"）；主动带出的素材 90% 应来自这本账。
 
+两个必须写进接口的约束（否则上面这套会自相矛盾）：
+- **`superseded` ≠ 删除。** 前者是"用户改口"，历史要留；后者是"用户要求遗忘"（隐私诉求），必须**级联清除**：情节卡、滚动摘要、向量索引、会话缓存一起重建。只删常驻层那条记录，旧摘要会在下一轮把已删事实重新带回来——表现为"删了还记得"，这在隐私上比不删更糟。
+- Replika 那句"删记忆会影响它回忆某些细节" [S1] 正好是反证：它的删除是**破坏索引一致性的删除**。我们要的是"删干净"，不是"删一半"。
+
 落地顺序：**先只做钩子账**——不依赖新存储，只需在现有摘要 prompt 里加一个必填字段，就能让"该提的时候提"立刻有素材；验证有效后再补常驻层与冲突账。
 
 ---
@@ -202,9 +208,9 @@ Proactive recall 是它唯一真正"活"的部分：不只是发通知，而是*
 
 **明确是推断的：** 3.1 的上下文分层与顺序，是从官方文案 + 隐私政策数据类别 + 第三方观察反推的，Luka 从未公开架构；"单轮 grounding"与"情绪权重在写入端"是我的归纳（后者有 Diary 作物证）；"平台侧人格基线"是从迁移后人格漂移反推，官方未承认。
 
-**数字不可靠的：** 42,160,934 是累计注册不是活跃；MAU、付费数、ARR 全部无官方数字（50 万付费、$14M ARR 均为第三方估算）；同一档位在官网 / App Store / 不同地区价格不同，本文所有价格只能当量级参考；"约 25 条消息"窗口是第三方估计。AppGoblin / AppGazers / bumetric 这类统计站互相矛盾（242K MAU vs $55K–287K/月 vs $5K/月），**不可用于任何严肃判断**。
+**数字不可靠的：** 42,160,934 是累计注册不是活跃；MAU、付费数、ARR 全无官方数字（50 万付费、$14M ARR 均为估算）；价格按版本/渠道/地区不同，只能当量级参考；"约 25 条消息"窗口是估计。AppGoblin / AppGazers / bumetric 这类统计站互相矛盾（242K MAU vs $55K–287K/月 vs $5K/月），**不可用于任何严肃判断**。
 
-**只有营销口径的：** "Always remembers what matters"、"a living understanding of you"、"the most emotionally intelligent AI ever built" [S1] 全部无机制支撑；"deeper system that draws on patterns" [S1] 是唯一一句像架构的话，但 patterns 是什么、怎么用、何时用全部空白。
+**只有营销口径的：** "Always remembers what matters"、"the most emotionally intelligent AI ever built" [S1] 无机制支撑；"deeper system that draws on patterns" [S1] 是唯一一句像架构的话，但 patterns 是什么、怎么用全部空白。
 
 **官方完全没说的：** 上下文窗口大小、压缩阈值与算法；记忆的存储介质与条目上限（免费 vs 付费的 "full memory" 差多少）；冲突记忆规则；删掉可见记忆后深层是否同步遗忘 [S30]；检索是否真按情绪或时间加权。
 

@@ -119,9 +119,11 @@ ChatGPT 的做法是**把人格从 prompt 里挪出去，变成独立旋钮**：
 
 ### 4.4 反向风险：自动记忆记太多
 
-第三方研究（2026，65 人、1058 段对话、2050 条记忆）称：96% 的记忆由模型自动写入；52% 属「心理侧写」（愿望/意图/情绪/信念）；28% 属 GDPR 隐私，7% 触及健康/宗教/政治等敏感类，据此质疑 OpenAI「不主动保存敏感信息」的承诺。[15]（预印本，结论打折。）
+第三方研究（2026，65 人、1058 段对话、2050 条记忆）称：96% 的记忆由模型自动写入；52% 属「心理侧写」（愿望/意图/情绪/信念）；28% 属 GDPR 隐私，7% 触及健康/宗教/政治等敏感类，据此质疑 OpenAI「不主动保存敏感信息」的承诺。[15]（预印本，打折。）
 
 对我们：陪伴场景每句话都高度敏感，而「愿望/意图/情绪」恰是我们最想记的。**照抄自动记忆 = 主动制造隐私债。** 必须「敏感类默认不落库 + 只落关系性事实」的白名单。
+
+---
 
 ## 5. 长会话工程做法对照
 
@@ -185,8 +187,6 @@ ChatGPT 的做法是**把人格从 prompt 里挪出去，变成独立旋钮**：
 **OpenAI 官方**
 [1] 记忆功能与新控件（2024-02/09、2025-04/06 更新）— https://openai.com/index/memory-and-new-controls-for-chatgpt/
 [2] Dreaming: Better memory for a more helpful ChatGPT（2026-06-04）— https://openai.com/index/chatgpt-memory-dreaming
-[3] Projects 发布报道（2024-12-14）— https://news.qq.com/rain/a/20241214A02QG900
-[4] ChatGPT 开始记得互动历史（EEA 等地暂缓）— https://www.ithome.com.tw/news/168377
 [5] Model Spec 2026-10-29，「Consider context carefully」— https://model-spec.openai.com/2026-10-29
 [6] ChatGPT 中的记忆（Memory FAQ）— https://help.openai.com/articles/8590148
 [7] ChatGPT 中的项目 — https://help.openai.com/articles/10169521
@@ -201,6 +201,8 @@ ChatGPT 的做法是**把人格从 prompt 里挪出去，变成独立旋钮**：
 [19] Managing context on the Claude Developer Platform — https://www.anthropic.com/news/context-management
 
 **第三方**
+[3] Projects 发布报道（2024-12-14）— https://news.qq.com/rain/a/20241214A02QG900
+[4] ChatGPT 开始记得互动历史（EEA 等地暂缓）— https://www.ithome.com.tw/news/168377
 [8] 逆向：ChatGPT 记忆的分层注入 — https://fisherdaddy.com/posts/chatgpt_memory/
 [9] 中文汇编：记忆系统的三个子系统 — https://news.qq.com/rain/a/20250516A04ICD00
 [12] Projects 实践（RAG 行为与失效模式）— https://www.gptmap.org/zh/posts/chatgpt-projects-guide
