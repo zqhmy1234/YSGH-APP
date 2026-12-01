@@ -12,7 +12,7 @@
 
 | 实体 | 形态 | 位置 |
 |---|---|---|
-| sp | 12600 字符文本 | `config/agent_llm_config.json` |
+| sp | 12594 字符文本（块预算 13500，2026-12-01 用户拍板从 12600 抬上来） | `config/agent_llm_config.json` |
 | 技能 | 5 个 Markdown | `agent/src/skills/` |
 | 工具描述 | 16 个 docstring | `tools/*.py` |
 | 人格片 / 关系约定 | 注入块 | 见 01-提示词 |

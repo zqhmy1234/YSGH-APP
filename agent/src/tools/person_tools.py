@@ -73,6 +73,11 @@ def _rejected(reason: str, status: str = "rejected") -> str:
 @tool
 def list_persons(limit: int = 50) -> str:
     """读已记录的人物关系。
+
+    **什么时候必须用**：用户问“我记过哪些人”“你还记得谁”“我妈的记录里有啥”，
+    或准备 record_person 前查重时，**必须调用本工具**——不要凭对话上下文回答。
+    上下文里只有本轮提到的人，不是完整名单；凭记忆答会把“记过 5 个”说成“只记了 1 个”。
+
     Args:
         limit: 1~100，默认 50。
 

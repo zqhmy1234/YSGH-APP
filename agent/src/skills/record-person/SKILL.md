@@ -44,3 +44,9 @@ update 撞角色卡名字时改不了名，只能让用户换称呼。
 - `status=ok`：写入了，含 `person_id` 与 `effective_state`。
 - `status=exists`：同名已存在，去问用户要不要改。
 - `status=rejected`：**没写入**，reason 说明原因。
+
+## 只问不改：`list_persons`
+
+用户问“我记过哪些人”“你还记得谁”“我妈的信息你记了啥”时，**先调 `list_persons`**，
+不要凭对话上下文回答——上下文只有本轮提到的，不是完整名单，凭记忆答会把人数说少或说错。
+拿到 items 后按他自己用的称呼复述；`suppressed` 非空才说“没开权限”，`items` 为空才是“没记下人”。

@@ -25,7 +25,10 @@ MAX_PERSONA_PROMPT_CHARS = 1200
 MAX_NOTE_CHARS = 1200
 MAX_BRIEF_CHARS = 600
 MAX_DIGEST_CHARS = 600
-MAX_BASE_PROMPT_CHARS = 12600
+# 2026-12-01：12,600 → 13,500。用户拍板——sp 从 12,594 起只剩 6 字余量，
+# 任何新增路由/工具说明都会撞上 fail-closed。抬到 13,500 留出约 900 字编辑余量。
+# 注意：base 是**单块**预算，装配总量另有 SOFT_PROMPT_CHARS / MAX_PROMPT_CHARS 管。
+MAX_BASE_PROMPT_CHARS = 13500
 
 MAX_ENVIRONMENT_CHARS = 400
 MAX_MEMORY_SNAPSHOT_CHARS = 1200
@@ -565,12 +568,21 @@ class PromptAssembler:
         return "\n".join(lines) if len(lines) > 1 else ""
 
     def _render_skill_catalog(self, ctx: PromptContext) -> str:
-        """本轮技能清单：一行一条，只给触发/不该用；不塞 SKILL.md 正文。"""
+        """本轮技能清单：一行一条，只给触发/不该用；不塞 SKILL.md 正文。
+
+        2026-12-01 修：此前只渲染「名称：用途」，**从没提过 read_skill** —— 模型
+        看得到 7 个技能名，却不知道有读取正文的工具，于是 18 轮对话 0 次技能读取
+        （e2e 实测）。渐进披露只披露了上半截，下半截（怎么读）没写。
+        """
         catalog = _as_mapping(ctx.skill_catalog)
         skills = catalog.get("skills") or []
         if not isinstance(skills, (list, tuple)) or not skills:
             return ""
-        lines = ["【本轮技能清单】"]
+        lines = [
+            "【本轮技能清单】每项只有名称与用途。写/改记忆、记/改人物、存/改/导出收藏、"
+            "读文件正文、按口语定位事件——这些动作**先调 read_skill(name) 读步骤再执行**，"
+            "不要凭名称猜；纯查询（统计、列人物、搜收藏）可直接调工具。读一次即可，不要重复读。",
+        ]
         for item in skills[:12]:
             skill = _as_mapping(item)
             name = _one_line(skill.get("name"), 64)

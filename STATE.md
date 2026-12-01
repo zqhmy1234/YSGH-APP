@@ -24,7 +24,7 @@
 | 一键起栈 | `deploy/up-app-tier.sh`（embedding → backend → agent → worker），固化 5 个曾漏配的参数 |
 | LLM 网关 | 官方 `litellm-database` 容器 + DB 模式；虚拟 key 可签发、可计费 |
 | 记忆链路 | 真实入口跑通：记一条 `事件/疲惫/["工作"]`、记人 `王秀兰/老妈/family` |
-| 15 轮行为验证 | **14/15 轮通过，触达 13 个业务工具**；脚本 `scripts/e2e/run_15_turns.py` |
+| 20 轮行为验证 | **20/20 轮通过，触达 18/18 个工具、7/7 个技能**（2026-12-01）；脚本 `scripts/e2e/run_15_turns.py` |
 | 文件类型 | 11 种样本上传 **10 通过**（json 被魔数白名单拒，`CONTENT_006`） |
 | 重试 | 应用层不再重试；只留网关单层 `num_retries: 2` |
 | 共情守卫 | 只硬拦安全类（禁语/评判/诊断）；温度类改为「高精度触发 + 局部改写」 |
@@ -97,7 +97,7 @@
 - `deploy/up-app-tier.sh` — 一键起 embedding → backend → agent → worker（含顺序、内存上限、自愈重启）
 - `deploy/litellm-gateway/start-db.sh` — DB 模式网关（含本地价格表开关）
 - `deploy/litellm-gateway/README.virtual-keys.md` — 虚拟 key 的签发与两个坑
-- `agent/scripts/verify_tools.py` — 16 个工具逐个真调
+- `agent/scripts/verify_tools.py` — 18 个工具逐个真调（2026-12-01 扩到含 search_favorites / list_recent_events）
 - `scripts/e2e/make_fixtures.py` + `scripts/e2e/run_15_turns.py` — 15 轮端到端行为验证
 
 ---

@@ -60,8 +60,10 @@ def search_favorites(query: str = "", limit: int = 20) -> str:
         limit: 返回条数，默认 20，最大 50。
 
     Returns:
-        JSON：{success, favorites: [...], total, message}。
-        没有结果时 success=false，如实说没收藏过/没匹配上，不要编一条收藏。
+        JSON：{status, success, favorites: [...], total, message}。
+        `status="empty"` + `success=true` = **调用成功、确实没有匹配**（照实说没收藏过）；
+        只有服务不可用才是 `success=false`。两者不要混：把"没数据"当失败会让模型
+        重试或说"服务坏了"。
     """
     try:
         response: BackendResponse = get_backend_client().search_favorites(
@@ -70,26 +72,31 @@ def search_favorites(query: str = "", limit: int = 20) -> str:
     except (BackendUnavailable, BackendContractError):
         return json.dumps(
             {
+                "status": "unavailable",
                 "success": False,
                 "favorites": [],
-                "message": "收藏服务暂不可用，请稍后重试",
+                "message": "收藏服务暂不可用，请稍后重试；不要说成「你没有收藏」",
             },
             ensure_ascii=False,
         )
     data = response.data if isinstance(response.data, dict) else {}
     favorites = _project_favorites(data.get("items"))
     if not favorites:
+        # 空结果不是失败：调用是成功的，只是没有匹配。`success=false` 只留给
+        # 服务异常（上面的 except 分支）——否则模型会把"没收藏过"说成"服务坏了"。
         return json.dumps(
             {
-                "success": False,
+                "status": "empty",
+                "success": True,
                 "favorites": [],
                 "total": 0,
-                "message": "没有匹配的 App 收藏；如实告诉用户，不要编造收藏内容",
+                "message": "已确认没有匹配的 App 收藏；如实告诉用户没收藏过/没匹配上，不要编造",
             },
             ensure_ascii=False,
         )
     return json.dumps(
         {
+            "status": "ok",
             "success": True,
             "favorites": favorites,
             "total": len(favorites),

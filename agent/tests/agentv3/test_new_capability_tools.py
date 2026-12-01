@@ -113,7 +113,10 @@ def test_list_recent_events_empty_is_honest(monkeypatch) -> None:
         lambda: SimpleNamespace(list_recent_events=lambda **_: SimpleNamespace(data={"items": []})),
     )
     out = _invoke(et.list_recent_events, days=7)
-    assert out["success"] is False
+    # 2026-12-01 口径修正：空结果 = 调用成功、只是没事件（status=empty, success=True）。
+    # 原来断言 success=False，会把"没事件"和"服务坏了"混成一类。
+    assert out["status"] == "empty"
+    assert out["success"] is True
     assert "不要编造" in out["message"]
 
 

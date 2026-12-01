@@ -152,6 +152,7 @@ def find_file(
     include_text: bool = False,
 ) -> str:
     """找回用户以前提交过的文件（含很久以前、已滚出对话窗口的）。
+    要正文（include_text=True）之前先 `read_skill('find-file')` 读正文口径与截断规则。
 
     什么时候用：用户说「上个月发的那个房产证 PDF 再发我一下」「把我的体检报告找出来」。
     返回的是**文件卡片元数据**（文件名/类型/时间/大小/预览URL/下载URL），

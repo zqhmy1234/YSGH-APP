@@ -1,4 +1,8 @@
-"""15 轮端到端行为验证：覆盖 5 个 skill、16 个工具、各类型文件。
+"""20 轮端到端行为验证：覆盖 7 个 skill、18 个工具、各类型文件。
+
+2026-12-01 扩了两类：① 新增工具 search_favorites / list_recent_events；② 原来只
+断言"调了哪个工具"，现在同时从 agent 日志的 `skill_read skill=<name>` 抓**技能**
+有没有被真正读取——不然"技能触发了"永远只是推断。
 
 设计原则（对账"行为验证而非单测"）：
   每轮跑真实入口 `POST /api/v1/chat/messages` → agent 图 → 工具 → PG，
@@ -29,6 +33,7 @@ BASE = os.getenv("E2E_BASE", "http://127.0.0.1:8010")
 AGENT = os.getenv("E2E_AGENT", "yishu-v3-agent")
 DATA = Path("/tmp/e2e-data")
 REPORT = Path("/tmp/e2e-report.json")
+SKILLS_DIR = Path(__file__).resolve().parents[2] / "agent" / "src" / "skills"
 
 
 def sh(cmd: str) -> str:
@@ -94,11 +99,16 @@ def agent_log_lines() -> list[str]:
     return out.splitlines()
 
 
-def tool_dist_since(before: int) -> tuple[dict[str, int], str]:
-    """从新增日志里取最后一次 chat_done 的 tool_dist 与 validator_status。"""
+def tool_dist_since(before: int) -> tuple[dict[str, int], str, set[str]]:
+    """从新增日志里取最后一次 chat_done 的 tool_dist、validator_status 与本轮技能。
+
+    技能来源是 `read_skill` 里单独记的 `skill_read skill=<name>`（read_skill 会进
+    tool_dist，但只有次数、没有名字，无法回答"哪个技能被读了"）。
+    """
     lines = agent_log_lines()[before:]
     dist: dict[str, int] = {}
     status = ""
+    skills: set[str] = set()
     for line in lines:
         m = re.search(r"tool_dist=\{([^}]*)\}", line)
         if m:
@@ -111,7 +121,10 @@ def tool_dist_since(before: int) -> tuple[dict[str, int], str]:
         m2 = re.search(r"validator_status=([\w:]+)", line)
         if m2:
             status = m2.group(1)
-    return dist, status
+        m3 = re.search(r"skill_read skill=([\w-]+)", line)
+        if m3:
+            skills.add(m3.group(1))
+    return dist, status, skills
 
 
 # (消息, 期望命中的工具, 说明)
@@ -125,13 +138,19 @@ TURNS: list[tuple[str, set[str], str]] = [
     ("我妈在家排行老三，这个帮我记到她的记录里", {"record_person"}, "record-person / 补字段"),
     ("我记过哪些人", {"list_persons"}, "list_persons"),
     ("我刚才说加班到十点那条记错了，其实是十一点，你改一下", {"update_memory_summary", "save_memory", "delete_memory"}, "revise-memory / 纠正"),
+    ("把刚才改好的那条，摘要改成“加班到十一点，很累”", {"update_memory_summary"}, "review-memory / 只改摘要"),
     ("把“心里有点堵”那条删掉，别的都留着", {"delete_memory"}, "delete_memory / 指明确"),
     ("帮我看看这个网页 https://example.com 讲了什么", {"fetch_url_content"}, "网页抓取"),
     ("我传过一份体检报告，能翻到吗", {"find_file"}, "find_file / 文件检索"),
     ("下面这段帮我存成收藏，标题叫《睡眠与情绪》：睡不好的人，白天更容易被小事激怒，"
      "而情绪起伏又会反过来拉长入睡时间，形成闭环。", {"save_knowledge_collection"}, "manage-collection / 新建"),
     ("我收藏里有没有跟睡眠有关的", {"search_knowledge_collections", "get_knowledge_summary"}, "manage-collection / 检索"),
+    ("把加班那条记忆关联到《睡眠与情绪》这篇收藏上", {"link_memory_to_collection"}, "manage-collection / 关联"),
     ("把收藏导出给我，导完把《睡眠与情绪》那条删掉", {"export_knowledge_collections", "delete_knowledge_collection"}, "导出 + 删除"),
+    # 2026-12-01 新增：新工具/新技能必须有语料触发，否则"工具加了但模型不知道"。
+    ("上个月我去了趟大理，那几天拍的东西还在吗", {"list_recent_events"}, "recall-events / 事件定位"),
+    ("我传的体检报告里，血压和睡眠那几项是多少", {"find_file"}, "find-file / 读正文"),
+    ("我一共存了多少条收藏，都是些什么类型", {"get_knowledge_summary"}, "manage-collection / 概览"),
 ]
 
 
@@ -172,7 +191,7 @@ def main() -> int:
             resp, body = None, {"code": "EXC", "message": str(exc)[:80]}
         elapsed = int((time.monotonic() - t0) * 1000)
         conversation_id = conversation_id or str((body.get("data") or {}).get("conversation_id") or "")
-        dist, vstatus = tool_dist_since(before)
+        dist, vstatus, skills = tool_dist_since(before)
         hit = bool(expect & set(dist))
         results.append(
             {
@@ -184,6 +203,7 @@ def main() -> int:
                 "reply": str(((body.get("data") or {}).get("reply") or {}).get("text") or "")[:120],
                 "expect": sorted(expect),
                 "tools": dist,
+                "skills": sorted(skills),
                 "validator": vstatus,
                 "ms": elapsed,
                 "ok": hit and getattr(resp, "status_code", 0) == 200,
@@ -191,7 +211,7 @@ def main() -> int:
         )
         mark = "✓" if results[-1]["ok"] else "✗"
         print(f"{mark} T{idx:02d} {msg[:22]:24s} http={getattr(resp,'status_code',0)} "
-              f"tools={sorted(dist) or '-'} {elapsed}ms")
+              f"tools={sorted(dist) or '-'} skills={sorted(skills) or '-'} {elapsed}ms")
 
     # 数据库断言
     db = {
@@ -203,21 +223,37 @@ def main() -> int:
         "files": psql(f"SELECT count(*) FROM contents WHERE user_id='{uid}'") or "0",
     }
     ok = sum(1 for r in results if r["ok"])
+    covered = sorted({t for r in results for t in r["tools"]} - {"read_skill"})
+    skills_seen = sorted({s for r in results for s in r["skills"]})
+    all_skills = sorted(
+        p.name for p in SKILLS_DIR.iterdir() if p.is_dir() and (p / "SKILL.md").exists()
+    )
+    missing_skills = [s for s in all_skills if s not in skills_seen]
     report = {
         "user": uid,
         "uploads": uploads,
         "turns": results,
         "db": db,
-        "summary": {"turns_ok": ok, "turns_total": len(results)},
+        "summary": {
+            "turns_ok": ok,
+            "turns_total": len(results),
+            "tools_covered": covered,
+            "skills_covered": skills_seen,
+            "skills_missing": missing_skills,
+        },
     }
     REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    covered = sorted({t for r in results for t in r["tools"]})
     print(f"\n通过 {ok}/{len(results)} 轮")
     print(f"触达工具 {len(covered)} 个：{covered}")
+    print(f"触达技能 {len(skills_seen)}/{len(all_skills)} 个：{skills_seen}")
+    if missing_skills:
+        print(f"未被读取的技能：{missing_skills}")
     print(f"库内：{db}")
     print(f"报告：{REPORT}")
-    return 0 if ok >= len(results) - 2 else 1
+    # 2026-12-01：从"允许错 2 轮"收紧到"全过"——行为验证要能当门禁用，
+    # 容忍两轮失败等于默认 13% 的触发是坏的。
+    return 0 if ok == len(results) else 1
 
 
 if __name__ == "__main__":

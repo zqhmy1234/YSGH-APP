@@ -47,6 +47,7 @@ def _project_events(raw_items: Any) -> list[dict[str, Any]]:
 @tool
 def list_recent_events(days: int = 30, limit: int = 20) -> str:
     """列出用户最近的事件（应用按时间/地点/内容聚合出的"一趟旅行""一场聚会"）。
+    用之前先 `read_skill('recall-events')`：怎么从口语时间落到事件，再决定是否展开。
 
     什么时候用：用户用**口语指代过去的一段经历**时先用它定位——
     「上次那趟旅行」「那天拍的照片」「我上个月去大理那次」。
@@ -62,8 +63,10 @@ def list_recent_events(days: int = 30, limit: int = 20) -> str:
         limit: 返回条数，默认 20，最大 100（服务端硬上限）。
 
     Returns:
-        JSON：{success, events: [{event_id,title,start_time,item_count,status}], message}。
-        没有事件时 success=false，如实说"没找到那段时间的事件"，不要编一趟旅行。
+        JSON：{status, success, events: [{event_id,title,start_time,item_count,status}], message}。
+        `status="empty"` + `success=true` = **调用成功、这段时间确实没有事件**；
+        只有服务不可用才是 `success=false`。两者不要混：把"没事件"当失败会让模型
+        说"服务坏了"，或者干脆编一趟旅行。
     """
     try:
         response: BackendResponse = get_backend_client().list_recent_events(
@@ -73,26 +76,36 @@ def list_recent_events(days: int = 30, limit: int = 20) -> str:
     except (BackendUnavailable, BackendContractError):
         return json.dumps(
             {
+                "status": "unavailable",
                 "success": False,
                 "events": [],
-                "message": "事件服务暂不可用，请稍后重试",
+                "message": "事件服务暂不可用，请稍后重试；不要说成「你没有事件」",
             },
             ensure_ascii=False,
         )
     data = response.data if isinstance(response.data, dict) else {}
     events = _project_events(data.get("items"))
     if not events:
+        # 空结果不是失败（与其他工具同口径：success 表示"调用成不成功"，
+        # 有没数据看 status/items）。否则模型会把"没找到事件"说成"服务异常"。
         return json.dumps(
             {
-                "success": False,
+                "status": "empty",
+                "success": True,
                 "events": [],
                 "days": data.get("days", days),
-                "message": "这段时间没有找到事件；如实告诉用户，不要编造一趟旅行或一次聚会",
+                "total": 0,
+                "message": (
+                    "已确认这段时间没有事件；如实告诉用户，不要编造一趟旅行或一次聚会。"
+                    "最多把 days 放大一次再试，仍为空就停——不要改用 find_file / "
+                    "search_memories 继续硬找（会撞递归上限，整轮作废）。"
+                ),
             },
             ensure_ascii=False,
         )
     return json.dumps(
         {
+            "status": "ok",
             "success": True,
             "events": events,
             "days": data.get("days", days),

@@ -29,13 +29,12 @@ TOOLS_DIR = REPO / "agent" / "src" / "tools"
 SKILLS_DIR = REPO / "agent" / "src" / "skills"
 
 # 刻意不写技能触发的工具：{工具名: 理由}
+#
+# 2026-12-01：`list_persons` 从白名单移除——record-person 技能新增「只问不改」
+# 一节后，它已被技能覆盖；白名单只留真正"技能里不该教"的工具。
 # 只允许两类理由 —— ① sp（config/agent_llm_config.json 的 sp）已直接约束用法；
 # ② 破坏性/导出类操作，产品口径是**不引导模型主动调用**（写技能触发等于教它主动删）。
 INTENTIONAL_NO_SKILL_TRIGGER: dict[str, str] = {
-    "list_persons": (
-        "sp 的「生活里的人」段已直接约束「先查 list_persons，已记过的不重复记」；"
-        "record-person 技能只负责新建流程，查重是前置条件、写在技能里会重复两处口径"
-    ),
     "delete_knowledge_collection": (
         "破坏性操作：产品口径是不引导模型主动删除，只在用户明确说「删掉那篇收藏」时"
         "由 sp 的「收藏族」一句直达；写进技能触发说明等于教模型主动提议删除"

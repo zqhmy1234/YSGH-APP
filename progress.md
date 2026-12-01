@@ -1039,3 +1039,11 @@ ShareSheet（须真机验"保存到相册"）。
 **验**：15 轮真实入口对话 **14/15 通过、触达 13 个业务工具**（`scripts/e2e/run_15_turns.py`）｜11 种文件样本上传 **10 通过**（json `CONTENT_006`）｜16 工具逐个真调（`agent/scripts/verify_tools.py`）
 **标准**：应用层不再重试（整轮重跑会重放副作用），只留网关 `num_retries: 2`；质量类改「局部改写 + 独立预算」
 **已知缺口**：上传文件正文对 agent 不可见（`find_file` 只给元数据）｜`update_memory_summary`/`link_memory_to_collection`/`get_knowledge_summary` 对话里触发不到
+
+---
+
+## 2026-12-01 行为验证（20 轮 / 18 工具 / 7 技能）
+
+**验**：`scripts/e2e/run_15_turns.py`（已扩到 20 轮）→ **20/20 通过，18/18 工具、7/7 技能全部被触发**；`agent/scripts/verify_tools.py` 18 个工具逐个真调，无异常。
+
+**修**：① 技能目录此前只渲染「名称+用途」，从没提 `read_skill` —— 渐进披露缺了下半截，实测 18 轮 0 次技能读取；② `search_favorites`/`list_recent_events` 把"空结果"记成 `success=false`，模型会当成服务坏了；③ recall-events 缺"空结果就停"规则，实测一轮连调 6 个工具撞递归上限、整轮回复作废。

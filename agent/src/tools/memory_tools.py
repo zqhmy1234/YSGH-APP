@@ -789,6 +789,10 @@ def save_memory(
     supersedes: str = "",
 ) -> str:
     """存一条记忆到账本（按消息与内容算幂等，同一句不会重复写）。
+    写之前先 `read_skill('record-memory')` 读字段规则（什么时候算一条、evidence 怎么给）。
+    **如果用户是在纠正旧记忆**（说"记错了/其实是/改成"）：必须先
+    `read_skill('revise-memory')`，然后用 `supersedes=旧 entry_id` **一次写完新的并关掉旧的**；
+    不要直接再存一条，否则两条矛盾的事实会并存。
     什么时候用：对方在讲自己的经历、想法、情绪、计划、反思。
     什么时候不用：外来的文章/帖子/截图 → 用 save_knowledge_collection。
 
@@ -1258,6 +1262,8 @@ def get_recent_memories(days: int = 7, limit: int = 20) -> str:
 def get_memory_stats() -> str:
     """看账本计数：总条数、各层计数、最早与最近时间，以及分类/情绪/主题汇总。
 
+    用户问"我都记了什么/一共多少条/都存了些什么"时，先用 `read_skill('review-memory')`
+    确认该走计数、近期还是检索三条路里的哪条，再决定调哪个工具。
     Returns:
         JSON。总数看 total_memories；分类计数在 category_counts，
         情绪分布看 mood_distribution，主题分布看 topic_distribution。
@@ -1484,6 +1490,7 @@ def save_knowledge_collection(
     content_format: str | None = None,
 ) -> str:
     """收藏一条外部信息（文章、帖子、观点、数据、图片）。
+    存之前先 `read_skill('manage-collection')` 读参数规则与正文长度限制。
     什么时候用：内容来自外部，不是对方自己的经历。
 
     Args:

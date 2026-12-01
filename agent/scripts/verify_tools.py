@@ -1,4 +1,4 @@
-"""16 个工具逐个真调一遍（在 agent 容器内跑，带真实 user 上下文）。
+"""18 个工具逐个真调一遍（在 agent 容器内跑，带真实 user 上下文）。
 
 用途：改完工具/客户端后，确认每个工具都还能"通到后端并拿到合理状态"，而不是只有单测绿。
 
@@ -39,6 +39,8 @@ from tools.url_fetch_tools import (  # noqa: E402
     delete_knowledge_collection, export_knowledge_collections,
     fetch_url_content, link_memory_to_collection,
 )
+from tools.event_tools import list_recent_events  # noqa: E402
+from tools.favorite_tools import search_favorites  # noqa: E402
 from tools.file_tools import find_file  # noqa: E402
 
 results: list[tuple[str, str, str]] = []
@@ -52,14 +54,26 @@ def run(name: str, fn, /, **kw):
         raw = target(**kw)
         data = json.loads(raw) if isinstance(raw, str) and raw.strip().startswith("{") else raw
         if isinstance(data, dict):
-            status = data.get("status") or ("ok" if data.get("success") else "?")
+            # list_persons 这类老工具只回 items/suppressed、没有 status 字段：
+            # 按条数补一个可读状态，别在汇总里显示成 "?"（"?" 会被误读成未知故障）。
+            if data.get("status"):
+                status = data["status"]
+            elif "success" in data:
+                status = "ok" if data["success"] else "failed"
+            elif isinstance(data.get("items"), list):
+                status = "ok" if data["items"] else "empty"
+            else:
+                status = "?"
             extra = ""
             for k in ("entry_id", "collection_id", "person_id", "total_memories",
-                      "soft", "superseded_by", "url", "count", "reason"):
+                      "soft", "superseded_by", "url", "count", "reason", "total"):
                 if k in data and data[k] not in (None, "", 0):
                     extra += f" {k}={str(data[k])[:36]}"
             if "success" in data:
                 extra += f" success={data['success']}"
+            if isinstance(data.get("items"), list) or isinstance(data.get("events"), list):
+                n = len(data.get("items") or data.get("events") or [])
+                extra += f" items={n}"
             results.append((name, str(status), extra.strip()))
             print(f"[OK ] {name:34s} status={status}{(' ' + extra) if extra else ''}")
         else:
@@ -117,6 +131,12 @@ run("fetch_url_content", fetch_url_content, url="https://example.com")
 
 # ── 文件族 ──────────────────────────────────────────────
 run("find_file", find_file, query="体检报告")
+# #14：include_text 是 2026-12-01 新加的能力，必须验证"真能拿到正文且被截断"，
+# 只验元数据等于没验。
+run("find_file(include_text)", find_file, query="体检报告", include_text=True)
+# #50 / #20：两个新工具（App 收藏 / 事件定位）也要各真调一次。
+run("search_favorites", search_favorites, query="")
+run("list_recent_events", list_recent_events, days=30, limit=10)
 
 # ── 人物族 ──────────────────────────────────────────────
 run("list_persons", list_persons)

@@ -20,7 +20,7 @@
 - **栈**：`yishu-backend:new` / `yishu-agent:new` 运行中；`deploy/up-app-tier.sh` 一键起
   embedding→backend→agent→worker（顺序、内存上限、`--restart` 全固化）；网关为官方
   `litellm-database` 容器 + DB 模式，虚拟 key 可签发/计费（`deploy/litellm-gateway/start-db.sh`）。
-- **验**：15 轮真实入口对话 **14/15 通过、触达 13 个业务工具**（`scripts/e2e/run_15_turns.py`）；
+- **验**：20 轮真实入口对话 **20/20 通过、触达 18/18 工具 + 7/7 技能**（2026-12-01，`scripts/e2e/run_15_turns.py`）；
   11 种文件样本上传 **10 通过**（json 被魔数白名单拒，`CONTENT_006`）；16 工具逐个真调
   （`agent/scripts/verify_tools.py`）。
 - **未做完**（有前置条件，不做无验证的改动）：

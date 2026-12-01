@@ -168,10 +168,14 @@ def skill_catalog() -> str:
     SKILL.md 属部署时静态资源，`lru_cache` 安全；动态改文件后调用
     `skill_catalog.cache_clear()` 即可（测试也用它隔离）。
     """
-    lines = ["[可用技能] 下面每项只给了名称与用途；需要完整步骤时先调 read_skill(name)，不要凭名称猜。"]
+    lines = [
+        "[可用技能] 下面每项只给名称与用途。**下列动作必须先 read_skill(name) 读步骤再执行，"
+        "不要凭名称猜**：写/改记忆、记/改人物、存/改/导出收藏、读文件正文、按口语定位事件。",
+        "纯查询（统计条数、列人物、搜收藏）可直接调工具，不必先读技能。",
+    ]
     for item in skill_catalog_payload()["skills"]:
         lines.append(f"- {item['name']}：{item['description']}")
-    lines.append("调用 read_skill 后再按正文步骤执行；技能不算工具清单里的工具。")
+    lines.append("技能不属于工具清单；read_skill 只是把步骤读进上下文，读一次即可，不要重复读。")
     return "\n".join(lines)
 
 
@@ -201,6 +205,12 @@ def read_skill(name: str) -> str:
     # 只有真正读到正文才记"已读"；失败不记，允许下一次带正确参数重试。
     if not body.startswith("读取技能失败"):
         _mark_read(name)
+        # 可观测性（2026-12-01）：`read_skill` 不进 `_TOOL_LIST`，所以
+        # `tool_dist` 里永远看不到它——行为验证没法回答"这个技能到底有没有被
+        # 读过"。这里单独记一条结构化日志，e2e 从 agent 日志里抓 skill= 名字。
+        from yishu.observability import log_event  # 延迟导入：模块导入期不依赖观测栈
+
+        log_event("skill_read", skill=name, chars=len(body))
     return body
 
 
