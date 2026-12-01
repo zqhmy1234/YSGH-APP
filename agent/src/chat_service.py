@@ -621,8 +621,14 @@ def health() -> HealthResponse:
 
 
 @app.get("/metrics")
-def metrics_snapshot() -> dict:
-    """进程内指标快照（H-09）。没有采集端，先给一个能读的口子。"""
+def metrics_snapshot(x_agent_token: str | None = Header(default=None)) -> dict:
+    """进程内指标快照（H-09）。
+
+    鉴权口径与 `/internal/checkpoints` 一致：同一把 `AGENT_SERVICE_TOKEN`。
+    指标虽是聚合数，但里面有灰度分组与失败分布，属于运行态信息，
+    不该像 `/health` 那样裸奔（8300 只对内，但"只对内"不是鉴权）。
+    """
+    _require_token(x_agent_token)
     from agents import metrics as _metrics
 
     return _metrics.snapshot()

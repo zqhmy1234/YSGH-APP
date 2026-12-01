@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -59,7 +60,7 @@ class RunBudget:
     #: H-10 灰度：False = 只观测不拦截（shadow），用于小流量试行新规则
     enforce: bool = True
     #: 同一个工具在本轮最多调几次（换参数硬找也算循环）
-    max_per_tool: int = 4
+    max_per_tool: int = 6
     tool_calls: int = 0
     repeat_streak: int = 0
     last_signature: str = ""
@@ -67,6 +68,8 @@ class RunBudget:
     tool_dist: dict[str, int] = field(default_factory=dict)
     failures: dict[str, int] = field(default_factory=dict)
     variant: str = "B"
+    #: 并行工具调用会同时改计数（LangGraph 可能批量执行），必须加锁
+    _lock: object = field(default_factory=threading.Lock, repr=False, compare=False)
 
     # ── 判定 ──────────────────────────────────────────────────
     def elapsed(self) -> float:
@@ -74,14 +77,17 @@ class RunBudget:
 
     def check(self, tool: str, args: object) -> str:
         """执行**之前**调用。返回非空字符串 = 不要执行，直接把这句话回给模型。"""
-        if self.stop_reason:
+        # 注意：这里也必须看 enforce。第一版漏了——影子模式第 4 次调用
+        # 会被这个守卫拦住，等于"只观测"名不副实（已被测试抓出）。
+        if self.stop_reason and self.enforce:
             return self.stop_reason
         if self.elapsed() > self.deadline_s:
             self.stop_reason = (
                 f"这一轮已经超过 {int(self.deadline_s)} 秒了。别再调工具，"
                 f"用已有信息把话说完；没做完就直说没做完。"
             )
-            return self.stop_reason
+            if self.enforce:      # 影子模式不拦（否则 A 组连长任务都跑不完）
+                return self.stop_reason
         # H-02：预留额度 —— 进入收尾区后不再开新动作，保证"能把话说完整"
         if self.reserve_ratio > 0:
             if self.elapsed() > self.deadline_s * (1 - self.reserve_ratio):
@@ -114,26 +120,31 @@ class RunBudget:
                 return self.stop_reason
 
         sig = signature(tool, args)
-        if sig == self.last_signature:
-            self.repeat_streak += 1
-        else:
-            self.last_signature = sig
-            self.repeat_streak = 1
-        if self.repeat_streak > self.max_repeat:
+        with self._lock:                       # type: ignore[attr-defined]
+            if sig == self.last_signature:
+                self.repeat_streak += 1
+            else:
+                self.last_signature = sig
+                self.repeat_streak = 1
+            streak = self.repeat_streak
+        if streak > self.max_repeat:
             self.stop_reason = (
                 f"你已经用同样的参数调过 {tool} {self.max_repeat} 次了，结果不会变。"
                 f"换个做法，或者直接告诉他这次没成。"
             )
-            return self.stop_reason
+            if self.enforce:      # 影子模式同样不拦（与其它分支一致）
+                return self.stop_reason
         return ""
 
     def record(self, tool: str) -> None:
         """执行之后调用（无论成功失败）。"""
-        self.tool_calls += 1
-        self.tool_dist[tool] = self.tool_dist.get(tool, 0) + 1
+        with self._lock:                       # type: ignore[attr-defined]
+            self.tool_calls += 1
+            self.tool_dist[tool] = self.tool_dist.get(tool, 0) + 1
 
     def record_failure(self, kind: str) -> None:
-        self.failures[kind] = self.failures.get(kind, 0) + 1
+        with self._lock:                       # type: ignore[attr-defined]
+            self.failures[kind] = self.failures.get(kind, 0) + 1
 
     def summary(self) -> dict:
         return {
@@ -160,7 +171,18 @@ def signature(tool: str, args: object) -> str:
 # ContextVar 被**复制**到子线程，子线程里的 `record()` 改的是副本，
 # 回不到主线程。改成"对象挂在 request_context.extra 上"：ContextVar 复制的是
 # **引用**，改对象字段处处可见。
-_FALLBACK = RunBudget()
+import threading
+
+_LOCAL = threading.local()
+
+
+def _fallback() -> RunBudget:
+    """无请求上下文时（测试/脚本）的兜底。按线程隔离，避免并发共享计数。"""
+    b = getattr(_LOCAL, "budget", None)
+    if not isinstance(b, RunBudget):
+        b = RunBudget()
+        _LOCAL.budget = b
+    return b
 
 
 def _current_user() -> str:
@@ -183,7 +205,7 @@ def start_run() -> RunBudget:
         deadline_s=_env_float("AGENT_RUN_DEADLINE_S", DEFAULT_DEADLINE_S),
         max_tool_calls=_env_int("AGENT_MAX_TOOL_CALLS", DEFAULT_MAX_TOOL_CALLS),
         max_repeat=_env_int("AGENT_MAX_REPEAT_CALL", DEFAULT_MAX_REPEAT),
-        max_per_tool=_env_int("AGENT_MAX_PER_TOOL", 4),
+        max_per_tool=_env_int("AGENT_MAX_PER_TOOL", 6),
         reserve_ratio=_env_float("AGENT_RESERVE_RATIO", 0.2),
         # 灰度：B 组才真正拦截，A 组只记录（shadow）——用来验证规则准不准
         enforce=(v == "B"),
@@ -198,7 +220,7 @@ def start_run() -> RunBudget:
             return b
     except Exception:  # noqa: BLE001 —— 没有上下文时退回模块级实例（测试/脚本）
         pass
-    _FALLBACK = b
+    _LOCAL.budget = b
     return b
 
 
@@ -212,13 +234,12 @@ def current() -> RunBudget | None:
             return b
     except Exception:  # noqa: BLE001
         pass
-    return _FALLBACK
+    return _fallback()
 
 
 def reset() -> None:
     """清空（测试用）。"""
-    global _FALLBACK
-    _FALLBACK = RunBudget()
+    _LOCAL.budget = RunBudget()
     try:
         from yishu.context import request_context
 

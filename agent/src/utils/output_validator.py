@@ -11,6 +11,7 @@
 6. 共情校验 - 有没有接住（判定在 backend，单一真源）
 7. 存记完成态 - 不在话里报"存好了/记下了"
 8. 删除声明对账 - 说删了就得真删；说永久就得真的不可找回（读 undoable）
+9. 失败不报完成 - 工具这一轮失败，回复里不许说"存好了/改好了"
 """
 
 import json
@@ -269,18 +270,24 @@ class OutputValidator:
     _ATTRIBUTIVE = ("的", "那", "这")
 
     def _this_turn_tool_calls(self, messages: list[AnyMessage]) -> list[str]:
-        """本轮（最后一条 human 之后）调用过的工具名。"""
-        start = 0
-        for i, m in enumerate(messages):
-            if getattr(m, "type", "") == "human":
-                start = i
+        """本轮调用过的工具名。
+
+        2026-12-01 修的坑：原来"从最后一条 human 之后扫"。但校验重写轮会**插入一条
+        带 `[校验反馈]` 的 HumanMessage**，于是"本轮"被切成空段——第一轮明明删成功，
+        重写轮却判"没调删除工具"，把正确回复判成违规。
+        现在从末尾往前扫，遇到**真正的本轮用户消息**才停；反馈消息跳过。
+        """
         names: list[str] = []
-        for m in messages[start:]:
+        for m in reversed(messages):
+            if getattr(m, "type", "") == "human":
+                if "[校验反馈]" in str(getattr(m, "content", "")):
+                    continue
+                break
             for call in (getattr(m, "tool_calls", None) or []):
                 name = call.get("name") if isinstance(call, dict) else getattr(call, "name", "")
                 if name:
                     names.append(str(name))
-        return names
+        return list(reversed(names))
 
     def _delete_payloads(self, messages: list[AnyMessage]) -> list[dict]:
         """本轮删除类工具的返回体（ToolMessage.content 就是 JSON 原文）。"""
@@ -331,6 +338,34 @@ class OutputValidator:
         if any(p.get("undoable") is False for p in payloads):
             if any(w in reply for w in self._REVERSIBLE):
                 return "说“还能找回”了，但这次是硬删（删了就没了）：按工具的 undoable 说"
+        return ""
+
+    #: 完成类措辞（与删除域互补：那管"删"，这管"存/改/关联"）
+    _COMPLETION_WORDS = ("存好了", "记下了", "改好了", "改过来了", "关联好了", "导出好了", "已经存", "已存")
+    #: 工具失败的两种形态：中间件兜底话术 / LangChain 包装
+    _FAILURE_MARKS = ("操作遇到问题", "Error invoking tool")
+
+    def _check_failure_claim(self, ai_reply: str, messages: list[AnyMessage] | None) -> str:
+        """工具这一轮失败了，回复却报"完成" —— 这是最伤信任的一种失真。
+
+        与第 7 项（禁止报存/记完成态）互补：第 7 项管"别多嘴"，这条管"别说假话"。
+        """
+        if not messages:
+            return ""
+        reply = ai_reply or ""
+        if not any(w in reply for w in self._COMPLETION_WORDS):
+            return ""
+        # 只看本轮（末尾往前，遇到真正的用户消息即停；反馈消息跳过）
+        for m in reversed(messages):
+            if getattr(m, "type", "") == "human":
+                if "[校验反馈]" in str(getattr(m, "content", "")):
+                    continue
+                break
+            if getattr(m, "type", "") == "tool" and any(
+                k in str(getattr(m, "content", "")) for k in self._FAILURE_MARKS
+            ):
+                name = str(getattr(m, "name", "") or "工具")
+                return f"{name} 这一轮没成功，回复却说完成了：如实说没成，别报成功"
         return ""
 
     def _check_empathy(self, ai_reply: str, messages: list[AnyMessage] | None) -> str:
@@ -446,6 +481,11 @@ class OutputValidator:
         delete_issue = self._check_delete_claims(ai_reply, messages)
         if delete_issue:
             issues.append(delete_issue)
+
+        # 9. 工具失败却报完成（H-06 的另一半）
+        failure_issue = self._check_failure_claim(ai_reply, messages)
+        if failure_issue:
+            issues.append(failure_issue)
 
         if issues:
             issue_text = "；".join(issues)

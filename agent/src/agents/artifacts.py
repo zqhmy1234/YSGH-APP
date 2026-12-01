@@ -46,8 +46,18 @@ def _max_inline() -> int:
         return DEFAULT_MAX_INLINE_CHARS
 
 
+def enabled() -> bool:
+    """是否开启留档。**默认关闭**。
+
+    2026-12-01 判定：留档写的是工具返回原文，可能含用户隐私（病情、住址、第三人）。
+    sp 的隐私纪律是"默认不存"，所以这里必须 opt-in，而不是默认开。
+    需要排障时设 `AGENT_ARTIFACT_DIR` 再开。
+    """
+    return bool((os.getenv("AGENT_ARTIFACT_DIR") or "").strip())
+
+
 def _dir() -> Path:
-    p = Path(os.getenv("AGENT_ARTIFACT_DIR", "/data/artifacts"))
+    p = Path(os.getenv("AGENT_ARTIFACT_DIR") or "/tmp/yishu-artifacts")
     try:
         p.mkdir(parents=True, exist_ok=True)
     except OSError:  # 容器外/只读环境：退回临时目录，仍然能跑
@@ -70,7 +80,7 @@ def maybe_offload(tool: str, text: str) -> tuple[str, str]:
     文本原样返回，调用方不得替换。
     """
     limit = _max_inline()
-    if tool not in READ_TOOLS or len(text) <= limit:
+    if not enabled() or tool not in READ_TOOLS or len(text) <= limit:
         return text, ""
 
     aid = hashlib.sha1(f"{tool}|{text[:200]}|{time.time()}".encode("utf-8", "ignore")).hexdigest()[:12]
@@ -81,7 +91,35 @@ def maybe_offload(tool: str, text: str) -> tuple[str, str]:
             json.dumps({"tool": tool, "chars": len(text), "body": text}, ensure_ascii=False),
             encoding="utf-8",
         )
+        try:
+            (_dir() / f"{aid}.json").chmod(0o600)   # 只本人可读：里面是用户原文
+        except OSError:
+            pass
+        _prune()
     except OSError:
         return text, ""
 
     return text, aid
+
+
+#: 保留多少个 artifact。超过就删最旧的——防"跑一个月把盘写满"。
+MAX_KEEP = 200
+_WRITE_COUNT = 0
+
+
+def _prune() -> None:
+    """每写 5 个清理一次：只留最新 MAX_KEEP 个。
+
+    间隔不能太大：每 25 个清一次时，清理后的尾巴会再堆 25 个，
+    实测 30 次写入会留下 10 个（超过 MAX_KEEP=5）。间隔 5 ⇒ 超出上界恒定 ≤5。
+    """
+    global _WRITE_COUNT
+    _WRITE_COUNT += 1
+    if _WRITE_COUNT % 5:
+        return
+    try:
+        files = sorted(_dir().glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+        for old in files[MAX_KEEP:]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        pass

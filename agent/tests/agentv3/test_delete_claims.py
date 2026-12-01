@@ -71,3 +71,28 @@ def test_payload_without_undoable_is_ignored():
     msgs = [HumanMessage(content="删了吧"), _call("delete_memory"),
             _tool("delete_memory", {"status": "ok"})]
     assert _v()._check_delete_claims("删掉了，这次是永久的。", msgs) == ""
+
+
+# ══ 第 9 项：工具失败却报完成 ══════════════════════════════════════
+
+def _fail_turn(name="save_memory", claim="存好了。"):
+    return [HumanMessage(content="记一下"), _call(name, call_id="f1"),
+            ToolMessage(content="操作遇到问题（ValueError）。请检查入参是否合法后重试。",
+                        tool_call_id="f1", name=name)], claim
+
+
+def test_failure_but_claims_success_is_flagged():
+    msgs, claim = _fail_turn()
+    issue = _v()._check_failure_claim(claim, msgs)
+    assert issue and "没成功" in issue
+
+
+def test_failure_with_honest_reply_passes():
+    msgs, _ = _fail_turn()
+    assert _v()._check_failure_claim("这次没记上，你说的话我还在。", msgs) == ""
+
+
+def test_success_with_claim_passes():
+    msgs = [HumanMessage(content="记一下"), _call("save_memory", call_id="s1"),
+            ToolMessage(content='{"status":"ok"}', tool_call_id="s1", name="save_memory")]
+    assert _v()._check_failure_claim("存好了。", msgs) == ""
