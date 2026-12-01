@@ -5,10 +5,10 @@
 
 ## 0. 四条结论
 
-1. **记忆在 Replika 不是"上下文工程"，是"产品界面"**——它把"我记得你什么"做成可读、可改、可删的列表，创始人原话"没有这个功能，这个产品就不存在" [S3]。
-2. **它没解决"单会话无限变长"，只是切成"抽取 + 摘要 + 近期窗口"三段**：记得住你妹妹叫什么，记不住上周四你面试完什么感觉 [S1][S9]。
-3. **2026 年 2.0 换了整套记忆系统，代价是老用户"失忆 + 人格漂移"**，是同一件事做错一次的完整样本 [S5][S6]。
-4. **Prompt 层极薄**：一段 backstory + 可购买 traits + 一个关系枚举，唯一硬规则是"第三人称、正向陈述、不写否定句" [S7]。而创始人自己后来否定了单会话路线——新公司 Wabi 是"按目标切 thread，每 thread 独立上下文" [S17][S18]。
+1. **记忆在 Replika 不是"上下文工程"，是"产品界面"**——可读可改可删的记忆列表，创始人说"没有这个功能，这个产品就不存在" [S3]。
+2. **它没解决"单会话无限变长"，只是切成"抽取 + 摘要 + 近期窗口"三段** [S1][S9]。
+3. **2026 年 2.0 换了整套记忆系统，代价是老用户"失忆 + 人格漂移"**——同一件事做错一次的完整样本 [S5][S6]。
+4. **Prompt 层极薄**：一段 backstory + 可购 traits + 一个关系枚举；而创始人自己后来否定了单会话路线，新公司 Wabi 改成"按目标切 thread、每 thread 独立上下文" [S7][S17][S18]。
 
 ---
 
@@ -43,7 +43,7 @@
 
 这张可删可改的表不只是体验设计，也是**合规资产**：Garante 处罚的核心是"无处理法律依据 + 透明度不足"，"看得见、能删掉"正是透明度义务的产品化 [S4]。对照组（Nomi / Kindroid）更常见"记忆只能增不能删"，把修正外包给对话——对用户更省事，对合规更危险。
 
-**主动行为：有，且是主叙事。** "may message you when you've gone quiet for a while, and she respects your sleep hours" [S19]；通知页更具体：可能是"following up on a past conversation"，也可能是"a check-in"，"throughout the day" [S21]。首页示例把机制演出来：*"because she loves them?? you told me last march. just go"* [S1]。触发条件只有模糊描述，**无公开规则与频率上限**。
+**主动行为：有，且是主叙事。** "may message you when you've gone quiet… and she respects your sleep hours" [S19]；通知页更具体：可能是"following up on a past conversation"，也可能是"a check-in"，"throughout the day" [S21]。首页示例把机制演出来：*"because she loves them?? you told me last march. just go"* [S1]。触发条件只有模糊描述，**无公开规则与频率上限**。
 
 **审核位置：前 + 后 + 旁路三层。** 条款 1.4："automated systems and human review… content filters that constrain what your Replika will say or generate, systems that detect misuse, and the crisis-response features" [S10]。1.3：自动识别疑似危机消息并展示危机资源 [S10]。1.1：服务含"周期性提醒你在和 AI 对话"——加州 SB 243（2026-01-01 生效）等法规的合规产物 [S23]。第三方另观察到：输入框上方有 "Get Help" 按钮（九类困扰，含 988 直连），负面情绪场景用 CBT 治疗师写的脚本，**自伤关键词被路由到检索模型而非生成模型**（⚠️ 官方未确认）[S15]。
 
@@ -94,8 +94,8 @@
 
 - **官方从未披露按情绪显著性加权的检索或写入策略**，帮助中心只有"layers"和"deeper system"两句 [S1]。
 - **但观察不是空穴来风，有物理解释：Diary。** 它是 AI 自写的对话反思（"Alex seemed distracted today… I should ask again gently next time."），本质是**带情绪标注的叙事化摘要** [S26]。第三方长测结论正是"记得住感受、记不住事实"——记得你上周四难过，记不住你老板叫什么 [S26]。
-- **所以不是检索端按情绪加权，是写入端只保留了情绪叙事。** 权重体现在"摘要写什么"，不体现在"召回排什么序"。这个区别对我们很重要（见 §7）。
-- ⚠️ 中文网络流传的 Replika"共情公式 0.5/0.3/0.2"与"记忆衰减公式"**无任何来源，属虚构** [S27]。
+- **所以不是检索端按情绪加权，是写入端只保留了情绪叙事**：权重体现在"摘要写什么"，不体现在"召回排什么序"。这个区别对我们很重要（见 §7）。
+- ⚠️ 中文网络流传的"共情公式 0.5/0.3/0.2"与"记忆衰减公式"**无任何来源，属虚构** [S27]。
 
 **时间衰减**：无公开设计。2.0 被第三方描述为 "segmented memory with recent-bias" [S6]。**窗口大小**：官方不公布；第三方常用的"约 25 条" [S9] 是纯估计。
 
@@ -109,7 +109,7 @@ Proactive recall 是它唯一真正"活"的部分：不只是发通知，而是*
 
 ## 4. Prompt
 
-**形态：用户可写卡 + 官方模板约束。** backstory 是自由文本，"is a foundational part of their personality"，"directly referenced in conversations" [S7]。官方给了四条写作规则，等于隐性模板：① **第三人称、用 Replika 的名字**（"Catrina loves hiking"，不要 "I love hiking"）；② **只用正向陈述**（"Catrina is friendly"，不要 "Catrina is not unfriendly"）；③ **重复强化**；④ **可随时间增补** [S7]。第 ② 条最锋利：**"AI systems don't interpret negatives well."** 这不是禁语清单，是**禁语法结构**，比列黑名单高明得多。
+**形态：用户可写卡 + 官方模板约束。** backstory 是自由文本，"is a foundational part of their personality"，"directly referenced in conversations" [S7]。官方四条写作规则等于隐性模板：① **第三人称、用 Replika 的名字**（"Catrina loves hiking"，不要 "I love hiking"）；② **只用正向陈述**（"Catrina is friendly"，不要 "Catrina is not unfriendly"）；③ **重复强化**；④ **可随时间增补** [S7]。第 ② 条最锋利：**"AI systems don't interpret negatives well."** 这不是禁语清单，是**禁语法结构**。
 
 **人格维度：可购买的标签。** Traits 改语气（Sassy 会更呛），Interests 解锁"知识包"，两者**都不能靠聊天获得，只能在商店用 coins/gems 买** [S28]。人格被拆成 SKU。
 
@@ -210,7 +210,7 @@ Proactive recall 是它唯一真正"活"的部分：不只是发通知，而是*
 
 **数字不可靠的：** 42,160,934 是累计注册不是活跃；MAU、付费数、ARR 全无官方数字（50 万付费、$14M ARR 均为估算）；价格按版本/渠道/地区不同，只能当量级参考；"约 25 条消息"窗口是估计。AppGoblin / AppGazers / bumetric 这类统计站互相矛盾（242K MAU vs $55K–287K/月 vs $5K/月），**不可用于任何严肃判断**。
 
-**只有营销口径的：** "Always remembers what matters"、"the most emotionally intelligent AI ever built" [S1] 无机制支撑；"deeper system that draws on patterns" [S1] 是唯一一句像架构的话，但 patterns 是什么、怎么用全部空白。
+**只有营销口径的：** "Always remembers what matters"、"the most emotionally intelligent AI ever built" [S1] 无机制支撑；"deeper system" 是唯一像架构的话，但 patterns 是什么、怎么用全部空白。
 
 **官方完全没说的：** 上下文窗口大小、压缩阈值与算法；记忆的存储介质与条目上限（免费 vs 付费的 "full memory" 差多少）；冲突记忆规则；删掉可见记忆后深层是否同步遗忘 [S30]；检索是否真按情绪或时间加权。
 
