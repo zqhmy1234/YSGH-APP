@@ -73,9 +73,41 @@ _AGENT_NO_TOOLS: dict | None = None
 _ASSEMBLER = PromptAssembler()
 
 
+# 截断日志的节流：窗口一满，之后每轮都会截，不做节流会把日志刷爆
+_TRUNC_LOGGED_AT = 0.0
+_TRUNC_LOG_INTERVAL_S = 300.0
+
+
 def _windowed_messages(old, new):
-    """滑动窗口: 只保留最近 MAX_MESSAGES 条消息"""
-    return add_messages(old, new)[-MAX_MESSAGES:]  # type: ignore
+    """滑动窗口：只保留最近 MAX_MESSAGES 条消息。
+
+    2026-12-01：原来截断是**无声的**——历史被丢，用户只觉得"它忘了"，
+    日志里一个字都没有，没法判断是模型记性差还是我们丢了。
+    现在一旦发生截断就记一条 `context_window_truncated`（5 分钟最多一条），
+    带上丢了多少、还剩多少、总量多少。
+
+    为什么这件事在"单会话"模型下更要紧：一个用户只有一段会话，
+    轮数只增不减，按实测节奏（每轮约 10 条消息）**约 120 轮就会开始丢开头**。
+    压缩（另立任务）之前，至少要让"开始丢"这件事可观测。
+    """
+    global _TRUNC_LOGGED_AT
+    merged = add_messages(old, new)
+    if len(merged) <= MAX_MESSAGES:
+        return merged  # type: ignore[return-value]
+    dropped = len(merged) - MAX_MESSAGES
+    now = time.monotonic()
+    if now - _TRUNC_LOGGED_AT >= _TRUNC_LOG_INTERVAL_S:
+        _TRUNC_LOGGED_AT = now
+        from yishu.observability import log_event
+
+        log_event(
+            "context_window_truncated",
+            level=logging.WARNING,
+            dropped=dropped,
+            kept=MAX_MESSAGES,
+            total=len(merged),
+        )
+    return merged[-MAX_MESSAGES:]  # type: ignore[return-value]
 
 
 class AgentState(MessagesState):

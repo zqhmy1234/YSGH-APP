@@ -244,20 +244,19 @@ def test_cards_kind_from_agent_meta(client, auth_headers, cleanup_user, monkeypa
             db.close()
 
 
-# ══ 跨天连续性（2026-12-01）══════════════════════════════════════════
-# 上报的现象：第一天聊完，第二天打开继续对话，Agent 不记得昨天。
-# 根因之一：`POST /messages` 不带 conversation_id 时**一律新建会话**，
-# 于是模型拿到一个空 thread，而界面历史上还有昨天的消息。
-# 契约改为：不带 id → 续接该用户最近一次会话；要新开一段，显式 new_conversation=true。
+# ══ 单会话模型（2026-12-01）══════════════════════════════════════════
+# 产品模型：一个用户，一段会话，从第一天到第 N 天，永远是同一条。
+# 上报的现象：第二天打开继续对话，Agent 不记得昨天。根因是"缺省新建会话"——
+# 每开一次屏就断一次上下文，而界面上历史还在（界面看得到、模型看不到）。
 
-def test_absent_conversation_id_resumes_latest(client, auth_headers, cleanup_user, monkeypatch):
-    """不传 conversation_id 的第二次请求，必须落回同一个会话。"""
+def test_absent_conversation_id_always_same_conversation(client, auth_headers, cleanup_user, monkeypatch):
+    """不传 conversation_id 的第二次请求，必须落回同一段会话。"""
     user_id, headers = auth_headers("chat_resume")
     _mock_reply(monkeypatch, text="记下了")
     try:
         first = client.post("/api/v1/chat/messages", json={"content": "第一天：我的猫叫豆豆"}, headers=headers).json()["data"]
         second = client.post("/api/v1/chat/messages", json={"content": "第二天：我的猫叫什么"}, headers=headers).json()["data"]
-        assert second["conversation_id"] == first["conversation_id"], "不传 id 时应续接，不是新建"
+        assert second["conversation_id"] == first["conversation_id"], "不传 id 时应落到同一段会话"
 
         hist = client.get(
             f"/api/v1/chat/conversations/{first['conversation_id']}/messages", headers=headers
@@ -274,27 +273,40 @@ def test_absent_conversation_id_resumes_latest(client, auth_headers, cleanup_use
             db.close()
 
 
-def test_new_conversation_flag_starts_fresh(client, auth_headers, cleanup_user, monkeypatch):
-    """显式 new_conversation=true 必须开新会话（"换个话题重来"的唯一入口）。"""
-    user_id, headers = auth_headers("chat_new")
-    _mock_reply(monkeypatch, text="好")
+def test_client_supplied_id_still_lands_on_primary(client, auth_headers, cleanup_user, monkeypatch):
+    """客户端带来的旧会话 id：校验归属后，落点仍是主会话（不写进被冻结的旧段）。"""
+    user_id, headers = auth_headers("chat_single")
+    _mock_reply(monkeypatch, text="嗯")
     try:
-        first = client.post("/api/v1/chat/messages", json={"content": "第一段"}, headers=headers).json()["data"]
-        second = client.post(
-            "/api/v1/chat/messages",
-            json={"content": "新的一段", "new_conversation": True},
-            headers=headers,
-        ).json()["data"]
-        assert second["conversation_id"] != first["conversation_id"]
+        first = client.post("/api/v1/chat/messages", json={"content": "主会话第一句"}, headers=headers).json()["data"]
+        primary = first["conversation_id"]
 
-        # 新会话的历史只有自己那条，不会串到旧会话
-        hist = client.get(
-            f"/api/v1/chat/conversations/{second['conversation_id']}/messages", headers=headers
-        ).json()["data"]["messages"]
-        assert [m["text"] for m in hist] == ["新的一段", "好"]
-    finally:
+        # 模拟旧逻辑留下的第二段会话（时间更晚，所以"取最近"会选错——这正是旧 bug）
+        from app.db.models import ChatMessage
         from app.db.session import SessionLocal
 
+        legacy = str(uuid.uuid4())
+        db = SessionLocal()
+        try:
+            db.add(ChatMessage(user_id=user_id, conversation_id=legacy, role="user", content="旧逻辑留下的另一段"))
+            db.commit()
+        finally:
+            db.close()
+
+        no_id = client.post("/api/v1/chat/messages", json={"content": "不带 id"}, headers=headers).json()["data"]
+        assert no_id["conversation_id"] == primary
+
+        with_legacy = client.post(
+            "/api/v1/chat/messages",
+            json={"content": "带着旧段 id", "conversation_id": legacy},
+            headers=headers,
+        ).json()["data"]
+        assert with_legacy["conversation_id"] == primary, "旧 id 只校验归属，落点仍应为主会话"
+
+        # 读路径不能跟着重定向：查旧段历史必须只返回旧段自己的消息（否则串档）
+        hist = client.get(f"/api/v1/chat/conversations/{legacy}/messages", headers=headers).json()["data"]["messages"]
+        assert [m["text"] for m in hist] == ["旧逻辑留下的另一段"]
+    finally:
         db = SessionLocal()
         try:
             cleanup_user(db, user_id)
@@ -303,24 +315,19 @@ def test_new_conversation_flag_starts_fresh(client, auth_headers, cleanup_user, 
             db.close()
 
 
-def test_conversations_list_orders_and_previews(client, auth_headers, cleanup_user, monkeypatch):
-    """会话列表：按最后活动倒序、preview 取第一句用户话、不返回 hidden 消息数。"""
+def test_conversations_list_single_and_preview(client, auth_headers, cleanup_user, monkeypatch):
+    """单会话下列表只有一条；preview 取第一句用户话。"""
     user_id, headers = auth_headers("chat_list")
     _mock_reply(monkeypatch, text="嗯")
     try:
-        a = client.post("/api/v1/chat/messages", json={"content": "会话A的第一句"}, headers=headers).json()["data"]
-        b = client.post(
-            "/api/v1/chat/messages",
-            json={"content": "会话B的第一句", "new_conversation": True},
-            headers=headers,
-        ).json()["data"]
+        a = client.post("/api/v1/chat/messages", json={"content": "会话的第一句"}, headers=headers).json()["data"]
+        client.post("/api/v1/chat/messages", json={"content": "第二句"}, headers=headers)
 
-        data = client.get("/api/v1/chat/conversations", headers=headers).json()["data"]
-        convs = data["conversations"]
-        assert [c["conversation_id"] for c in convs] == [b["conversation_id"], a["conversation_id"]]
-        assert convs[0]["preview"] == "会话B的第一句"
-        assert convs[0]["message_count"] == 2      # 一问一答
-        assert convs[1]["preview"] == "会话A的第一句"
+        convs = client.get("/api/v1/chat/conversations", headers=headers).json()["data"]["conversations"]
+        assert len(convs) == 1, "单会话模型下不该出现第二段"
+        assert convs[0]["conversation_id"] == a["conversation_id"]
+        assert convs[0]["preview"] == "会话的第一句"
+        assert convs[0]["message_count"] == 4      # 两问两答
     finally:
         from app.db.session import SessionLocal
 

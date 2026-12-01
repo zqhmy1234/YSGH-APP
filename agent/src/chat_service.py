@@ -244,6 +244,11 @@ class ChatRequest(BaseModel):
     care_observation: bool = Field(False, description="这条消息是系统转述的情绪观察，不是用户亲口说的")
     crisis_level: str | None = Field(None, description="信号写入点当场判定的危机等级 t1/t2/t3")
     cadence_tier: str | None = Field(None, description="递减档位 normal/light/companion")
+    # 2026-12-01：业务表里的历史（backend 传，旧调用方不发即为空）。
+    # 只在**图状态为空**时用它做种子——checkpoint 丢了也不至于失忆。
+    history: list[dict] | None = Field(
+        None, description="本轮之前的历史消息 [{role, content}]，仅用于图状态为空时播种"
+    )
 
 
 def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
@@ -316,6 +321,7 @@ def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
         environment=req.environment.model_dump() if req.environment else None,
         memory_snapshot=req.memory_snapshot.model_dump() if req.memory_snapshot else None,
         skill_catalog=skill_catalog_payload(),
+        history=req.history or [],
     )
 
 

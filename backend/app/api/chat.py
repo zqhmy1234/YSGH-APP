@@ -10,9 +10,9 @@
 接线要点：
   1. **JWT → 可信 user_id**：user_id 只源于 `get_current_user`。agent 服务自身不鉴权用户身份
      （见 `agent/UPSTREAM.md` 五-1），故它不得暴露公网，本后端是唯一入口。
-  2. **会话隔离**：`conversation_id` 缺省**续接该用户最近一次会话**（2026-12-01 起；
-     原为新建，是跨天失忆的根因）；要新开一段传 `new_conversation=true`；
-     **访问他人/不存在的会话一律 404**
+  2. **单会话模型**（2026-12-01）：一个用户只有一段会话，从第一天到最后一天都是它；
+     `conversation_id` 可省略，传了也只校验归属（他人/畸形 → 404），落点仍是主会话。
+     原实现"缺省新建"是跨天失忆的根因——每开一次屏就断一次上下文
      （语义同 CONTENT_010 —— 不区分"不存在"与"无权"，避免枚举他人会话）。
   3. **失败不伪造回复**：agent 不可用 → 502/504（CHAT_001/002）。用户消息**仍落库**——
      便于复盘"用户问了但没答上"，也避免用户重问时上下文断裂。
@@ -46,6 +46,7 @@ from app.api.chat_helpers import (
     _persona_payload,
     _persona_with_digest,
     _reply_payload,
+    _recent_history,
     _resolve_conversation_id,
     _sse,
     _to_reply,
@@ -101,9 +102,7 @@ def post_message(
     started = time.monotonic()
     user, is_carescheduler = actor
     _guard_care_flags(req, is_carescheduler)
-    conversation_id = _resolve_conversation_id(
-        db, str(user.id), req.conversation_id, new_conversation=req.new_conversation
-    )
+    conversation_id = _resolve_conversation_id(db, str(user.id), req.conversation_id)
 
     # 1) 先落用户消息（agent 失败也要留痕："问了但没答上"可复盘）
     user_row = ChatMessage(
@@ -162,6 +161,11 @@ def post_message(
             care_observation=req.care_observation,
             crisis_level=req.crisis_level,
             cadence_tier=req.cadence_tier,
+            # 单会话下这份历史通常用不到（checkpoint 里有）；只在图状态为空时播种，
+            # 作用是 checkpoint 丢了也不失忆（D-026 末段）
+            history=_recent_history(
+                db, str(user.id), conversation_id, exclude_id=message_id
+            ),
         )
     except AgentServiceError as exc:
         code = ERR_CHAT_002 if exc.http_status == 504 else ERR_CHAT_001
@@ -268,9 +272,7 @@ def post_message_stream(
     """
     user, is_carescheduler = actor
     _guard_care_flags(req, is_carescheduler)
-    conversation_id = _resolve_conversation_id(
-        db, str(user.id), req.conversation_id, new_conversation=req.new_conversation
-    )
+    conversation_id = _resolve_conversation_id(db, str(user.id), req.conversation_id)
     user_id = str(user.id)
 
     # 1) 先落用户消息（agent 失败也要留痕——同非流式的第 1 步）
@@ -385,6 +387,9 @@ def post_message_stream(
                     care_observation=req.care_observation,
                     crisis_level=req.crisis_level,
                     cadence_tier=req.cadence_tier,
+                    history=_recent_history(
+                        session, user_id, conversation_id, exclude_id=message_id
+                    ),
                 ):
                     if kind == "delta":
                         raw_preview += str(payload)

@@ -215,41 +215,101 @@ _SSE_INTERNAL_MESSAGE = "服务器内部错误，请稍后重试"
 _KEEPALIVE_INTERVAL_S = 5.0
 
 
-def _resolve_conversation_id(
-    db: Session, user_id: str, requested: str | None, *, new_conversation: bool = False
-) -> str:
-    """会话 id 解析。
+# 播种用的历史上限：条数与总字数双限，避免把一整年的对话塞进一次请求
+_SEED_HISTORY_MAX_ITEMS = 40
+_SEED_HISTORY_MAX_CHARS = 6000
 
-    2026-12-01 行为变更（原实现"缺省一律新建"是跨天失忆的根因之一）
-    ----------------------------------------------------------------
-    客户端不传 `conversation_id` 时，**复用该用户最近一次会话**，而不是新建。
-    原行为等于：只要客户端没把 id 存住（刷新、重装、换设备），第二天打开就是新会话，
-    模型看不到昨天任何对话——而界面上历史还在，用户就会说"它怎么不记得了"。
 
-    要真的开新会话，显式传 `new_conversation=true`。
-    显式传 id 时仍是老规矩：必须是本人已有会话，否则 404（IDOR 防护）。
+def _recent_history(
+    db: Session, user_id: str, conversation_id: str, *, exclude_id: str
+) -> list[dict]:
+    """取该会话最近若干条消息（时间正序），供 agent 在**图状态为空**时播种。
+
+    为什么要传：模型看到的历史在 agent 的 checkpoint 里，而业务表是另一份。
+    checkpoint 一丢（首轮 agent 挂了、DB 抖动降级成内存、运维清理），
+    界面上的历史还在、模型却失忆。业务表这份是最后一道兜底。
+
+    `exclude_id` 是本轮刚落库的那条用户消息——它会被当前请求单独送进去，
+    不排除就会在历史里再出现一次。
     """
-    if not requested:
-        if new_conversation:
-            return str(uuid.uuid4())
-        latest = db.execute(
-            select(ChatMessage.conversation_id)
-            .where(ChatMessage.user_id == user_id)
-            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
-            .limit(1)
-        ).scalar_one_or_none()
-        return str(latest) if latest else str(uuid.uuid4())
+    rows = db.execute(
+        select(ChatMessage.role, ChatMessage.content)
+        .where(
+            ChatMessage.user_id == user_id,
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.hidden.is_(False),
+            ChatMessage.id != exclude_id,
+        )
+        .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+        .limit(_SEED_HISTORY_MAX_ITEMS)
+    ).all()
+
+    out: list[dict] = []
+    used = 0
+    for role, content in reversed(rows):          # 取最近 N 条后翻回时间正序
+        text = (content or "").strip()
+        if not text:
+            continue
+        used += len(text)
+        if used > _SEED_HISTORY_MAX_CHARS:
+            break
+        out.append({"role": str(role), "content": text})
+    return out
+
+
+def _assert_owns_conversation(db: Session, user_id: str, conversation_id: str) -> str:
+    """**读**路径：这个会话必须是本人的，否则 404（不区分"不存在"与"无权"）。
+
+    与写路径分开是有原因的：单会话模型下写路径会把任何 id 归到主会话，
+    如果读路径也这么做，客户端查旧会话的历史会拿到主会话的内容——串档。
+    """
     try:
-        normalized = str(uuid.UUID(requested))
+        normalized = str(uuid.UUID(conversation_id))
     except (ValueError, AttributeError, TypeError) as exc:
-        # 与 deps.uuid4_str 同语义：畸形 ID 视同不存在（不暴露内部错误路径）
         raise ApiError(ERR_CHAT_003, "会话不存在", http=404) from exc
     exists = db.execute(
-        select(ChatMessage.id).where(
-            ChatMessage.user_id == user_id,
-            ChatMessage.conversation_id == normalized,
-        ).limit(1)
+        select(ChatMessage.id)
+        .where(ChatMessage.user_id == user_id, ChatMessage.conversation_id == normalized)
+        .limit(1)
     ).scalar_one_or_none()
     if exists is None:
         raise ApiError(ERR_CHAT_003, "会话不存在", http=404)
     return normalized
+
+
+def _primary_conversation_id(db: Session, user_id: str) -> str | None:
+    """该用户的**主会话**：最早那条消息所属的会话。
+
+    单会话模型里"主会话"就是唯一会话。历史数据里如果因为旧逻辑留下多段，
+    取最早的一段作主会话——它承载了这段关系最开始的那句话，后面的一切都往它上面接。
+    """
+    row = db.execute(
+        select(ChatMessage.conversation_id)
+        .where(ChatMessage.user_id == user_id)
+        .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+        .limit(1)
+    ).scalar_one_or_none()
+    return str(row) if row else None
+
+
+def _resolve_conversation_id(db: Session, user_id: str, requested: str | None) -> str:
+    """**写**路径：返回该用户唯一的那段会话，没有就新建。
+
+    2026-12-01 第二次修正（第一次改成了"续接最近一次"，方向仍然不对）
+    ------------------------------------------------------------------
+    产品模型是：**一个用户，一段会话，从第一天到第 N 天，永远同一条**。
+    不是"多段会话里挑最近一段"——那等于允许会话被切碎，切碎就会失忆。
+
+    所以这里不再看"最近"、也不再接受 `new_conversation`：
+      · 有主会话 → 永远返回它；
+      · 没有 → 用客户端给的 id（校验归属）新建，否则生成一个。
+
+    显式传 id 时的语义：**校验归属，但落点仍是主会话**。
+    客户端从旧版本带来的 id 不会报错，也不会把消息写进一段被冻结的旧会话。
+    """
+    if requested:
+        _assert_owns_conversation(db, user_id, requested)  # 他人/畸形 id 仍然 404
+    primary = _primary_conversation_id(db, user_id)
+    if primary:
+        return primary
+    return str(uuid.UUID(requested)) if requested else str(uuid.uuid4())

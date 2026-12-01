@@ -12,7 +12,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api import make_router
-from app.api.chat_helpers import _resolve_conversation_id
+from app.api.chat_helpers import _assert_owns_conversation
 from app.api.deps import get_current_user
 from app.core.errors import ERR_CHAT_005, ApiError
 from app.db.models import ChatMessage, User
@@ -114,7 +114,7 @@ def get_history(
     不传 limit/cursor 时全量（老客户端与既有测试的行为原样保留）。
     游标非法 → 422 CHAT_005（不静默退化成第一页：那会让用户以为翻到了更早的消息）。
     """
-    normalized = _resolve_conversation_id(db, str(user.id), conversation_id)
+    normalized = _assert_owns_conversation(db, str(user.id), conversation_id)
     paged = limit is not None or cursor is not None
     # 第 6 项（大修 #8）：系统代发消息 hidden=true 只进 agent 上下文（checkpointer），
     # 不进用户可见历史。用 `sa.false()` 而非 `from sqlalchemy import false`：

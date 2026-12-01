@@ -466,6 +466,61 @@ def _salvage_partial_reply(agent, config) -> tuple[str, list] | tuple[None, None
     return None, None
 
 
+def _history_seed() -> list:
+    """从本轮上下文取 backend 传来的历史，转成 LangChain 消息（仅文本）。
+
+    为什么需要它：模型看到的历史主要在 checkpointer 里。checkpoint 一丢
+    （首轮 agent 挂了、DB 抖动降级、运维清理），界面上的历史还在，
+    模型却像失忆——而 `chat_messages` 里躺着完整的对话。
+    这里把业务表的历史当作**最后一道兜底**。
+    """
+    try:
+        from yishu.context import request_context
+
+        ctx = request_context.get()
+        raw = getattr(ctx, "extra", {}).get("history") if ctx else None
+    except Exception:  # noqa: BLE001 —— 取不到历史不能影响主流程
+        return []
+    if not isinstance(raw, list):
+        return []
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    out: list = []
+    for item in raw[-40:]:  # 最多 40 条，再长就交给压缩那套处理
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("content") or "").strip()
+        if not text:
+            continue
+        role = str(item.get("role") or "").strip()
+        out.append(AIMessage(content=text) if role == "assistant" else HumanMessage(content=text))
+    return out
+
+
+def _input_messages(current_agent, config, input_content: str) -> list:
+    """本轮送进图的消息：图里已有历史就只送这一句，图是空的才播种。
+
+    守卫很关键：播种只允许发生在**状态为空**时。否则每轮都会把历史再插一遍，
+    模型会看到双份对话——那比失忆更糟。
+    """
+    from langchain_core.messages import HumanMessage
+
+    seed = _history_seed()
+    if not seed:
+        return [HumanMessage(content=input_content)]
+    try:
+        state = current_agent.get_state(config)
+        existing = (getattr(state, "values", None) or {}).get("messages") or []
+    except Exception:  # noqa: BLE001 —— 读不到状态就不播种，宁可不补也不重复
+        return [HumanMessage(content=input_content)]
+    if existing:
+        return [HumanMessage(content=input_content)]
+    from yishu.observability import log_event
+
+    log_event("context_history_seeded", round=len(seed), note="checkpoint 为空，用业务表历史播种")
+    return [*seed, HumanMessage(content=input_content)]
+
+
 def run_agent_with_validation(
     agent,
     query: str,
@@ -595,7 +650,7 @@ def run_agent_with_validation(
         try:
             with timed("agent_invoke", log_ok=False, round=round_num) as t:
                 result = current_agent.invoke(
-                    {"messages": [HumanMessage(content=input_content)]},
+                    {"messages": _input_messages(current_agent, config, input_content)},
                     config,
                 )
         except GraphRecursionError as exc:
@@ -1111,7 +1166,8 @@ def stream_agent_with_validation(
         #   messages → (message_chunk, metadata)：token 增量
         #   updates  → {node: state_update}：工具起止（messages 模式看不到 ToolMessage）
         for mode, payload in agent.stream(
-            {"messages": [HumanMessage(content=query)]},
+            # 与同步路径同口径：图里是空的才用业务表历史播种（避免重复注入）
+            {"messages": _input_messages(agent, config, query)},
             config,
             stream_mode=["messages", "updates"],
         ):

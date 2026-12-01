@@ -27,15 +27,13 @@ class ChatAttachmentIn(BaseModel):
 class ChatMessageIn(BaseModel):
     """用户一条消息。
 
-    `conversation_id` 缺省＝**续接最近一次会话**；要新开一段，传 `new_conversation=true`。
+    `conversation_id` 可省略：一个用户只有一段会话，服务端永远落到它上面。
+    传了也仍然校验归属（他人 id → 404），但落点不变。
     """
 
     conversation_id: str | None = Field(
         None, max_length=64,
-        description="会话 ID。**不传＝续接该用户最近一次会话**（2026-12-01 起；原为新建）",
-    )
-    new_conversation: bool = Field(
-        False, description="显式开新会话（只在 conversation_id 未传时生效）",
+        description="会话 ID。**可省略**——单会话模型下服务端永远落到该用户唯一那段会话",
     )
     content: str = Field(..., min_length=1, max_length=8000, description="用户输入")
     attachments: list[ChatAttachmentIn] = Field(default_factory=list)

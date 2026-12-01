@@ -67,11 +67,16 @@ def call_agent_chat(
     care_observation: bool = False,
     crisis_level: str | None = None,
     cadence_tier: str | None = None,
+    history: list[dict] | None = None,
 ) -> AgentChatResult:
     """调 agent 服务跑一轮对话，返回其回复文本。
 
-    `conversation_id` 用作 agent 侧的会话键素材——一个用户可有多个会话，
-    且上游 HTTP 面曾把 thread_id 设成 run_id 导致"每次对话都失忆"（见 UPSTREAM 五-2）。
+    `conversation_id` 用作 agent 侧的会话键素材。**产品模型是单会话**：
+    一个用户从第一天到最后一天都在同一段会话里（2026-12-01 定），
+    所以 `thread_id` 实际恒定，多轮上下文天然连贯。
+
+    `history`：该会话在业务表里的最近若干条消息，只在 agent 侧图状态为空时用作种子
+    （checkpoint 丢了也不至于失忆）。旧调用方不传 ⇒ 不发送，行为逐字不变。
 
     ⚠️ thread_id 派生规则（2026-10-08 服务间实联调修复）：agent 侧有**归属校验**
     （`agent/src/yishu/security.py::validate_thread_id`）——thread_id 必须等于
@@ -98,6 +103,8 @@ def call_agent_chat(
         payload["environment"] = environment
     if memory_snapshot:
         payload["memory_snapshot"] = memory_snapshot
+    if history:
+        payload["history"] = history
     # 第 6 项：五层传递链第 2 层（backend → agent payload）。缺省不发送旧调用方的字段，
     # 保证普通对话与改造前逐字一致；内部代发才带 true / t1 / normal 等。
     if care_observation:
@@ -190,6 +197,7 @@ def stream_agent_chat(
     care_observation: bool = False,
     crisis_level: str | None = None,
     cadence_tier: str | None = None,
+    history: list[dict] | None = None,
 ) -> Iterator[tuple[str, object]]:
     """调 agent 服务的**流式**接口，逐条产出 `(kind, payload)`。
 
