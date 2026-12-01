@@ -10,7 +10,9 @@
 接线要点：
   1. **JWT → 可信 user_id**：user_id 只源于 `get_current_user`。agent 服务自身不鉴权用户身份
      （见 `agent/UPSTREAM.md` 五-1），故它不得暴露公网，本后端是唯一入口。
-  2. **会话隔离**：`conversation_id` 缺省新建；**访问他人/不存在的会话一律 404**
+  2. **会话隔离**：`conversation_id` 缺省**续接该用户最近一次会话**（2026-12-01 起；
+     原为新建，是跨天失忆的根因）；要新开一段传 `new_conversation=true`；
+     **访问他人/不存在的会话一律 404**
      （语义同 CONTENT_010 —— 不区分"不存在"与"无权"，避免枚举他人会话）。
   3. **失败不伪造回复**：agent 不可用 → 502/504（CHAT_001/002）。用户消息**仍落库**——
      便于复盘"用户问了但没答上"，也避免用户重问时上下文断裂。
@@ -99,7 +101,9 @@ def post_message(
     started = time.monotonic()
     user, is_carescheduler = actor
     _guard_care_flags(req, is_carescheduler)
-    conversation_id = _resolve_conversation_id(db, str(user.id), req.conversation_id)
+    conversation_id = _resolve_conversation_id(
+        db, str(user.id), req.conversation_id, new_conversation=req.new_conversation
+    )
 
     # 1) 先落用户消息（agent 失败也要留痕："问了但没答上"可复盘）
     user_row = ChatMessage(
@@ -264,7 +268,9 @@ def post_message_stream(
     """
     user, is_carescheduler = actor
     _guard_care_flags(req, is_carescheduler)
-    conversation_id = _resolve_conversation_id(db, str(user.id), req.conversation_id)
+    conversation_id = _resolve_conversation_id(
+        db, str(user.id), req.conversation_id, new_conversation=req.new_conversation
+    )
     user_id = str(user.id)
 
     # 1) 先落用户消息（agent 失败也要留痕——同非流式的第 1 步）

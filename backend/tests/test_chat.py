@@ -242,3 +242,91 @@ def test_cards_kind_from_agent_meta(client, auth_headers, cleanup_user, monkeypa
             db.commit()
         finally:
             db.close()
+
+
+# ══ 跨天连续性（2026-12-01）══════════════════════════════════════════
+# 上报的现象：第一天聊完，第二天打开继续对话，Agent 不记得昨天。
+# 根因之一：`POST /messages` 不带 conversation_id 时**一律新建会话**，
+# 于是模型拿到一个空 thread，而界面历史上还有昨天的消息。
+# 契约改为：不带 id → 续接该用户最近一次会话；要新开一段，显式 new_conversation=true。
+
+def test_absent_conversation_id_resumes_latest(client, auth_headers, cleanup_user, monkeypatch):
+    """不传 conversation_id 的第二次请求，必须落回同一个会话。"""
+    user_id, headers = auth_headers("chat_resume")
+    _mock_reply(monkeypatch, text="记下了")
+    try:
+        first = client.post("/api/v1/chat/messages", json={"content": "第一天：我的猫叫豆豆"}, headers=headers).json()["data"]
+        second = client.post("/api/v1/chat/messages", json={"content": "第二天：我的猫叫什么"}, headers=headers).json()["data"]
+        assert second["conversation_id"] == first["conversation_id"], "不传 id 时应续接，不是新建"
+
+        hist = client.get(
+            f"/api/v1/chat/conversations/{first['conversation_id']}/messages", headers=headers
+        ).json()["data"]["messages"]
+        assert [m["text"] for m in hist] == ["第一天：我的猫叫豆豆", "记下了", "第二天：我的猫叫什么", "记下了"]
+    finally:
+        from app.db.session import SessionLocal
+
+        db = SessionLocal()
+        try:
+            cleanup_user(db, user_id)
+            db.commit()
+        finally:
+            db.close()
+
+
+def test_new_conversation_flag_starts_fresh(client, auth_headers, cleanup_user, monkeypatch):
+    """显式 new_conversation=true 必须开新会话（"换个话题重来"的唯一入口）。"""
+    user_id, headers = auth_headers("chat_new")
+    _mock_reply(monkeypatch, text="好")
+    try:
+        first = client.post("/api/v1/chat/messages", json={"content": "第一段"}, headers=headers).json()["data"]
+        second = client.post(
+            "/api/v1/chat/messages",
+            json={"content": "新的一段", "new_conversation": True},
+            headers=headers,
+        ).json()["data"]
+        assert second["conversation_id"] != first["conversation_id"]
+
+        # 新会话的历史只有自己那条，不会串到旧会话
+        hist = client.get(
+            f"/api/v1/chat/conversations/{second['conversation_id']}/messages", headers=headers
+        ).json()["data"]["messages"]
+        assert [m["text"] for m in hist] == ["新的一段", "好"]
+    finally:
+        from app.db.session import SessionLocal
+
+        db = SessionLocal()
+        try:
+            cleanup_user(db, user_id)
+            db.commit()
+        finally:
+            db.close()
+
+
+def test_conversations_list_orders_and_previews(client, auth_headers, cleanup_user, monkeypatch):
+    """会话列表：按最后活动倒序、preview 取第一句用户话、不返回 hidden 消息数。"""
+    user_id, headers = auth_headers("chat_list")
+    _mock_reply(monkeypatch, text="嗯")
+    try:
+        a = client.post("/api/v1/chat/messages", json={"content": "会话A的第一句"}, headers=headers).json()["data"]
+        b = client.post(
+            "/api/v1/chat/messages",
+            json={"content": "会话B的第一句", "new_conversation": True},
+            headers=headers,
+        ).json()["data"]
+
+        data = client.get("/api/v1/chat/conversations", headers=headers).json()["data"]
+        convs = data["conversations"]
+        assert [c["conversation_id"] for c in convs] == [b["conversation_id"], a["conversation_id"]]
+        assert convs[0]["preview"] == "会话B的第一句"
+        assert convs[0]["message_count"] == 2      # 一问一答
+        assert convs[1]["preview"] == "会话A的第一句"
+    finally:
+        from app.db.session import SessionLocal
+
+        db = SessionLocal()
+        try:
+            cleanup_user(db, user_id)
+            db.commit()
+        finally:
+            db.close()

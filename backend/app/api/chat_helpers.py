@@ -215,10 +215,30 @@ _SSE_INTERNAL_MESSAGE = "服务器内部错误，请稍后重试"
 _KEEPALIVE_INTERVAL_S = 5.0
 
 
-def _resolve_conversation_id(db: Session, user_id: str, requested: str | None) -> str:
-    """缺省新建会话；显式传入时必须是**本人已有**的会话，否则 404（IDOR 防护）。"""
+def _resolve_conversation_id(
+    db: Session, user_id: str, requested: str | None, *, new_conversation: bool = False
+) -> str:
+    """会话 id 解析。
+
+    2026-12-01 行为变更（原实现"缺省一律新建"是跨天失忆的根因之一）
+    ----------------------------------------------------------------
+    客户端不传 `conversation_id` 时，**复用该用户最近一次会话**，而不是新建。
+    原行为等于：只要客户端没把 id 存住（刷新、重装、换设备），第二天打开就是新会话，
+    模型看不到昨天任何对话——而界面上历史还在，用户就会说"它怎么不记得了"。
+
+    要真的开新会话，显式传 `new_conversation=true`。
+    显式传 id 时仍是老规矩：必须是本人已有会话，否则 404（IDOR 防护）。
+    """
     if not requested:
-        return str(uuid.uuid4())
+        if new_conversation:
+            return str(uuid.uuid4())
+        latest = db.execute(
+            select(ChatMessage.conversation_id)
+            .where(ChatMessage.user_id == user_id)
+            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        return str(latest) if latest else str(uuid.uuid4())
     try:
         normalized = str(uuid.UUID(requested))
     except (ValueError, AttributeError, TypeError) as exc:

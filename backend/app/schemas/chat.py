@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -24,9 +25,18 @@ class ChatAttachmentIn(BaseModel):
 
 
 class ChatMessageIn(BaseModel):
-    """用户一条消息。`conversation_id` 缺省＝新建会话。"""
+    """用户一条消息。
 
-    conversation_id: str | None = Field(None, max_length=64, description="会话 ID（缺省新建）")
+    `conversation_id` 缺省＝**续接最近一次会话**；要新开一段，传 `new_conversation=true`。
+    """
+
+    conversation_id: str | None = Field(
+        None, max_length=64,
+        description="会话 ID。**不传＝续接该用户最近一次会话**（2026-12-01 起；原为新建）",
+    )
+    new_conversation: bool = Field(
+        False, description="显式开新会话（只在 conversation_id 未传时生效）",
+    )
     content: str = Field(..., min_length=1, max_length=8000, description="用户输入")
     attachments: list[ChatAttachmentIn] = Field(default_factory=list)
     # 第 6 项 T01（大修 #6）：四个字段必须**显式声明**——pydantic 默认 extra='ignore'，
@@ -91,3 +101,20 @@ class ChatHistoryOut(BaseModel):
     )
     limit: int | None = Field(None, description="本次生效的页长；null = 全量模式")
     has_more: bool = Field(False, description="true = 本次窗口之外还有更早的消息")
+
+
+class ChatConversationOut(BaseModel):
+    """一个会话的摘要（供客户端"接着上次说"选会话）。
+
+    为什么不复用 `ChatHistoryOut`：那个是按会话取消息，需要先知道 id；
+    这里是**先让用户看到有哪些会话**，所以只要 id + 时间 + 条数 + 一句预览。
+    """
+
+    conversation_id: str
+    last_message_at: datetime
+    message_count: int
+    preview: str = Field("", description="该会话第一条用户消息的前 40 字")
+
+
+class ChatConversationListOut(BaseModel):
+    conversations: list[ChatConversationOut]
