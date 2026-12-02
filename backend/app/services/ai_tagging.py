@@ -150,9 +150,10 @@ def generate_photo_description(content: Content, image_path: str | None = None) 
     # ≈300 次/天，而非全量 3000 次）。命中即**不落库**（抛错 ⇒ 调用方按既有
     # "描述跳过"路径处理，不写入 ai_description）——与"绝不把未过审文本展示给用户"一致。
     from app.core.config import settings
-    from app.services.llm_ops.output_guard import sampled, screen_generated
+    from app.infra.guard import OutputGuardAdapter
+    from app.services.llm_ops.output_guard import sampled
 
-    verdict = screen_generated(
+    verdict = OutputGuardAdapter().screen_generated(
         raw, deep=sampled(str(content.id), settings.generated_guard_sample_rate)
     )
     if not verdict["pass"]:

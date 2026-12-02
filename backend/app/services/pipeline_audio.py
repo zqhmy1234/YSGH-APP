@@ -28,7 +28,7 @@ def _materialize_voice_audio(content: Content) -> tuple[Path, Path | None]:
     """把 COS 音频下载为临时文件；本地测试路径直接复用。"""
     import tempfile
 
-    from app.services.external.asr import (
+    from app.infra.asr import (
         AsrError,
         temporary_suffix,
         validate_audio_bytes,
@@ -92,7 +92,7 @@ def _set_emotion_enrichment(
 
 def enrich_content_emotion(content_id: str) -> dict:
     """低优先级 RQ 任务：只增强情绪，不改变已完成的转写状态。"""
-    from app.services.external.asr import (
+    from app.infra.asr import (
         EMOTION_ACTION_THRESHOLD,
         MODEL_SENSEVOICE,
         AsrError,

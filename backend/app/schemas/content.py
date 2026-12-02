@@ -101,6 +101,10 @@ class ContentOut(BaseModel):
     size_bytes: int | None = None      # 原件体积
     tags_json: list | None = None      # 预留 AI 打标
     ai_description: str | None = None  # 预留照片 AI 描述
+    # D1（2026-11-27）多类型文件元数据：老记录为 None，前端卡片按需渲染
+    mime: str | None = None
+    file_name: str | None = None
+    file_kind: str | None = None
 
 
 class ProfileSensitiveCreate(BaseModel):
@@ -209,3 +213,36 @@ class TrashClearOut(BaseModel):
     vectors_purged: int = Field(0, description="请求删除的向量条数（Qdrant 不回逐点结果）")
     objects_purged: int = Field(0, description="实际删除的对象存储原件/缩略图个数")
     warnings: list[str] = Field(default_factory=list, description="清尾失败项；空=全部清干净")
+
+
+class BatchImportRequest(BaseModel):
+    """历史批量入库（功能清单第 11 项 · 与第 16 项备份恢复导入不同）。
+
+    一次提交多条内容元数据（阶段 1 只收元数据，媒体字节另走 upload 端点）；
+    逐条复用 POST /contents 的幂等/护栏/去重逻辑；全批落库后跑一次 L0–L3 full 聚合。
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ContentCreate] = Field(..., min_length=1, max_length=1000)
+    run_aggregation: bool = Field(
+        True,
+        description="入库后是否触发 L0–L3 全量聚合（默认开；关掉便于分批导入后一次性聚合）",
+    )
+
+
+class BatchImportItemResult(BaseModel):
+    """单条入库结果：成功返回 content_id，失败返回原因（不阻断整批）"""
+    index: int
+    client_generated_id: str | None = None
+    ok: bool
+    content_id: str | None = None
+    error: str | None = None
+
+
+class BatchImportResult(BaseModel):
+    total: int
+    created: int
+    skipped: int
+    failed: int
+    items: list[BatchImportItemResult]
+    aggregation: dict | None = None

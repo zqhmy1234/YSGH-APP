@@ -67,7 +67,7 @@ pwsh -File deploy\scripts\preflight_pack.ps1 -AllowTunnel
   初版曾把 ngrok 域名一并判 FAIL ⇒ **把既定方案卡死**（出不了包）。
 - `client/utils/config.uts` 的 `PLACEHOLDER_MARKERS` 同理**不再含 ngrok 域名**（只留临时隧道词）。
 - `isDevCarrier()`（`config.uts`）：**打包产物一律不允许走 dev 地址**——即便 `ENV` 误留 `'dev'`，
-  也强制走 `PROD_BASE_URL`。这条是「忘改 ENV ⇒ 新包全站不可用」事故的根治（见 `docs/决策台账.md` §4.18）。
+  也强制走 `PROD_BASE_URL`。这条是「忘改 ENV ⇒ 新包全站不可用」事故的根治（见 `STATE.md` §4.18）。
 - API 请求统一带 `ngrok-skip-browser-warning` 头（`api.uts` 的 `buildHeader`）：ngrok 免费版
   会对"类浏览器 UA"插入拦截页；uni-app 默认 UA 含 `Mozilla` ⇒ 不带此头时请求会拿到 HTML。
 - ⚠️ **拦截页实测（2026-10-12）**：本机 `Invoke-WebRequest`（默认 UA）与**手工模拟 Android

@@ -44,3 +44,19 @@ class EchoDismissOut(BaseModel):
 
     dismissed: bool
     content_id: str
+
+
+
+class EchoComparePhoto(BaseModel):
+    """跨年对比中的一张照片（签名 URL 15 分钟有效）"""
+    content_id: str
+    taken_at: str
+    place: str
+    text: str
+    photo_url: str
+
+
+class EchoCompareOut(BaseModel):
+    """同场景跨年对比（功能清单第 14 项 A）；无配对时 data=null"""
+    past: EchoComparePhoto
+    current: EchoComparePhoto

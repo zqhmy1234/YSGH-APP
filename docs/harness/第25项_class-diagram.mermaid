@@ -1,0 +1,44 @@
+classDiagram
+  class PersonRelationsConstants {
+    +ORIGINS: tuple[str]
+    +SIDES: tuple[str]
+    +RANKS: tuple[str]
+    +EXCHANGE_AXES: tuple[str]
+    +RETURN_HOMOGENEITY / TIMING / ORIENTATIONS
+    +PHASE_EVENTS: tuple[str]
+    +PHASE_MACHINE: dict[str, tuple[str]]
+    +CLOSENESS_WEAK_DEFAULT: dict[str, tuple[int,int]]
+    +CLOSENESS_BANDS: tuple[str]
+  }
+  class DomainPure {
+    +validate_exchange(obj) bool
+    +validate_phase_state(origin, state) bool
+    +validate_phase_events(events) bool
+    +closeness_band(C) str
+    +weak_default_closeness(origin) int
+    +derive_effective_state(origin, phase_state, phase_events, C) str
+  }
+  class PersonPort {
+    <<Protocol>>
+    +get(user_id, person_id) Person
+    +list(user_id, limit) Person[]
+    +create(user_id, kw) Person
+    +soft_delete(user_id, person_id) bool
+  }
+  class Person { +person_id +display_name +relation +origin +type_label +closeness +closeness_overridden +generation_delta +rank +side +exchange +phase_state +phase_events +kin_term +valid_from +valid_to +effective_state }
+  class PersonRow { +id +relation +origin +exchange +phase_events ... }
+  class DbPersonAdapter { -db: Session +create() +list() +_to_dto() }
+  class PersonService { +create_person(db, kw) PersonRow }
+  class PersonAgentCreate { +display_name +idempotency_key +kin_term? +origin? +closeness? +exchange? +phase_state? +phase_events? ... }
+  class PersonAgentOut { +person_id +display_name +relation +effective_state +六维字段 }
+  class BackendClient { +list_persons(limit) BackendResponse +record_person(payload) BackendResponse }
+  class PersonTools { +list_persons(limit) +record_person(display_name, kin_term, origin, closeness, exchange, phase_state, phase_events, ...) }
+  PersonRelationsConstants <.. DomainPure : 引用单一真源
+  PersonPort <|.. DbPersonAdapter : 实现
+  DbPersonAdapter --> PersonService : 调 L1
+  DbPersonAdapter --> PersonRow : ORM
+  DbPersonAdapter --> DomainPure : 派生 effective_state
+  PersonService --> DomainPure : 写前校验
+  PersonAgentCreate .. PersonAgentOut : 同一 wire
+  BackendClient --> PersonTools : 被调
+  PersonTools ..> PersonAgentOut : 复述回显

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="318" viewBox="0 0 1080 318" role="img">
+<title>删除生命周期</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M2 1L8 5L2 9" fill="none" stroke="#5F6B7A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect width="1080" height="318" fill="#FFFFFF"/>
+<text x="48" y="40" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="20" font-weight="500" fill="#1F2933" text-anchor="start">删除不是删掉：软删 → 回收站 → 恢复 或 彻底删</text>
+<text x="48" y="58" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#5F6B7A" text-anchor="start">对外一律按 deleted_at 过滤；向量库与列表必须同步不可见</text>
+<rect x="48" y="96" width="220" height="92" rx="10" fill="#FFFFFF" stroke="#C7CDD4" stroke-width="1"/>
+<text x="64" y="126" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="16" font-weight="500" fill="#1F2933" text-anchor="start">在用</text>
+<text x="64" y="150" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="11" font-weight="400" fill="#5F6B7A" text-anchor="start">deleted_at IS NULL</text>
+<text x="64" y="172" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="11" font-weight="400" fill="#5F6B7A" text-anchor="start">列表 / 搜索 / 回响 都可见</text>
+<line x1="274" y1="142" x2="294" y2="142" stroke="#5F6B7A" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="300" y="96" width="220" height="92" rx="10" fill="#FFFFFF" stroke="#C7CDD4" stroke-width="1"/>
+<text x="316" y="126" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="16" font-weight="500" fill="#1F2933" text-anchor="start">软删</text>
+<text x="316" y="150" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="11" font-weight="400" fill="#5F6B7A" text-anchor="start">deleted_at = now()</text>
+<text x="316" y="172" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="11" font-weight="400" fill="#5F6B7A" text-anchor="start">立刻从所有出口消失</text>
+<line x1="526" y1="142" x2="546" y2="142" stroke="#5F6B7A" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="552" y="96" width="220" height="92" rx="10" fill="#FFFFFF" stroke="#C7CDD4" stroke-width="1"/>
+<text x="568" y="126" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="16" font-weight="500" fill="#1F2933" text-anchor="start">回收站</text>
+<text x="568" y="150" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="11" font-weight="400" fill="#5F6B7A" text-anchor="start">按 deleted_at 排序</text>
+<text x="568" y="172" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="11" font-weight="400" fill="#5F6B7A" text-anchor="start">可看、可恢复</text>
+<line x1="778" y1="142" x2="798" y2="142" stroke="#5F6B7A" stroke-width="1.2" marker-end="url(#a)"/>
+<rect x="804" y="96" width="220" height="92" rx="10" fill="#FFFFFF" stroke="#C7CDD4" stroke-width="1"/>
+<text x="820" y="126" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="16" font-weight="500" fill="#1F2933" text-anchor="start">彻底删</text>
+<text x="820" y="150" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="11" font-weight="400" fill="#5F6B7A" text-anchor="start">清原件 + 向量</text>
+<text x="820" y="172" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="11" font-weight="400" fill="#5F6B7A" text-anchor="start">不可恢复</text>
+<rect x="48" y="222" width="984" height="76" rx="10" fill="#F6F7F9" stroke="#C7CDD4" stroke-width="1"/>
+<text x="64" y="248" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="14" font-weight="500" fill="#1F2933" text-anchor="start">两条容易漏的</text>
+<text x="64" y="270" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="13" font-weight="400" fill="#5F6B7A" text-anchor="start">① 软删后仍能被搜索命中（向量库没同步）　② 纠错仍能写进已软删内容</text>
+</svg>

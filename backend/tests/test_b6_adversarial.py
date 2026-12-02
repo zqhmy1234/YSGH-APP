@@ -24,6 +24,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import app.infra.vault as vault_infra
 import pytest
 from app.api import deps
 from app.db.models import (
@@ -36,11 +37,12 @@ from app.db.models import (
     VaultEntry,
 )
 from app.db.session import SessionLocal
+from app.infra.audit import AUDIT_ACTIONS, list_audit
+from app.infra.consent import DbConsentAdapter
+from app.infra.export import build_export_payload, encode_cursor
+from app.infra.vault import DbVaultAdapter
 from app.main import app
-from app.services import consent as consent_svc
-from app.services import vault as vault_svc
-from app.services.audit import AUDIT_ACTIONS, list_audit
-from app.services.export import build_export_payload, encode_cursor
+from app.ports.ports_extra import VALID_CONSENT_SCOPES
 from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select
 
@@ -128,16 +130,16 @@ def test_unlock_token_replay_after_relock_must_fail(db_user, prior_cycles):
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
-    vault_svc.lock_content(db, uid, c.id)
-    first_token = vault_svc.unlock_token_for(db, uid, c.id)
+    DbVaultAdapter(db).lock(uid, c.id)
+    first_token = DbVaultAdapter(db).token(uid, c.id)
     cur = first_token
     for _ in range(prior_cycles):
-        assert vault_svc.unlock_content(db, uid, c.id, cur)["ok"] is True
-        vault_svc.lock_content(db, uid, c.id)
-        cur = vault_svc.unlock_token_for(db, uid, c.id)
+        assert DbVaultAdapter(db).unlock(uid, c.id, cur) == "ok"
+        DbVaultAdapter(db).lock(uid, c.id)
+        cur = DbVaultAdapter(db).token(uid, c.id)
     # 首轮签发的令牌被留用到后续轮次：必须失效
-    res = vault_svc.unlock_content(db, uid, c.id, first_token)
-    assert res["ok"] is False, (
+    res = DbVaultAdapter(db).unlock(uid, c.id, first_token)
+    assert res == "wrong_key", (
         f"解锁令牌在 {prior_cycles} 次轮次后重放仍成功（token 与 user/content 绑定的确定性 HMAC，"
         "无轮次/过期语义）；vault.py:28-32"
     )
@@ -150,12 +152,12 @@ def test_cross_user_token_cannot_unlock_other_users_vault(db_user, make_user):
     try:
         uid, oid = str(user.id), str(other.id)
         mine, foreign = _content(db, uid, "我的"), _content(db, oid, "别人的")
-        vault_svc.lock_content(db, uid, mine.id)
-        vault_svc.lock_content(db, oid, foreign.id)
-        token_a = vault_svc.unlock_token_for(db, uid, mine.id)
-        res = vault_svc.unlock_content(db, oid, foreign.id, token_a)
-        assert res == {"ok": False, "reason": "wrong_key"}
-        assert foreign.id in vault_svc.locked_content_ids(db, oid)
+        DbVaultAdapter(db).lock(uid, mine.id)
+        DbVaultAdapter(db).lock(oid, foreign.id)
+        token_a = DbVaultAdapter(db).token(uid, mine.id)
+        res = DbVaultAdapter(db).unlock(oid, foreign.id, token_a)
+        assert res == "wrong_key"
+        assert foreign.id in DbVaultAdapter(db).locked_ids(oid)
     finally:
         db.execute(Content.__table__.delete().where(Content.user_id == str(other.id)))
         db.execute(VaultEntry.__table__.delete().where(VaultEntry.user_id == str(other.id)))
@@ -171,13 +173,13 @@ def test_cross_user_cannot_unlock_foreign_content_with_own_token(db_user, make_u
     try:
         uid, oid = str(user.id), str(other.id)
         mine, foreign = _content(db, uid), _content(db, oid, "A 的内容")
-        vault_svc.lock_content(db, uid, mine.id)
-        vault_svc.lock_content(db, oid, foreign.id)
-        token_b = vault_svc.unlock_token_for(db, uid, mine.id)
-        res = vault_svc.unlock_content(db, uid, foreign.id, token_b)
-        assert res["ok"] is False
-        assert foreign.id in vault_svc.locked_content_ids(db, oid)
-        assert mine.id in vault_svc.locked_content_ids(db, uid)
+        DbVaultAdapter(db).lock(uid, mine.id)
+        DbVaultAdapter(db).lock(oid, foreign.id)
+        token_b = DbVaultAdapter(db).token(uid, mine.id)
+        res = DbVaultAdapter(db).unlock(uid, foreign.id, token_b)
+        assert res != "ok", "跨用户令牌必须解锁失败（not_locked/wrong_key 均可）"
+        assert foreign.id in DbVaultAdapter(db).locked_ids(oid)
+        assert mine.id in DbVaultAdapter(db).locked_ids(uid)
     finally:
         db.execute(Content.__table__.delete().where(Content.user_id == str(other.id)))
         db.execute(VaultEntry.__table__.delete().where(VaultEntry.user_id == str(other.id)))
@@ -192,10 +194,10 @@ def test_ascii_wrong_key_variants_fail_closed(db_user, bad_key):
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
-    vault_svc.lock_content(db, uid, c.id)
-    res = vault_svc.unlock_content(db, uid, c.id, bad_key)
-    assert res == {"ok": False, "reason": "wrong_key"}
-    assert c.id in vault_svc.locked_content_ids(db, uid)
+    DbVaultAdapter(db).lock(uid, c.id)
+    res = DbVaultAdapter(db).unlock(uid, c.id, bad_key)
+    assert res == "wrong_key"
+    assert c.id in DbVaultAdapter(db).locked_ids(uid)
     assert _audit_count(db, uid, "vault_unlock") == 0
 
 
@@ -212,9 +214,9 @@ def test_non_ascii_key_must_return_wrong_key_not_500(db_user, bad_key):
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
-    vault_svc.lock_content(db, uid, c.id)
-    res = vault_svc.unlock_content(db, uid, c.id, bad_key)
-    assert res["ok"] is False, f"非 ASCII key {bad_key!r} 触发异常而非业务失败；vault.py:70"
+    DbVaultAdapter(db).lock(uid, c.id)
+    res = DbVaultAdapter(db).unlock(uid, c.id, bad_key)
+    assert res == "wrong_key", f"非 ASCII key {bad_key!r} 触发异常而非业务失败；vault.py:70"
 
 
 def test_token_endpoint_never_issues_token_for_foreign_content(db_user, make_user):
@@ -269,7 +271,7 @@ def test_concurrent_lock_same_content_is_idempotent(db_user):
     try:
         def work(session):
             try:
-                vault_svc.lock_content(session, uid, c.id)
+                DbVaultAdapter(session).lock(uid, c.id)
             except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
 
@@ -294,31 +296,31 @@ def test_sequential_double_unlock_has_no_second_audit(db_user):
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
-    vault_svc.lock_content(db, uid, c.id)
-    key = vault_svc.unlock_token_for(db, uid, c.id)
-    assert vault_svc.unlock_content(db, uid, c.id, key)["ok"] is True
-    assert vault_svc.unlock_content(db, uid, c.id, key) == {"ok": False, "reason": "not_locked"}
+    DbVaultAdapter(db).lock(uid, c.id)
+    key = DbVaultAdapter(db).token(uid, c.id)
+    assert DbVaultAdapter(db).unlock(uid, c.id, key) == "ok"
+    assert DbVaultAdapter(db).unlock(uid, c.id, key) == "not_locked"
     assert _audit_count(db, uid, "vault_unlock") == 1
 
 
 # =========================================================================== #
 # 3. 撤回后重新授予 / 重复审计
 # =========================================================================== #
-@pytest.mark.parametrize("scope", sorted(consent_svc.VALID_SCOPES))
+@pytest.mark.parametrize("scope", sorted(VALID_CONSENT_SCOPES))
 def test_regrant_lifecycle_all_scopes(db_user, scope):
     """5 个 scope 各自走 grant → revoke → re-grant，状态与时间戳语义一致。"""
     db, user = db_user
     uid = str(user.id)
-    first = consent_svc.set_consent(db, uid, scope, True)
-    assert first["state"] == "granted" and first["granted"] is True
+    first = DbConsentAdapter(db).set(uid, scope, True)
+    assert first.state == "ok" and first.granted is True
     row_id = db.execute(
         select(ConsentGrant).where(ConsentGrant.user_id == uid, ConsentGrant.scope == scope)
     ).scalar_one().id
-    consent_svc.set_consent(db, uid, scope, False)
-    assert not consent_svc.is_granted(db, uid, scope)
-    again = consent_svc.set_consent(db, uid, scope, True)
-    assert again["granted"] is True
-    assert consent_svc.get_consent(db, uid, scope) == "ok"
+    DbConsentAdapter(db).set(uid, scope, False)
+    assert not DbConsentAdapter(db).is_granted(uid, scope)
+    again = DbConsentAdapter(db).set(uid, scope, True)
+    assert again.granted is True
+    assert DbConsentAdapter(db).get(uid, scope) == "ok"
     row = db.get(ConsentGrant, row_id)
     assert row.revoked_at is None, "重新授予必须清掉 revoked_at"
     assert row.granted_at is not None
@@ -337,7 +339,7 @@ def test_repeated_grant_no_duplicate_audit(db_user, scope):
     db, user = db_user
     uid = str(user.id)
     for _ in range(3):
-        consent_svc.set_consent(db, uid, scope, True)
+        DbConsentAdapter(db).set(uid, scope, True)
     n = _audit_count(db, uid, "consent_grant")
     assert n == 1, f"重复授予产生 {n} 条 consent_grant 审计（consent.py:104），应为 1"
 
@@ -350,9 +352,9 @@ def test_repeated_revoke_no_duplicate_audit(db_user):
     """
     db, user = db_user
     uid = str(user.id)
-    consent_svc.set_consent(db, uid, "research_analysis", True)
+    DbConsentAdapter(db).set(uid, "research_analysis", True)
     for _ in range(3):
-        consent_svc.set_consent(db, uid, "research_analysis", False)
+        DbConsentAdapter(db).set(uid, "research_analysis", False)
     n = _audit_count(db, uid, "consent_revoke")
     assert n == 1, f"重复撤回产生 {n} 条 consent_revoke 审计（consent.py:104），应为 1"
 
@@ -375,9 +377,10 @@ def test_audit_failure_must_rollback_consent(db_user, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("audit store down")
 
-    monkeypatch.setattr(consent_svc, "record_audit", boom)
+    import app.infra.consent as consent_infra
+    monkeypatch.setattr(consent_infra, "record_audit", boom)
     with pytest.raises(RuntimeError):
-        consent_svc.set_consent(db, uid, "model_training", True)
+        DbConsentAdapter(db).set(uid, "model_training", True)
     # 调用方继续提交（模拟未显式 rollback 的常规用法）
     db.commit()
     leaked = _fresh_count(ConsentGrant, uid, scope="model_training")
@@ -397,9 +400,9 @@ def test_audit_failure_must_rollback_vault_lock(db_user, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("audit store down")
 
-    monkeypatch.setattr(vault_svc, "record_audit", boom)
+    monkeypatch.setattr(vault_infra, "record_audit", boom)
     with pytest.raises(RuntimeError):
-        vault_svc.lock_content(db, uid, c.id)
+        DbVaultAdapter(db).lock(uid, c.id)
     db.commit()
     leaked = _fresh_count(VaultEntry, uid, content_id=c.id)
     assert leaked == 0, "审计失败后锁定条目仍被提交，审计可绕过；vault.py:55-60"
@@ -415,15 +418,15 @@ def test_audit_failure_must_rollback_vault_unlock(db_user, monkeypatch):
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
-    vault_svc.lock_content(db, uid, c.id)
-    key = vault_svc.unlock_token_for(db, uid, c.id)
+    DbVaultAdapter(db).lock(uid, c.id)
+    key = DbVaultAdapter(db).token(uid, c.id)
 
     def boom(*args, **kwargs):
         raise RuntimeError("audit store down")
 
-    monkeypatch.setattr(vault_svc, "record_audit", boom)
+    monkeypatch.setattr(vault_infra, "record_audit", boom)
     with pytest.raises(RuntimeError):
-        vault_svc.unlock_content(db, uid, c.id, key)
+        DbVaultAdapter(db).unlock(uid, c.id, key)
     db.commit()
     s = SessionLocal()
     try:
@@ -441,7 +444,7 @@ def test_audit_success_is_committed_with_operation(db_user):
     """成功路径：授权变更与对应审计都可在独立 Session 查到。"""
     db, user = db_user
     uid = str(user.id)
-    consent_svc.set_consent(db, uid, "personalization", True)
+    DbConsentAdapter(db).set(uid, "personalization", True)
     assert _fresh_count(ConsentGrant, uid, scope="personalization") == 1
     assert _fresh_count(AuditLog, uid, action="consent_grant") == 1
 
@@ -508,14 +511,14 @@ def test_pagination_with_vault_filter_no_loss_no_duplicate(db_user, monkeypatch,
 
     锁定条目位于首/中/尾三处，逐页拉全量；导出集合应恰好等于未锁定集合。
     """
-    import app.services.export as export_svc
+    import app.infra.export as export_svc
 
     db, user = db_user
     uid = str(user.id)
     monkeypatch.setattr(export_svc, "EXPORT_MAX_PER_TYPE", 2)
     contents = [_content(db, uid, f"memo-{i}") for i in range(5)]
     locked = contents[locked_pos]
-    vault_svc.lock_content(db, uid, locked.id)
+    DbVaultAdapter(db).lock(uid, locked.id)
 
     seen: list[str] = []
     cursor = None
@@ -554,7 +557,7 @@ def test_locked_content_leaks_via_events_and_corrections(db_user):
     db.add(EventItem(event_id=ev.id, content_id=c.id))
     db.add(CorrectionLog(user_id=uid, content_id=c.id, new_label="隐私", source="active"))
     db.commit()
-    vault_svc.lock_content(db, uid, c.id)
+    DbVaultAdapter(db).lock(uid, c.id)
 
     payload = build_export_payload(db, uid)
     blob = json.dumps(payload, default=str, ensure_ascii=False)
@@ -574,11 +577,11 @@ def test_locked_photo_has_no_download_url(db_user, monkeypatch):
         def get_download_url(self, key, user_id="", ttl=900):
             return f"https://cdn.example/{key}?uid={user_id}"
 
-    monkeypatch.setattr(storage_mod, "get_storage_backend", FakeStorage)
+    monkeypatch.setattr(storage_mod, "get_storage_backend", lambda: FakeStorage())  # noqa: PLW0108
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid, content_type="photo", cos_key="photos/secret.jpg")
-    vault_svc.lock_content(db, uid, c.id)
+    DbVaultAdapter(db).lock(uid, c.id)
     payload = build_export_payload(db, uid, include_media_links=True)
     blob = json.dumps(payload, default=str)
     assert c.id not in blob and "photos/secret.jpg" not in blob
@@ -592,30 +595,31 @@ def test_unlocked_photo_media_link_restored(db_user, monkeypatch):
         def get_download_url(self, key, user_id="", ttl=900):
             return f"https://cdn.example/{key}?uid={user_id}"
 
-    monkeypatch.setattr(storage_mod, "get_storage_backend", FakeStorage)
+    monkeypatch.setattr(storage_mod, "get_storage_backend", lambda: FakeStorage())  # noqa: PLW0108
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid, content_type="photo", cos_key="photos/open.jpg")
-    vault_svc.lock_content(db, uid, c.id)
-    key = vault_svc.unlock_token_for(db, uid, c.id)
-    vault_svc.unlock_content(db, uid, c.id, key)
+    DbVaultAdapter(db).lock(uid, c.id)
+    key = DbVaultAdapter(db).token(uid, c.id)
+    DbVaultAdapter(db).unlock(uid, c.id, key)
     payload = build_export_payload(db, uid, include_media_links=True)
     item = next(i for i in payload["contents"] if i["content_id"] == c.id)
     assert "photos/open.jpg" in (item.get("download_url") or "")
 
 
 def test_export_port_page_shape(db_user):
-    """DbExportPort.page 返回 ExportPage，status/cursor/items 结构正确。"""
-    from app.ports.ports_extra import ExportPage
-    from app.services.b6_ports import DbExportPort
+    """L2 切片3：DbExportAdapter.payload 返回结构化 ExportPayload（非 ORM dict）。"""
+    from app.infra.export import DbExportAdapter
+    from app.ports.ports_extra import ExportPayload
 
     db, user = db_user
     uid = str(user.id)
     _content(db, uid)
-    page = DbExportPort(db).page(uid)
-    assert isinstance(page, ExportPage)
-    assert page.status == "ok" and page.cursor == ""
-    assert isinstance(page.items, tuple) and len(page.items) == 1
+    payload = DbExportAdapter(db).payload(uid)
+    assert isinstance(payload, ExportPayload)
+    assert payload.truncated is False and payload.next_cursor == ""
+    assert isinstance(payload.contents, tuple) and len(payload.contents) == 1
+    assert payload.as_dict()["schema_version"] == "1.0"
 
 
 # =========================================================================== #
@@ -623,14 +627,14 @@ def test_export_port_page_shape(db_user):
 # =========================================================================== #
 def test_request_delete_keeps_b6_tables(db_user):
     """30 天撤销窗口内，注销申请不得清空 B6 三表（否则无法恢复用户偏好）。"""
-    from app.services.b6_ports import DbLifecyclePort
+    from app.infra.lifecycle import DbLifecycleAdapter
 
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
-    consent_svc.set_consent(db, uid, "model_training", True)
-    vault_svc.lock_content(db, uid, c.id)
-    assert DbLifecyclePort(db).request_delete(uid)
+    DbConsentAdapter(db).set(uid, "model_training", True)
+    DbVaultAdapter(db).lock(uid, c.id)
+    assert DbLifecycleAdapter(db).request_delete(uid).ok()
     assert _fresh_count(ConsentGrant, uid) == 1
     assert _fresh_count(VaultEntry, uid) == 1
     assert _fresh_count(AuditLog, uid) >= 1
@@ -638,18 +642,18 @@ def test_request_delete_keeps_b6_tables(db_user):
 
 def test_restore_keeps_b6_tables(db_user):
     """撤销注销后，B6 三表状态原样保留。"""
-    from app.services.b6_ports import DbLifecyclePort
+    from app.infra.lifecycle import DbLifecycleAdapter
 
     db, user = db_user
     uid = str(user.id)
     c = _content(db, uid)
-    consent_svc.set_consent(db, uid, "research_analysis", True)
-    vault_svc.lock_content(db, uid, c.id)
-    port = DbLifecyclePort(db)
+    DbConsentAdapter(db).set(uid, "research_analysis", True)
+    DbVaultAdapter(db).lock(uid, c.id)
+    port = DbLifecycleAdapter(db)
     port.request_delete(uid)
-    assert port.restore(uid) is True
-    assert consent_svc.is_granted(db, uid, "research_analysis")
-    assert c.id in vault_svc.locked_content_ids(db, uid)
+    assert port.restore(uid).ok()
+    assert DbConsentAdapter(db).is_granted(uid, "research_analysis")
+    assert c.id in DbVaultAdapter(db).locked_ids(uid)
     assert _fresh_count(AuditLog, uid) >= 1
 
 
@@ -663,12 +667,12 @@ def test_lifecycle_port_must_emit_audit(db_user, direction):
     上层入口，绕过它即可做无审计的注销/恢复，审计白名单
     （audit.py:23）形同虚设。
     """
-    from app.services.b6_ports import DbLifecyclePort
+    from app.infra.lifecycle import DbLifecycleAdapter
 
     db, user = db_user
     uid = str(user.id)
     _content(db, uid)  # 让 request_delete 有内容可软删
-    port = DbLifecyclePort(db)
+    port = DbLifecycleAdapter(db)
     action = "account_purge_requested" if direction == "request_delete" else "account_restored"
     if direction == "restore":
         port.request_delete(uid)
@@ -686,10 +690,10 @@ def test_purge_clears_all_b6_rows(db_user):
     db, user = db_user
     uid = str(user.id)
     for scope in ("model_training", "family_share", "personalization"):
-        consent_svc.set_consent(db, uid, scope, True)
+        DbConsentAdapter(db).set(uid, scope, True)
     for _ in range(3):
         c = _content(db, uid)
-        vault_svc.lock_content(db, uid, c.id)
+        DbVaultAdapter(db).lock(uid, c.id)
     flush = db.execute(select(func.count()).select_from(AuditLog).where(AuditLog.user_id == uid)).scalar()
     assert flush >= 3
     purge_memory_layers(db, uid)
@@ -799,19 +803,19 @@ def test_service_note_length_must_match_api_limit(db_user):
     uid = str(user.id)
     c = _content(db, uid)
     with pytest.raises(ValueError):
-        vault_svc.lock_content(db, uid, c.id, note="x" * 201)
+        DbVaultAdapter(db).lock(uid, c.id, note="x" * 201)
 
 
 def test_regrant_clears_revoked_at_and_refreshes_granted_at(db_user):
     """时间边界：撤回后再授予，revoked_at 清空、granted_at 更新为最新授予时刻。"""
     db, user = db_user
     uid = str(user.id)
-    first = consent_svc.set_consent(db, uid, "support_access", True)
-    t0 = first["updated_at"]
-    consent_svc.set_consent(db, uid, "support_access", False)
-    second = consent_svc.set_consent(db, uid, "support_access", True)
-    assert second["granted"] is True
-    assert second["updated_at"] >= t0
+    first = DbConsentAdapter(db).set(uid, "support_access", True)
+    t0 = first.updated_at
+    DbConsentAdapter(db).set(uid, "support_access", False)
+    second = DbConsentAdapter(db).set(uid, "support_access", True)
+    assert second.granted is True
+    assert second.updated_at >= t0
     row = db.execute(
         select(ConsentGrant).where(
             ConsentGrant.user_id == uid, ConsentGrant.scope == "support_access"
@@ -826,7 +830,7 @@ def test_audit_ordering_and_timezone(db_user):
     db, user = db_user
     uid = str(user.id)
     for action in ("vault_lock", "vault_unlock", "export_requested"):
-        from app.services.audit import record_audit
+        from app.infra.audit import record_audit
         record_audit(db, uid, action=action, target="t")
     db.commit()
     items = list_audit(db, uid)
@@ -845,8 +849,8 @@ def test_vault_list_limit_boundary(db_user, limit):
     uid = str(user.id)
     for _ in range(3):
         c = _content(db, uid)
-        vault_svc.lock_content(db, uid, c.id)
-    assert len(vault_svc.list_vault(db, uid, limit=limit)) == min(3, limit)
+        DbVaultAdapter(db).lock(uid, c.id)
+    assert len(DbVaultAdapter(db).list(uid, limit=limit)) == min(3, limit)
 
 
 # =========================================================================== #
@@ -856,11 +860,10 @@ def test_vault_list_limit_boundary(db_user, limit):
     "case",
     [
         ("consent_unknown_scope", "PUT", "/api/v1/trust/consents", {"scope": "nope", "granted": True}, None, 422),
-        (
-            "consent_extra_field", "PUT", "/api/v1/trust/consents",
-            {"scope": "model_training", "granted": True, "x": 1}, None, 422,
-        ),
-        ("consent_missing_granted", "PUT", "/api/v1/trust/consents", {"scope": "model_training"}, None, 422),
+        ("consent_extra_field", "PUT", "/api/v1/trust/consents",
+         {"scope": "model_training", "granted": True, "x": 1}, None, 422),
+        ("consent_missing_granted", "PUT", "/api/v1/trust/consents",
+         {"scope": "model_training"}, None, 422),
         ("audit_unknown_action", "GET", "/api/v1/trust/audit", None, {"action": "nope"}, 422),
         ("audit_limit_zero", "GET", "/api/v1/trust/audit", None, {"limit": 0}, 422),
         ("audit_limit_large", "GET", "/api/v1/trust/audit", None, {"limit": 201}, 422),
@@ -923,11 +926,11 @@ def test_success_envelope_uniform(db_user, case):
     uid = str(user.id)
     c = _content(db, uid)
     if name in ("vault_lock", "vault_token", "vault_unlock"):
-        vault_svc.lock_content(db, uid, c.id)
+        DbVaultAdapter(db).lock(uid, c.id)
     if payload == "<CID>":
         payload = {"content_id": c.id, "note": "ok"}
     if payload == "<UNLOCK>":
-        payload = {"content_id": c.id, "key": vault_svc.unlock_token_for(db, uid, c.id)}
+        payload = {"content_id": c.id, "key": DbVaultAdapter(db).token(uid, c.id)}
     path = path.replace("<CID>", c.id)
     r = _client(user).request(method, path, json=payload if isinstance(payload, dict) else None)
     assert r.status_code == 200, r.text[:200]

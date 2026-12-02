@@ -90,7 +90,7 @@ def encode_image_vector(
     if backend == "bge_caption":
         if not caption:
             raise ImageTowerError("bge_caption 后端需要 caption（无 caption 无法出向量）")
-        from app.services.embedding import encode_dense  # 延迟 import：torch 重
+        from app.infra.embedding import encode_dense  # 延迟 import：torch 重
 
         return encode_dense([caption])[0], IMAGE_SPACE_BGE
 

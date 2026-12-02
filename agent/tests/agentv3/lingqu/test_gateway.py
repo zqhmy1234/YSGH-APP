@@ -4,11 +4,10 @@ import pytest
 
 from adapters.lingqu.admin import list_models
 from adapters.lingqu.catalog import load_catalog
-from adapters.lingqu.contracts import ModelReply
+from adapters.lingqu.contracts import LLMRequest, ModelReply
 from adapters.lingqu.engine import FakeEngine
-from adapters.lingqu.errors import BadRequestError, RateLimitError
+from adapters.lingqu.errors import AuthError, BadRequestError, PortUnavailable, RateLimitError
 from adapters.lingqu.gateway import LingquGateway
-from harness.contracts import LLMRequest
 
 from .test_catalog import CATALOG
 
@@ -99,7 +98,7 @@ def test_list_models_never_serializes_key():
     text = str(data)
     assert "company-key-placeholder-0001" not in text
     assert data["active_profile"] == "deepseek/deepseek-v4.1-flash"
-    assert len(data["profiles"]) == 13
+    assert len(data["profiles"]) == 14
     active = next(p for p in data["profiles"] if p["is_active"])
     assert active["id"] == "deepseek/deepseek-v4.1-flash"
     assert active["credential"] == "company_llm"
@@ -167,3 +166,100 @@ def test_tool_calls_get_room_for_hidden_reasoning():
     gateway.complete(LLMRequest(system="s", user="u"))
     _, request, _ = engine.calls[-1]
     assert request.max_tokens >= 256
+
+
+def test_rate_limit_one_fallback_at_most():
+    """拍板 §32.4 / T08：429 恰好允许 1 次 fallback，耗尽即报错。"""
+
+    class Always429:
+        def __init__(self):
+            self.calls = []
+
+        def complete(self, profile, request, credential):
+            self.calls.append(profile.id)
+            raise RateLimitError("429", status_code=429)
+
+    engine = Always429()
+    gateway = _gateway(engine)
+    with pytest.raises(PortUnavailable):
+        gateway.complete(LLMRequest(system="s", user="u"))
+    assert len(engine.calls) == 2, f"只允许 primary + 1 fallback，实际 {engine.calls}"
+    assert engine.calls[0] != engine.calls[1]
+
+
+def test_auth_error_never_falls_back():
+    class Always401:
+        def __init__(self):
+            self.calls = []
+
+        def complete(self, profile, request, credential):
+            self.calls.append(profile.id)
+            raise AuthError("401", status_code=401)
+
+    engine = Always401()
+    gateway = _gateway(engine)
+    with pytest.raises(Exception) as exc:
+        gateway.complete(LLMRequest(system="s", user="u"))
+    assert "auth" in str(exc.value)
+    assert len(engine.calls) == 1
+
+
+def test_full_messages_array_is_forwarded_to_engine():
+    """工具轮的完整消息数组必须原样进 litellm，不能退化成 system+user。"""
+    engine = FakeEngine()
+    gateway = _gateway(engine)
+    wire = (
+        {"role": "system", "content": "固定底稿"},
+        {"role": "user", "content": "记一下"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_ab12",
+                    "type": "function",
+                    "function": {"name": "save_memory", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "content": "{}", "tool_call_id": "call_ab12"},
+    )
+    reply = gateway.complete(
+        LLMRequest(
+            purpose="chat",
+            system="固定底稿",
+            user="记一下",
+            messages=wire,
+            tool_schemas=({"type": "function"},),
+        )
+    )
+    assert reply.text == "我在听。"
+    _, request, _ = engine.calls[-1]
+    assert list(request.messages) == list(wire)
+    assert request.purpose == "chat"
+    assert request.max_tokens >= 1024  # 带工具下限
+
+
+def test_gateway_preserves_typed_tool_arguments():
+    """回归：ToolCall 参数不能被字符串化，否则 LangChain 下一轮校验失败。"""
+    from adapters.lingqu.contracts import ModelToolCall
+
+    class WithTool:
+        def complete(self, profile, request, credential):
+            return ModelReply(
+                text="",
+                finish="tool_calls",
+                tool_calls=(ModelToolCall(name="save_memory", arguments={"limit": 3, "urgent": True}),),
+            )
+
+    reply = _gateway(WithTool()).complete(LLMRequest(system="s", user="u", tool_schemas=({"type": "function"},)))
+    assert reply.finish == "tool_calls"
+    assert reply.tool_calls[0].arguments == {"limit": 3, "urgent": True}
+
+
+def test_request_extra_body_is_forwarded():
+    engine = FakeEngine()
+    gateway = _gateway(engine)
+    gateway.complete(LLMRequest(system="s", user="u", extra_body={"enable_thinking": False}))
+    _, request, _ = engine.calls[-1]
+    assert request.extra_body == {"enable_thinking": False}

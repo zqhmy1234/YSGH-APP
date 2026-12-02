@@ -302,10 +302,10 @@ def _autouse_sensitive_words_state(monkeypatch):
     pytest-xdist 并行会放大随机失败。
     方案：monkeypatch 把进程级回流词集合换成全新 set（用后自动还原原集合）；
     事件词表缓存内容在 teardown 原地重建为快照（lru_cache 引用不变）。
-    依赖：monkeypatch（pytest 内置）+ app.services.external.sensitive_words 模块全局状态。
+    依赖：monkeypatch（pytest 内置）+ app.infra.sensitive_words 模块全局状态。
     幂等无害：不碰敏感词状态的用例零影响。
     """
-    import app.services.external.sensitive_words as sw
+    import app.infra.sensitive_words as sw
 
     # 快照：事件词表缓存内容（add_violation_word 会原地变异其 set）
     event_words = sw._load_event_words()
@@ -340,7 +340,7 @@ def vector_collection(monkeypatch):
     请求本 fixture 的测试，其 pipeline 索引/搜索默认写 test_ 前缀集合，
     不污染生产 yishu_contents（TD-P1C 高危项）。
     """
-    from app.services.vector_store import test_collection_name
+    from app.infra.vector_store import test_collection_name
 
     name = test_collection_name()
     monkeypatch.setenv("QDRANT_COLLECTION", name)

@@ -3,7 +3,8 @@
 覆盖：
   - consume_emotion：语音内容情绪写入其所属事件 events.emotion（主导+峰值）
   - 非语音 / 平静情绪 / 无关联事件 → 不联动（幂等安全）
-  - 通知接线：voice_done + 关怀消息生成（不重复提交问题由 pipeline 事务处理）
+  - 通知接线：voice_done 消息生成（不重复提交问题由 pipeline 事务处理）
+  - 第 6 项 v6：旧 care_followup 触发已下线，改为落 care_signals 信号
 
 前置：PG yishu 库
 """
@@ -11,11 +12,26 @@ import uuid
 from datetime import datetime
 
 import pytest
-from app.db.models import Content, Event, EventItem, Message
+from app.db.models import CareSignal, Content, Event, EventItem, Message
 from app.services.notify import REVIEW_TZ
 from app.services.pipeline_ext.emotion import consume_emotion
+from sqlalchemy import delete as sa_delete
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_care_signals(db_user):
+    """consume_emotion 现在会写 care_signals；公共 cleanup_user_data 尚未登记该表。
+
+    本 fixture 依赖 db_user，因此 teardown 顺序为「本 fixture → db_user」——
+    先按 user_id 清信号行，再删用户，避免共享测试库残留孤儿行。
+    """
+    db, user = db_user
+    yield
+    db.rollback()
+    db.execute(sa_delete(CareSignal).where(CareSignal.user_id == str(user.id)))
+    db.commit()
 
 
 def _voice(db, user_id: str, emotion: str, confidence: float, text: str) -> Content:
@@ -117,7 +133,7 @@ def test_consume_emotion_links_no_event_noop(db_user):
 
 
 def test_consume_emotion_fires_notifications(db_user):
-    """J-5/J-6 接线：consume_emotion 触发 voice_done push + 关怀 in-app"""
+    """第 6 项：consume_emotion 只触发 voice_done + 写 care_signals，不再发 care_followup。"""
     db, user = db_user
     c = _voice(db, user.id, "难过", 0.9, "唉")
     _link_event(db, user.id, c.id)
@@ -126,7 +142,12 @@ def test_consume_emotion_fires_notifications(db_user):
     msgs = db.query(Message).filter(Message.user_id == user.id).all()
     types = {m.msg_type for m in msgs}
     assert "voice_done" in types
-    assert "care_followup" in types
-    care = [m for m in msgs if m.msg_type == "care_followup"][0]
-    assert care.channel == "in_app"
-    assert care.payload["emotion"] == "难过"
+    assert "care_followup" not in types, "旧关怀消息必须下线，改由定时 job 走正规 chat 端点代发"
+
+    signals = db.query(CareSignal).filter(CareSignal.user_id == user.id).all()
+    assert len(signals) == 1
+    assert signals[0].content_id == str(c.id)
+    assert signals[0].source == "voice"
+    assert signals[0].detected_label == "sad"
+    assert signals[0].rotation_seq == 1
+    assert signals[0].status == "NEW"

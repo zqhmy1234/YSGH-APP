@@ -10,7 +10,7 @@ official: false
 # HBuilderX + uni-app x 编译运行循环（忆述光华客户端）
 
 > 目标：改 client/ 代码后，用最短循环（编译 ~30s / 真机 ~1min）验证并修复，踩过的坑不重踩。
-> 配套：《docs/client/07_第一波复盘总结_20260824.md》（坑根因全景）、docs/lessons.md（强制教训台账）。
+> 配套：《docs/client/07_第一波复盘总结_20260824.md》（坑根因全景）、STATE.md（强制教训台账）。
 >
 > **📁 路径约定（本文不写死绝对路径）**：`<仓库>` = 本仓库根目录（本机为 `D:\YishuGuanghua\YSGH-APP`，仅作对照）、
 > `<HBuilderX>` = HBuilderX 安装目录（本机为 `D:\HBuilderX`）。**照抄含尖括号的命令会报路径不存在，这是刻意的。**

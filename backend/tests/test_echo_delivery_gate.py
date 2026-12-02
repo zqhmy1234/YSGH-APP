@@ -29,6 +29,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
+from app.api.rules import echo as echo_rules
+from app.api.rules.echo import get_today_echo, peek_today_echo
 from app.db.models import (
     Content,
     EchoExclusion,
@@ -36,8 +38,8 @@ from app.db.models import (
     EchoPreference,
     ProfileSensitive,
 )
-from app.services import echo as echo_svc
-from app.services.echo import get_today_echo, peek_today_echo
+from app.infra import echo as echo_data
+from app.infra import echo as echo_svc
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -49,7 +51,7 @@ LOCAL_TZ = timezone(timedelta(hours=8))
 # --------------------------------------------------------------------------- 构造器
 def _freeze(monkeypatch, now: datetime) -> datetime:
     """冻结八闸唯一时间源；echo 内部所有 _local_now() 调用都命中同一时刻。"""
-    monkeypatch.setattr(echo_svc, "_local_now", lambda: now)
+    monkeypatch.setattr(echo_data, "_local_now", lambda: now)  # 时间源在 L0，rules 通过模块引用调用
     return now
 
 
@@ -120,7 +122,7 @@ def _history(
 
 def _profile(db, user_id: str, topic: str, disposition: str) -> ProfileSensitive:
     """通过生产 upsert 落画像敏感行（密文 topic + blind index）。"""
-    from app.services.echo import upsert_profile_sensitive
+    from app.infra.echo import upsert_profile_sensitive
 
     return upsert_profile_sensitive(db, user_id, topic, disposition)
 
@@ -547,7 +549,7 @@ def test_llm_mask_uses_masked_text_not_raw(db_user, monkeypatch):
     _content(db, user.id, _ly_ts(now), text=raw)
 
     monkeypatch.setattr(
-        echo_svc, "_screen_text",
+        echo_rules, "_screen_text",
         lambda text: masked if raw in text else text,
     )
     got = get_today_echo(db, user.id)
@@ -568,7 +570,7 @@ def test_peek_screened_same_as_get(db_user, monkeypatch):
     _put_pref(db, user.id, quiet_start="00:00", quiet_end="00:00")
     _content(db, user.id, _ly_ts(now), text="语义敏感但规则层未命中")
 
-    monkeypatch.setattr(echo_svc, "_screen_text", lambda text: None)
+    monkeypatch.setattr(echo_rules, "_screen_text", lambda text: None)
     got = get_today_echo(db, user.id)
     peeked = peek_today_echo(db, user.id)
     assert got is None and peeked is None, "get/peek 都必须被 LLM 拒发挡住"

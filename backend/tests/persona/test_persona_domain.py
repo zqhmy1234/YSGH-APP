@@ -5,12 +5,12 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from app.api.rules.persona import relationship_note
 from app.domain.persona import (
     RELATIONSHIP_QUESTIONS,
     RelationshipChoices,
     apply_update,
     default_snapshot,
-    relationship_note,
     snapshot_from_row,
 )
 from pydantic import ValidationError
@@ -90,19 +90,23 @@ def test_every_question_has_three_full_sentence_options():
 def test_agent_payload_is_prose_only():
     from app.api.chat_helpers import _persona_payload
 
-    class FakeDB:
-        def get(self, model, user_id):
-            return SimpleNamespace(
-                initiative=2,
-                density=1,
-                advice_bias=0,
-                version=4,
+    class FakePersonaPort:
+        """L2 PersonaPort 替身——_persona_payload 现在只依赖契约，不碰 DB。"""
+        def snapshot(self, user_id):
+            from app.domain.persona import PersonaSnapshot, RelationshipChoices
+            return PersonaSnapshot(
+                user_id=user_id,
+                choices=RelationshipChoices(initiative=2, density=1, advice_bias=0),
                 role_id="quiet-listener",
+                version=4,
                 updated_at=None,
+                source="user",
             )
 
-    payload = _persona_payload(FakeDB(), "u1")
-    assert payload["role_id"] == "quiet-listener"
-    assert payload["version"] == 4
+    payload = _persona_payload(FakePersonaPort(), "u1")
+    # v2：角色卡版本来自卡常量（人格片真源），快照 version 只做审计侧信道。
+    assert payload["audit_meta"]["role_id"] == "quiet-listener"
+    assert payload["audit_meta"]["version"] == 1
+    assert "role_id" not in payload["prompt_view"]
     assert "她会在你停下时先开口" in payload["relationship_note"]
     assert "initiative" not in payload["relationship_note"]

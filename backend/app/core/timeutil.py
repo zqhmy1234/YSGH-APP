@@ -20,7 +20,7 @@
 
 真实跨时区用户需要 **per-user 偏移**（端侧已在 `aggregateToEvents(uploads, tzOffsetMin)`
 传设备偏移；云侧目前无处可存）⇒ 需"用户时区字段 + 客户端上报"才成立，登记在
-`docs/决策台账.md` 待拍板。本模块先把"云侧不再自相矛盾且不依赖容器"这一层收敛掉。
+`STATE.md` 待拍板。本模块先把"云侧不再自相矛盾且不依赖容器"这一层收敛掉。
 """
 from __future__ import annotations
 

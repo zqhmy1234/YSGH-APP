@@ -12,9 +12,8 @@ import os
 
 import pytest
 
-from adapters.lingqu.contracts import HealthState
+from adapters.lingqu.contracts import HealthState, LLMRequest
 from adapters.lingqu.gateway import LingquGateway
-from harness.contracts import LLMRequest
 
 pytestmark = [
     pytest.mark.live,

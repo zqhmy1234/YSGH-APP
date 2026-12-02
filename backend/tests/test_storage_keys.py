@@ -130,10 +130,13 @@ def test_heif_has_own_mime_and_upload_exts_subset_of_mime_table():
     assert content_type_for("photos/U1/202609/a.HEIF") == "image/heif"  # 大小写不敏感
     missing = sorted(e for e in ALLOWED_PHOTO_EXTS if e not in _CONTENT_TYPES)
     assert missing == [], f"受理白名单里这些扩展名缺 MIME 映射（会回落 image/jpeg）: {missing}"
-    # D02-9 收口（2026-09-25 拍板「按建议来」+ 库内实测分布）：GIF 不支持 ⇒
-    # MIME 表不保留**不可达条目**（受理层两条链路都不产出 `.gif` 键）。
-    # 若将来要放开 GIF：先补 `file_magic` 魔数 + 缩略图取首帧，再连同本行一起开。
-    assert ".gif" not in _CONTENT_TYPES, "GIF 未支持受理，MIME 表不应留不可达条目"
+    # D02-9（2026-09-25）：旧照片链路当时不放开 GIF，故 MIME 表不留不可达条目。
+    # D1（2026-11-27）多类型收件已按设计稿放开 GIF：file_kinds 识别 GIF8 魔数、
+    # `.gif` 映射为 image 类型、upload-file 会写 `files/{uid}/*.gif` 原件，
+    # 因此 `.gif` 现在是**可达条目**，下发必须是 image/gif 而不是回落 image/jpeg。
+    # 旧链路 ALLOWED_PHOTO_EXTS / file_magic 仍不含 GIF（缩略图首帧未做），
+    # 两条受理路径互不影响：本断言只守照片白名单 ⊆ MIME 表。
+    assert content_type_for("files/U1/a.gif") == "image/gif"
     # 反向：实测有 194 个 `.heic` 在用（iPhone）⇒ 受理面与 MIME 面都必须保留 HEIF 族
     assert {".heic", ".heif"} <= set(_CONTENT_TYPES)
     assert {".heic", ".heif"} <= ALLOWED_PHOTO_EXTS
@@ -219,3 +222,23 @@ def test_no_hardcoded_namespace_literals_remain():
     # 唯一来源自身必须同时含上传与服务端命名空间
     assert "wechat" in sk.SERVER_NAMESPACES
     assert set(sk.MEDIA_NAMESPACES) == set(sk.UPLOAD_NAMESPACES) | set(sk.SERVER_NAMESPACES)
+
+
+# ── §D1:313 PDF 分片：HTTP Range 解析（真分片返回 206）────────────────────
+def test_byte_range_parsing_for_pdf_partial_load():
+    from app.api.media import _parse_byte_range
+
+    # 正常范围
+    assert _parse_byte_range("bytes=0-99", 1000) == (0, 99)
+    assert _parse_byte_range("bytes=100-", 1000) == (100, 999)
+    assert _parse_byte_range("bytes=-500", 1000) == (500, 999)
+    # 越界收敛、不抛
+    assert _parse_byte_range("bytes=900-2000", 1000) == (900, 999)
+    assert _parse_byte_range("bytes=5000-", 1000) == (999, 999)
+    # 无效 / 多段范围 → None（回退 200 整段）
+    assert _parse_byte_range(None, 1000) is None
+    assert _parse_byte_range("bytes=", 1000) is None
+    assert _parse_byte_range("bytes=0-9,20-29", 1000) is None
+    assert _parse_byte_range("bytes=a-b", 1000) is None
+    assert _parse_byte_range("bytes=-0", 1000) is None
+    assert _parse_byte_range("bytes=0-99", 0) is None

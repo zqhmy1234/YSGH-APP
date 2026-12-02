@@ -4,7 +4,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from app.services.vector_store import VectorStore
+from app.infra.vector_store import VectorStore
 
 
 def _hit(pid: str, score: float = 1.0):

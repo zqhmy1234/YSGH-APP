@@ -66,7 +66,7 @@ class RoutingPolicy:
         return Route(purpose=purpose, primary=primary, candidates=candidates, fallback_enabled=len(candidates) > 1)
 
     def all_routes(self) -> dict[str, str]:
-        purposes = ("muse", "librarian_rewrite", "provenance", "sculptor", "digest")
+        purposes = ("chat", "muse", "librarian_rewrite", "provenance", "sculptor", "digest")
         return {purpose: self.primary_for(purpose).id for purpose in purposes}
 
 

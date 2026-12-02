@@ -85,6 +85,10 @@ def _execute(args: argparse.Namespace, dry_run: bool) -> dict:
         return run_requeue(older_than_seconds=3600, limit=args.limit, dry_run=dry_run)
     if args.job == "capsules":
         return _capsules(dry_run)
+    if args.job == "care-scan":
+        from app.services.care.dispatcher import scan_and_dispatch
+
+        return scan_and_dispatch(dry_run=dry_run)
     return _reviews(dry_run, args.day, args.user)
 
 
@@ -110,7 +114,9 @@ def _positive(value: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("job", choices=("cleanup", "requeue", "capsules", "daily-review"))
+    parser.add_argument(
+        "job", choices=("cleanup", "requeue", "capsules", "daily-review", "care-scan")
+    )
     parser.add_argument("--env-file", type=Path)
     parser.add_argument("--limit", type=_positive, default=100)
     parser.add_argument("--day", type=date.fromisoformat)

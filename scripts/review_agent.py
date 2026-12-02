@@ -5,6 +5,7 @@
   python scripts/review_agent.py          # 快速门禁（默认，秒级）：只查本次提交涉及的文件
   python scripts/review_agent.py --full   # 全量门禁：仓库级语法/lint/密钥扫描 + 全量测试（集成/CI 前跑）
   python scripts/review_agent.py --full --skip-tests  # 静态全仓门禁（CI 快速层：语法/lint/密钥，不跑测试）
+  python scripts/review_agent.py --fix-baseline # 只清理幽灵基线条目（真新增违规仍阻断）
   python scripts/review_agent.py --path <dir>   # （兼容占位，忽略）
 
 职责（Commit Gate，写入 AGENTS.md）：
@@ -21,7 +22,11 @@
     7. 跨轴审计 audit_axes（轴 1-4：契约/客户端/模型/导出，2026-09-24 B10 接入，缺陷 D14-1）
     8. 部署模板对齐 env_template（模板 ↔ config.py，2026-09-24 B12 接入，缺陷 D13-3）
   全量模式（--full，完成验收/集成/CI 用，即旧行为）：
-    1-4 同快模式但扫描整个仓库（排除 client/ 工具链）
+    1-4 同快模式但扫描整个 git 可见仓库；扫描口径见 SCAN_SCOPES（一张表）：
+       syntax/lint 排除 client/（uni-app x 不走 Python 工具链），secrets **包含 client/**
+       （D14-25）。agent/vendor/ 为 reference-only，2026-11-25 起整包已 .gitignore，
+       正常不进候选池；check_secrets 里的排除与可见计数保留为第二道防线
+       （防 git add -f 强塞），正常使用应恒为 0。
     5. 全量测试（pytest + api_smoke + research，经 scripts/test_agent.py）
     6. lessons 强制登记检查
     7. 结构棘轮 + 跨轴审计 + 部署模板对齐（与快模式同源；全量模式下轴 1 契约对拍通常可跑）
@@ -41,7 +46,9 @@ import argparse
 import json
 import re
 import sys
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import TypedDict
 
 # Windows 控制台 GBK 兼容（✅/❌ 为 Unicode）
 # D14-11（B10-n）：UTF-8 兜底唯一实现（scripts/gate_io.py）
@@ -78,69 +85,88 @@ TEXT_EXTS = (
 )
 
 
-def _skip_path(parts: tuple[str, ...]) -> bool:
-    """harness 工具链扫描排除（B2 决策：client/ 为 uni-app x，非 Python 工具链）
-
-    2026-08-26：加 .wt/（并行开发 worktree 副本——每个都是完整仓库，
-    全量模式会重复扫 5 份 backend，静态门禁 150s→~30s）。
-
-    ⚠️ 2026-09-23 **临时**加 agent/（开发部同事交付的 Coze Agent 包，原样入库以便对照上游）：
-    该包 354 处 lint 违规（239 可自动修 + 115 需手动，含 S310/S110/DTZ005 等真问题），
-    其上不符合我们规范。**豁免是临时的**：改写批次（见 docs/待办处理排期_20260923.md「Agent 接线批」AG7）
-    完成后**必须删除本行**并全量收口 lint。登记：docs/决策台账.md §4.12。
-    """
-    return (
-        ".git" in parts
-        or ".cowork-temp" in parts
-        or "client" in parts
-        or (".wt" in parts or (len(parts) > 0 and parts[0] == ".wt"))
-    )
+# ─── 扫描口径：**一张显式配置表**（替代原先三套互相解释的 skip 函数）───────
+#
+# 历史债：syntax 用 `_skip_path`（排除 client/）、secrets 用 `_skip_path_for_secrets`
+# （保留 client/）、lint 再用 `_lint_skip`（排除 agent/archive/角色卡仓/文档工具）。
+# 三处注释共 40 行解释"为什么不一样"，但规则散落三处 ⇒ 改一处必漏另两处
+# （D14-25 的假绿就是这么来的）。现在把所有轴的**根、扩展名、排除项**写进同一张表：
+#   · client/ 只进 secrets/todos 之外的 Python 工具链？——不：secrets **必须**进（D14-25），
+#     syntax/lint/todos 不进（uni-app x 不走 py_compile/ruff）；
+#   · agent/ 语法与密钥仍扫，只有 lint 豁免（临时豁免，AG7 撤销时删 SCAN_AXES 里的前缀）；
+#   · agent/vendor/ 是 reference-only 上游副本（UPSTREAM_SNAPSHOT.md 明写），2026-11-25
+#     起整包 .gitignore（用户拍板，避免 2GB 误提交）；secrets 里的显式排除保留为
+#     第二道防线（git add -f 强塞时仍能拦下并可见计数），正常恒为 0。
+#   · 其他根目录（backend/、docs/、research/、deploy/…）默认全部进 secrets。
 
 
-def _skip_path_for_secrets(parts: tuple[str, ...]) -> bool:
-    """**密钥/TODO 扫描**的排除集（2026-10-11 修复 D14-25）。
+@dataclass(frozen=True)
+class ScanAxis:
+    """一个检查轴的可扫描文件口径；`allows()` 是唯一判据。"""
 
-    为什么与 `_skip_path` 分开：`_skip_path` 的语义是"**Python 工具链**（语法/lint）的遍历范围"，
-    它排除 client/ 是合理的（uni-app x 不走 py_compile/ruff）。但 `check_secrets` 复用了同一函数
-    ⇒ `TEXT_EXTS` 里列着 `.uts/.uvue`（设计意图明确要扫客户端）却**从不生效**——客户端里的
-    硬编码密钥属于**最需要拦**的一类（APK 会被反编译，密钥直接暴露给使用者）。
+    name: str
+    extensions: tuple[str, ...] = ()
+    exclude_dirs: frozenset[str] = frozenset()
+    exclude_exact: frozenset[str] = frozenset()
+    exclude_prefixes: tuple[str, ...] = ()
+    exclude_suffixes: tuple[str, ...] = ()
+    exclude_name_contains: tuple[str, ...] = ()
 
-    本排除集只去掉真无关的目录（版本库元数据 / 临时区 / 并行 worktree 副本），**保留 client/**。
-    """
-    return (
-        ".git" in parts
-        or ".cowork-temp" in parts
-        or (".wt" in parts or (len(parts) > 0 and parts[0] == ".wt"))
-    )
+    def allows(self, rel: str) -> bool:
+        """相对路径是否属于本轴（统一做 \\ → / 归一化，Windows 路径同样生效）。"""
+        norm = str(rel).replace("\\", "/")
+        parts = tuple(PurePosixPath(norm).parts)
+        if any(p in self.exclude_dirs for p in parts) or norm in self.exclude_exact:
+            return False
+        if any(norm.startswith(prefix) for prefix in self.exclude_prefixes):
+            return False
+        if any(norm.endswith(suffix) for suffix in self.exclude_suffixes):
+            return False
+        if any(term in norm for term in self.exclude_name_contains):
+            return False
+        return not self.extensions or norm.endswith(self.extensions)
 
 
-def _lint_skip(path: str) -> bool:
-    """lint 步的**文件列表层**排除（`_skip_path` 只作用于语法步的目录遍历）。
+SCAN_SCOPES: dict[str, ScanAxis] = {
+    # 语法：git 可见候选集中的 .py；排除客户端、元数据、临时区、worktree 副本。
+    "syntax": ScanAxis(
+        name="syntax",
+        extensions=(".py",),
+        exclude_dirs=frozenset({".git", ".cowork-temp", "client", ".wt"}),
+    ),
+    # lint：ruff 对命令行显式传入的文件不认 config.exclude ⇒ 必须在列表层过滤。
+    "lint": ScanAxis(
+        name="lint",
+        extensions=(".py",),
+        exclude_prefixes=(
+            "agent/",  # AG7 完成后与 ruff.toml 的 exclude 同步删除
+            "archive/",  # 整包封存的历史 Agent，历史 lint 债不再逐条修
+            "research/character-cards/foreverse-character-card-skills/",  # 第三方角色卡仓
+            "docs/harness/tools/",  # 文档生成脚本（非运行时）
+        ),
+        exclude_exact=frozenset({"agent", "archive"}),
+        exclude_suffixes=("/_gen.py",),
+    ),
+    # secrets：保留 client/（D14-25 修过的假绿，不能回退）；只排除真无关目录 + 显式豁免文件。
+    "secrets": ScanAxis(
+        name="secrets",
+        extensions=TEXT_EXTS,
+        exclude_dirs=frozenset({".git", ".cowork-temp", ".wt"}),
+        exclude_prefixes=("agent/vendor/",),  # reference-only；排除数在 check_secrets 里可见
+        exclude_name_contains=tuple(SECRET_SKIP),
+    ),
+    # TODO/FIXME：与 syntax 同口径（Python 工具链，包内不阻断）。
+    "todos": ScanAxis(
+        name="todos",
+        extensions=(".py",),
+        exclude_dirs=frozenset({".git", ".cowork-temp", "client", ".wt"}),
+    ),
+}
 
-    为什么需要独立函数：`check_lint` 把文件**显式**传给 `ruff check <files>`，
-    而 **ruff 的 `config.exclude` 对命令行显式传入的文件不生效**（实测：仅配
-    ruff.toml 的 exclude 时，本次提交里的 agent/*.py 仍被 lint 拦下）。
-    故必须在列表层过滤。
 
-    ⚠️ 2026-09-23 **临时**纳入 agent/（交付包原样入库，理由与依据见 `agent/UPSTREAM.md`）：
-    上游 354 处违规；**仅豁免 lint**——语法与密钥扫描仍覆盖 agent/（实测通过：32 文件编译 OK、无硬编码密钥）。
-    **撤销待办 AG7**：改写批次完成后删除本函数的 agent 判断（与 ruff.toml 的 exclude 同步），
-    登记见 docs/决策台账.md §4.12 与排期「Agent 接线批」AG7。
-    """
-    p = path.replace("\\", "/")
-    # archive/ 是 2026-11-23 按用户口径整包归档的旧 Agent（原样封存，不再维护）；
-    # 语法/密钥仍扫，但历史 lint 债不再逐条修——否则每次动归档都要改封存件。
-    return (
-        p == "agent"
-        or p.startswith("agent/")
-        or p == "archive"
-        or p.startswith("archive/")
-        # 下载的第三方角色卡研究仓（原样 vendor，MIT/CC BY 4.0），不参与本仓 lint
-        or p.startswith("research/character-cards/foreverse-character-card-skills/")
-        # 架构图文档的生成脚本（matplotlib 画图，非运行时），不纳入代码 lint
-        or p.startswith("docs/架构图/")
-        or p.endswith("/_gen.py")
-    )
+def _axis_allows(axis: str, rel: str) -> bool:
+    """单一口径入口：所有 check_* 都经此判定，禁止再写局部 skip 函数。"""
+    return SCAN_SCOPES[axis].allows(rel)
 
 
 def _git_files(cached: bool) -> list[str]:
@@ -184,35 +210,25 @@ def _scope_files(full: bool) -> tuple[list[str], list[str], list[str]]:
     if not full:
         staged = _staged_files()
         dirty = _dirty_files()
-        # 已暂存但又有未暂存改动的文件跳过 lint（ruff 读工作区，可能 lint 到半成品）
-        lint = [f for f in staged if f.endswith(".py") and f not in dirty and not _lint_skip(f)]
+        # 快模式语法：本次提交的每个 .py 都编译（含 client/ 的 .py —— 不在此处放宽）；
+        # lint：ruff 读工作区，有未暂存改动的文件跳过，避免 lint 到半成品。
+        lint = [f for f in staged if f.endswith(".py") and f not in dirty and _axis_allows("lint", f)]
         return ([f for f in staged if f.endswith(".py")], lint, staged)
 
-    # Match the git-visible scan scope. Recursive traversal of ignored model
-    # caches can compile thousands of third-party files and stall the gate.
-    syntax = [
-        p for p in _repo_text_candidates()
-        if p.endswith(".py") and not _skip_path(Path(p).parts)
-    ]
+    # 全量：git 视角候选集（tracked ∪ 未忽略 untracked），不递归被忽略的模型缓存。
+    candidates = _repo_text_candidates()
+    syntax = [p for p in candidates if _axis_allows("syntax", p)]
     code, ls = run(["git", "-c", "core.quotepath=false", "ls-files", "--", "*.py"])
     tracked = [p for p in (ls.splitlines() if code == 0 and ls.strip() else []) if p.strip()]
     dirty = _dirty_files()
     lint = [
         p
         for p in tracked
-        if p not in dirty and p.replace("/", "\\") not in dirty and not _lint_skip(p)
+        if p not in dirty and p.replace("/", "\\") not in dirty and _axis_allows("lint", p)
     ]
-    secrets: list[str] = []
-    for rel in _repo_text_candidates():
-        if any(rel.startswith(s) or s in rel for s in SECRET_SKIP):
-            continue
-        # ⚠️ 2026-10-11 修复（假绿）：此处此前用 `_skip_path`，而它把 **client/ 整目录排除**
-        # ⇒ 全量模式下 `client/**/*.uts|*.uvue` 从不进入密钥扫描（快模式已改、此处漏改 ⇒
-        # 「改了一半」比没改更危险：文档/台账已宣称"已纳管"，实际仍是盲区）。
-        if _skip_path_for_secrets(Path(rel).parts):
-            continue
-        if rel.endswith(TEXT_EXTS):
-            secrets.append(rel)
+    # 候选池**不过滤** vendor：由 check_secrets 按扫描表排除并在消息/报告中可见计数。
+    # client/ 必须在池内（D14-25 修过的假绿），过滤只在 _axis_allows("secrets") 做。
+    secrets = [rel for rel in candidates if rel.endswith(TEXT_EXTS)]
     return (syntax, lint, secrets)
 
 
@@ -250,12 +266,19 @@ def check_syntax(files: list[str]) -> tuple[bool, str]:
     import py_compile
 
     errors: list[str] = []
+    compiled = 0
     for f in files:
+        path = ROOT / f
+        # 工作树中已删除但仍被 git ls-files 收录的文件（如未提交的 harness 删除集）
+        # 不能让门禁崩溃——跳过它们是"该文件无需编译"，不是"语法通过"，也不计入编译数。
+        if not path.is_file():
+            continue
         try:
-            py_compile.compile(str(ROOT / f), doraise=True)
+            py_compile.compile(str(path), doraise=True)
+            compiled += 1
         except py_compile.PyCompileError as exc:
             errors.append(f"{f}: {exc.msg or exc}")
-    return (not errors), ("\n".join(errors) if errors else f"{len(files)} files compiled OK")
+    return (not errors), ("\n".join(errors) if errors else f"{compiled} files compiled OK")
 
 
 # ─── 门禁口径常量（单一来源）────────────────────────────────────────────────
@@ -274,7 +297,27 @@ ALLOW_MISSING_TOOLS = False
 # D14-18（2026-09-24 B10-k / B10-o）：**统一退出码口径**——违规（代码问题）= 1，
 # 环境错误（工具/依赖不可用，无法判定）= 2。
 # 口径与判定函数**单一来源** = scripts/gate_exit.py（与 test_agent 共用）。
-from gate_exit import ENV_ERR_PREFIX  # noqa: E402
+from gate_exit import ENV_ERR_PREFIX  # noqa: E402, I001
+
+
+# 解释器选择：此前 `sys.executable -m ruff` / `-m pytest` 的结果取决于"用哪个 python
+# 启动门禁"（workbuddy 自带 3.13 没有 ruff/pytest ⇒ 明明环境齐备却报环境错误）。
+# 现在显式优先仓库 venv，并把实际使用的路径写进报告（可复现、可审计）。
+INTERPRETER_CANDIDATES = (
+    "backend/.venv312/bin/python",
+    "backend/.venv/bin/python",
+    "agent/.venv/bin/python",
+)
+
+
+def select_interpreter(root: Path | None = None) -> str:
+    """仓库 venv 优先，找不到才退回当前解释器；调用点必须把结果写进报告。"""
+    base = ROOT if root is None else root
+    for rel in INTERPRETER_CANDIDATES:
+        candidate = base / rel
+        if candidate.is_file():
+            return str(candidate)
+    return sys.executable
 
 
 def check_lint(files: list[str], *, allow_missing: bool = ALLOW_MISSING_TOOLS) -> tuple[bool, str]:
@@ -283,9 +326,12 @@ def check_lint(files: list[str], *, allow_missing: bool = ALLOW_MISSING_TOOLS) -
     2026-08-26：快模式只 lint 本次提交的 .py（排除有未暂存改动的），
     秒级返回；全量模式 lint 全部 tracked .py（排除他人进行中的改动）。
     """
-    if not files:
-        return True, "[skip] 无待检查 .py"
-    code, out = run([sys.executable, "-m", "ruff", "check", *files])
+    # 与 check_syntax 同口径：tracked 但工作树已删除的文件不能 lint（ruff 会报 E902
+    # 假红），跳过它们不是"语法通过"——文件已不存在，没有可检查的代码。
+    existing = [f for f in files if (ROOT / f).is_file()]
+    if not existing:
+        return True, f"[skip] 无待检查 .py（{len(files)} 个 tracked 文件已在工作树删除）"
+    code, out = run([select_interpreter(), "-m", "ruff", "check", *existing])
     if code == 127 or "No module named ruff" in out:
         # D14-19：缺 ruff 不得静默放行（否则报告全绿而 lint 从未执行）
         if allow_missing:
@@ -298,41 +344,184 @@ def check_lint(files: list[str], *, allow_missing: bool = ALLOW_MISSING_TOOLS) -
     return (code == 0), out.strip() or "ruff clean"
 
 
-def run_tests(*, allow_missing: bool = ALLOW_MISSING_TOOLS) -> tuple[bool, str]:
-    """全量测试（仅 --full）：调用测试 Agent（pytest + api_smoke + research）"""
+class TestRunResult(TypedDict):
+    """全量测试的**结构化**结果：真违规与环境阻塞分离，退出码 2 只给后者。"""
+
+    ok: bool
+    real_failures: list[str]
+    env_blocked: list[str]
+    raw_tail: str
+
+
+# 环境阻塞的**强特征**：只有这些指纹才允许把失败归为环境；AssertionError 一律真违规。
+_ENV_FAILURE_RE = re.compile(
+    r"(redis\.exceptions\.(?:ConnectionError|TimeoutError)"
+    r"|Connection refused"
+    r"|qdrant_client\.http\.exceptions"
+    r"|\bQdrant\b[^\n]*(?:6333|unavailable)"
+    r"|sitecustomize\.py[^\n]*FileExistsError"
+    r"|FileExistsError[^\n]*sitecustomize\.py)",
+    re.IGNORECASE,
+)
+_ASSERTION_RE = re.compile(r"\bAssertionError\b", re.IGNORECASE)
+_TRACE_HEADER_RE = re.compile(r"^_{3,}\s*(.+?)\s*_{3,}$")
+
+
+def _failure_blocks(output: str) -> dict[str, str]:
+    """pytest `--tb=short` 的 `_____ nodeid _____` 分块 → {nodeid: 该用例的 traceback}。"""
+    blocks: dict[str, str] = {}
+    current: str | None = None
+    lines: list[str] = []
+    for line in output.splitlines():
+        match = _TRACE_HEADER_RE.match(line.strip())
+        if match:
+            if current:
+                blocks[current] = "\n".join(lines)
+            current = match.group(1).strip()
+            lines = []
+            continue
+        if current:
+            lines.append(line)
+    if current:
+        blocks[current] = "\n".join(lines)
+    return blocks
+
+
+def _inline_failure_reasons(output: str) -> dict[str, str]:
+    """解析 `-q --tb=short` 的「失败清单 + 尾部」里的逐行原因：`FAILED node - reason`。
+
+    test_agent 存进 test-report.json 的是失败清单 + 尾部摘要（不是完整
+    `_____ nodeid _____` traceback 块），用例级原因在行尾 `- ` 之后。
+    返回 {nodeid: reason}，供 _classify_test_failures 做用例级环境分流。
+    """
+    reasons: dict[str, str] = {}
+    for line in output.splitlines():
+        m = re.match(r"\s*(?:FAILED|ERROR)\s+(\S+\.py::\S+)\s+-\s+(.+)$", line)
+        if m:
+            reasons[m.group(1)] = m.group(2).strip()
+    return reasons
+
+
+def _classify_test_failures(output: str, failed_tests: list[str]) -> tuple[list[str], list[str]]:
+    """逐用例分流 `(真违规, 环境阻塞)`。
+
+    J4 实测：全量 pytest 77 failed/1547 passed/124 errors，其中只有 18 个真
+    AssertionError，其余是 Redis 6379 / Qdrant 6333 未起 + sandbox sitecustomize
+    劫持 tmp_path。旧实现只回传 stdout 让 `_classify_failure` 按首行猜，导致
+    "整套失败"被当成一种性质。此处只按**用例级 traceback**判环境，且 AssertionError
+    优先——宁可把可疑环境失败当真违规（人会去修），也不能把真断言失败降级为环境。
+    """
+    blocks = _failure_blocks(output)
+    # test-agent 报告既可能是完整 traceback 块，也可能是「失败清单 + 尾部逐行原因」。
+    # 两种格式都要能判，否则 blocks 为空会把所有失败误判成真违规（2026-11-25 实测 199 全红）。
+    inline = _inline_failure_reasons(output)
+    real: list[str] = []
+    env: list[str] = []
+    for node in failed_tests:
+        nodeid = node.split(" ", 1)[-1] if node.split() else node
+        block = blocks.get(nodeid, "")
+        evidence = block or inline.get(nodeid, "")
+        if not evidence and len(failed_tests) == 1 and not _ASSERTION_RE.search(output):
+            evidence = output  # 仅 1 个失败且整段输出无断言错误，才允许用全局证据
+        # AssertionError 绝对优先：即使同一行还有环境字样也判真违规，不降级。
+        if _ASSERTION_RE.search(evidence) or not _ENV_FAILURE_RE.search(evidence):
+            real.append(node)
+        else:
+            env.append(node)
+    return real, env
+
+
+def run_tests(*, allow_missing: bool = ALLOW_MISSING_TOOLS) -> TestRunResult:
+    """全量测试（仅 --full）：调用测试 Agent，返回结构化的真违规/环境阻塞。"""
     code, out = run(
         [
-            sys.executable,
+            select_interpreter(),
             str(ROOT / "scripts" / "test_agent.py"),
             "--cov-threshold",
             str(COV_THRESHOLD),
         ],
         timeout=900,
     )
+    raw = (out or "").strip()
+    result: TestRunResult = {
+        "ok": False, "real_failures": [], "env_blocked": [], "raw_tail": raw[-1500:],
+    }
     if code == 0:
-        return True, out.strip()[-1500:]
-    if re.search(r"No module named ['\"]?(?:pytest|pytest_cov|_pytest)\b", out):
+        result["ok"] = True
+        return result
+    if re.search(r"No module named ['\"]?(?:pytest|pytest_cov|_pytest)\b", raw):
         # D14-19：缺 pytest 不得静默放行（否则报告全绿而全量测试从未执行）
         if allow_missing:
-            return True, "[放宽] pytest 未安装 → 全量测试未执行（--allow-missing-tools 显式放行）"
-        return False, (
-            f"{ENV_ERR_PREFIX} pytest 未安装 ⇒ 全量测试 **未执行**（环境不齐不得静默放行）\n"
+            result["ok"] = True
+            result["raw_tail"] = "[放宽] pytest 未安装 → 全量测试未执行（--allow-missing-tools 显式放行）"
+            return result
+        result["env_blocked"] = ["pytest 未安装 ⇒ 全量测试未执行"]
+        result["raw_tail"] = (
+            f"{ENV_ERR_PREFIX} pytest 未安装 ⇒ 全量测试 **未执行**\n"
             "  安装：pip install pytest pytest-cov httpx\n"
-            "  确需在缺工具环境通过：加 --allow-missing-tools（显式、可见）"
+            "  确需在缺工具环境通过：加 --allow-missing-tools（显式、可见）\n" + raw[-1000:]
         )
-    if code != 0:
-        # 2026-09-25：失败时把「失败用例」显式置顶。
-        # 教训（实付代价：4 轮才定位到失败用例名）：`-q --cov-report=term-missing` 的输出
-        # 尾部是**覆盖率表**，`FAILED ...` 摘要被挤出 tail 切片；报告 JSON 里也没有结构化字段
-        # （键名是 details 而非 sections，猜键又白跑一轮）⇒ 最后只能全量重跑 pytest 才看到名字。
-        # 现：test_agent 已在报告里给 `failed_tests`（单一来源），这里直接展示，无需二次抽取。
-        fails = _failed_tests_from_report()
-        head = (
-            "[失败用例（单一来源＝.cowork-temp/test-report.json 的 failed_tests）]\n"
-            + ("\n".join(f"  {f}" for f in fails) if fails else "  （报告未产出 failed_tests，见下方原始输出）")
+        return result
+    if raw.startswith(ENV_ERR_PREFIX):
+        # 测试 Agent 已判定为环境错误（原生崩溃 / 依赖缺失）——保持其结论，不再二次猜测。
+        result["env_blocked"] = [raw.splitlines()[0]]
+        return result
+
+    # 用例级分流必须用**完整 pytest 输出**：`raw` 是 test_agent 的摘要（失败清单 +
+    # 尾部片段），不含 `_____ nodeid _____` traceback 块，直接喂给 _failure_blocks
+    # 会得到空 blocks ⇒ 所有失败被误判成真违规（2026-11-25 实测 199 条全红）。
+    # 完整输出在 test-report.json 的 details.pytest.output；拿不到时退回 raw。
+    detail_output = _pytest_detail_output()
+    real, env = _classify_test_failures(detail_output or raw, _failed_tests_from_report())
+    if not real and not env:
+        # 报告没给出 failed_tests（例如 pytest 输出被截断）：无法判为环境，按真违规记。
+        real = ["pytest 失败且无法解析用例级原因（见 raw_tail）——不得静默归为环境"]
+    result["real_failures"] = real
+    result["env_blocked"] = env
+    return result
+
+
+def _test_result_to_check(result: TestRunResult) -> tuple[bool, str]:
+    """把结构化结果转成 gate_checks 的 `(ok, msg)`；violations 优先于环境错误。"""
+    if result["ok"]:
+        return True, result["raw_tail"] or "全量测试通过"
+    parts: list[str] = []
+    if result["real_failures"]:
+        parts.append(
+            "[失败用例（真违规，禁止降级为环境）]\n"
+            + "\n".join(f"  {item}" for item in result["real_failures"])
         )
-        return False, head + "\n\n[测试输出·尾部]\n" + out.strip()[-1200:]
-    return True, out.strip()[-1500:]
+    if result["env_blocked"]:
+        parts.append(
+            "[环境阻塞（用例未被真正判定）]\n"
+            + "\n".join(f"  {item}" for item in result["env_blocked"])
+        )
+    parts.append("[测试输出·尾部]\n" + result["raw_tail"][-800:])
+    body = "\n\n".join(parts)
+    prefix = "[审核未通过] " if result["real_failures"] else ENV_ERR_PREFIX + " 测试环境阻塞："
+    return False, prefix + body
+
+
+def _pytest_detail_output() -> str:
+    """从 test-report.json 读完整 pytest 输出（用例级 traceback 分流的证据源）。
+
+    test_agent 的 stdout 只给失败清单 + 摘要尾部；`--tb=short` 的完整 traceback
+    块存在报告的 details.pytest.output。取不到返回空串，调用方退回摘要 raw。
+    """
+    # 优先读 test_agent 落盘的完整 pytest 输出（含逐用例 traceback 块）；
+    # 老版本没有该文件时退回 test-report.json 的摘要 output。
+    try:
+        full = (REPORT_DIR / "pytest-full.log").read_text(encoding="utf-8")
+        if full.strip():
+            return full
+    except (OSError, UnicodeError):  # 文件缺失属老版本，走下方摘要兜底
+        return ""
+    try:
+        data = json.loads((REPORT_DIR / "test-report.json").read_text(encoding="utf-8"))
+        out = (data.get("details") or {}).get("pytest", {}).get("output", "")
+        return str(out or "")
+    except Exception:  # noqa: BLE001 —— 报告缺失/损坏退回摘要，不阻断
+        return ""
 
 
 def _failed_tests_from_report() -> list[str]:
@@ -344,23 +533,43 @@ def _failed_tests_from_report() -> list[str]:
     return [str(x) for x in (data.get("failed_tests") or [])]
 
 
-def check_secrets(files: list[str]) -> tuple[bool, str]:
-    """扫描硬编码密钥（快模式：仅本次提交文件；全量模式：仓库 rglob）
+# 最近一次 secrets 扫描的可见统计（供报告 JSON 记录"排除了什么"，禁止静默豁免）。
+def compute_mode(full: bool, skip_tests: bool) -> str:
+    """反假绿：静态全量不得冒充 full（2026-11-25，功能清单第 27 项）。"""
+    return "full" if (full and not skip_tests) else ("full-static" if full else "fast")
 
-    ⚠️ 2026-10-11 修复（D14-25）：本步此前复用 `_skip_path`，而它把 **client/ 整目录排除**
-    （那是给"语法/lint 只跑 Python 工具链"用的）⇒ `TEXT_EXTS` 里明明列了 `.uts/.uvue`
-    （设计上要扫客户端），实际却**一个都没扫到**：客户端里硬编码的 token/域名/密钥
-    不会被提交门禁拦下。现改用 `_skip_path_for_secrets`（不排除 client/）。
+
+def full_without_test_axis_error(mode: str, test_result: object) -> str:
+    """full 模式缺测试轴 → 返回阻断理由；否则空串。"""
+    if mode == "full" and test_result is None:
+        return ("mode=full 但 test_result=None：全量模式必须包含测试轴；"
+                "若只需静态层请用 --skip-tests（报告会标 mode=full-static）")
+    return ""
+
+
+SECRET_SCAN_STATS: dict[str, int] = {"scanned": 0, "vendor_excluded": 0}
+
+
+def check_secrets(files: list[str]) -> tuple[bool, str]:
+    """扫描硬编码密钥（口径唯一来源：SCAN_SCOPES["secrets"]）。
+
+    client/ 必须进扫描（D14-25 的假绿不能回退）；agent/vendor/ 是 reference-only
+    上游副本（UPSTREAM_SNAPSHOT.md 明写），2026-11-25 起整包 .gitignore，正常
+    不进候选池。此处排除保留为第二道防线（git add -f 强塞时拦下）；排除数量
+    写进返回值与报告，让"少扫了什么"当场可见，而不是静默放行。
     """
+    # 原地重置（不 rebind 全局，避免 PLW0603；报告读的是同一份字典）。
+    SECRET_SCAN_STATS["scanned"] = 0
+    SECRET_SCAN_STATS["vendor_excluded"] = 0
     findings: list[str] = []
+    vendor_prefix = SCAN_SCOPES["secrets"].exclude_prefixes
     for f in files:
         rel = f.replace("\\", "/")
-        if any(rel.startswith(s) or s in rel for s in SECRET_SKIP):
+        if any(rel.startswith(prefix) for prefix in vendor_prefix):
+            SECRET_SCAN_STATS["vendor_excluded"] += 1
+        if not _axis_allows("secrets", rel):
             continue
-        if _skip_path_for_secrets(Path(rel).parts):
-            continue
-        if not rel.endswith(TEXT_EXTS):
-            continue
+        SECRET_SCAN_STATS["scanned"] += 1
         try:
             content = Path(f).read_text(encoding="utf-8", errors="ignore")
         except Exception:
@@ -378,7 +587,11 @@ def check_secrets(files: list[str]) -> tuple[bool, str]:
             for pat in SECRET_PATTERNS:
                 if re.search(pat, line) and "change-me" not in line and "mock" not in line.lower():
                     findings.append(f"{rel}:{i}: 疑似密钥 {pat[:30]}...")
-    return (not findings), ("\n".join(findings) if findings else "无硬编码密钥")
+    note = (
+        f"扫描 {SECRET_SCAN_STATS['scanned']} 文件；"
+        f"vendor 参考仓已排除 {SECRET_SCAN_STATS['vendor_excluded']} 文件（agent/vendor/）"
+    )
+    return (not findings), ("\n".join(findings) + "\n" + note if findings else "无硬编码密钥；" + note)
 
 
 def check_todos(files: list[str]) -> tuple[bool, str]:
@@ -386,7 +599,7 @@ def check_todos(files: list[str]) -> tuple[bool, str]:
     count = 0
     names = set()
     for f in files:
-        if not f.endswith(".py") or _skip_path(Path(f).parts):
+        if not _axis_allows("todos", f):
             continue
         try:
             content = (ROOT / f).read_text(encoding="utf-8", errors="ignore")
@@ -412,20 +625,40 @@ def _record_failure(checks: dict) -> None:
     }, ensure_ascii=False), encoding="utf-8")
 
 
-def check_structure() -> tuple[bool, str]:
+# 最近一次结构检查看到的幽灵条目（报告复用，避免重复扫描 token_literals 全仓）。
+LAST_BASELINE_GHOSTS: list[object] = []
+
+
+def check_structure(*, fix: bool = False) -> tuple[bool, str]:
     """结构棘轮（文件体积 / 重复模式手抄）——2026-09-24 重构波 B1 接入提交门禁。
 
     复用 `audit_harness` 的**纯计算**入口（不打印、不导入后端 app），快/全量两模式均秒级。
     口径：**只拦新增**——存量超阈文件与既有重复计数在 `scripts/audit_harness_baseline.json`
     冻结；新增超阈文件或重复模式总数上升 → 阻断。
+
+    幽灵基线（文件被删/改名/已收敛，_count 归零）是**台账腐烂**而非代码违规：
+    降级为可见 WARN，绝不阻断；`--fix-baseline` 只删幽灵条目并同步下调计数
+    （**只收缩、不新增、不抬高阈值**），真新增违规仍照常阻断。
     """
     sys.path.insert(0, str(ROOT / "scripts"))
-    from audit_harness import structure_findings
+    from audit_harness import baseline_stale_entries, fix_baseline, structure_findings
 
+    fixed = fix_baseline() if fix else 0
+    ghosts = baseline_stale_entries()
+    LAST_BASELINE_GHOSTS[:] = ghosts
     crit = structure_findings()
+    notes: list[str] = []
+    if fixed:
+        notes.append(f"已自动清理 {fixed} 条幽灵基线（只删不增；真新增违规仍阻断）")
+    if ghosts:
+        notes.append(
+            "[WARN] 基线幽灵条目（不阻断，建议 --fix-baseline 清理）："
+            + "；".join(f"{g.section}: {g.key}" for g in ghosts)
+        )
+    tail = "\n" + "\n".join(notes) if notes else ""
     if crit:
-        return False, "结构棘轮新增违规：\n" + "\n".join(crit)
-    return True, "结构棘轮：无新增超阈文件 / 重复模式未上升"
+        return False, "结构棘轮新增违规：\n" + "\n".join(crit) + tail
+    return True, "结构棘轮：无新增超阈文件 / 重复模式未上升" + tail
 
 
 def check_audit_axes() -> tuple[bool, str]:
@@ -738,11 +971,21 @@ def check_harness_state() -> tuple[bool, str]:
         try:
             data = json.loads(fl.read_text(encoding="utf-8"))
             feats = data.get("features") or data.get("items") or []
+            # 2026-11-30 规则修订：不再限制 in-progress 条数（MVP 阶段本就并行），
+            # 改为要求每条在制品**交代清楚**——防止用"改状态"糊弄计数（那才是编造状态）。
             doing = [f for f in feats if str(f.get("status", "")).lower() in ("in-progress", "in_progress")]
-            if len(doing) > 1:
+            hollow = []
+            for f in doing:
+                ev = str(f.get("evidence") or "").strip()
+                # "开发中"级别的一句话不算交代：至少 40 字，且提到余项/未验/待/指标
+                looks_empty = len(ev) < 40
+                has_leftover = any(k in ev for k in ("待", "未", "余项", "未验", "未达标", "下一步"))
+                if looks_empty or not has_leftover:
+                    hollow.append(str(f.get("id") or "?"))
+            if hollow:
                 notes.append(
-                    f"feature_list.json 有 {len(doing)} 条 in-progress"
-                    "（应 ≤1 ⇒ 否则『一次只做一个特性』无法验证）"
+                    f"feature_list.json 有 {len(hollow)} 条 in-progress 没交代余项"
+                    f"（{', '.join(hollow[:5])}）⇒ evidence 需写明已做到哪/余项/依据"
                 )
         except Exception as exc:  # noqa: BLE001
             notes.append(f"feature_list.json 解析失败：{exc}")
@@ -815,16 +1058,6 @@ def gate_env_prefix() -> str:
     return ENV_ERR_PREFIX
 
 
-def check_lessons() -> tuple[bool, str]:
-    """强制教训登记：上次失败后未登记 → 阻断 commit（2026-08-20 用户要求程序化强制）"""
-    import sys as _sys
-
-    _sys.path.insert(0, str(ROOT / "scripts"))
-    from lessons import check_lessons as _check
-
-    return _check()
-
-
 def _classify_failure(blocking: dict[str, tuple[bool, str]]) -> tuple[list[str], list[str]]:
     """退出码分流（环境错误 2 / 违规 1）——判定逻辑单一来源见 scripts/gate_exit.py（B10-o）。"""
     from gate_exit import classify_failure
@@ -847,11 +1080,20 @@ def main() -> int:
         action="store_true",
         help="--full 时跳过客户端编译门（uni-app x 编译 20~56s；缺 HBuilderX 时会自动降级放行，无需本开关）",
     )
+    parser.add_argument(
+        "--fix-baseline",
+        action="store_true",
+        help="自动清理幽灵基线条目（只删不增；真新增违规仍阻断，清理结果写进报告）",
+    )
     args = parser.parse_args()
 
     allow_missing = bool(args.allow_missing_tools)
+    interpreter = select_interpreter()
 
-    mode = "full" if args.full else "fast"
+    # 2026-11-25 反假绿：--skip-tests 的全量扫描不是"full"，是 full-static。
+    # 旧实现两种都写 mode="full"，导致静态报告 passed=true 被误读为全量通过
+    # （.cowork-temp/review-report.json 现存 test_result=null + passed=true 即此症状）。
+    mode = compute_mode(args.full, args.skip_tests)
     syntax_files, lint_files, secret_files = _scope_files(args.full)
 
     checks = {
@@ -859,7 +1101,7 @@ def main() -> int:
         "lint": check_lint(lint_files, allow_missing=allow_missing),
         "secrets": check_secrets(secret_files),
         "todos": check_todos(secret_files),
-        "structure": check_structure(),
+        "structure": check_structure(fix=args.fix_baseline),
         "audit_axes": check_audit_axes(),
         "env_template": check_env_template(),
         "openapi_snapshot": check_openapi_snapshot(),
@@ -876,21 +1118,25 @@ def main() -> int:
         # 客户端编译门：仅全量（单次 20~56s，放进每次 commit 不可接受）；缺 HBuilderX 自动降级放行
         if not args.skip_client_compile:
             checks["client_compile"] = check_client_compile()
+    test_result: TestRunResult | None = None
     if args.full and not args.skip_tests:
-        checks["tests"] = run_tests(allow_missing=allow_missing)
+        test_result = run_tests(allow_missing=allow_missing)
+        checks["tests"] = _test_result_to_check(test_result)
 
     blocking = {k: v for k, v in checks.items() if not v[0]}
+
+    # 2026-11-25 反假绿硬断言（功能清单第 27 项）：
+    # mode="full" 声称全量，就必须有测试轴结果。test_result=None 而 passed=true
+    # 是历史假阳性的根因——静态层冒充全量测试。此处直接判 FAIL，不等消费方校验。
+    _no_test_axis = full_without_test_axis_error(mode, test_result)
+    if _no_test_axis:
+        blocking["full_without_test_axis"] = (False, _no_test_axis)
     passed = not blocking
 
-    # 程序化强制教训登记（2026-08-20）：
-    # 失败 → 记录状态文件；通过但上次失败未登记教训 → 阻断
+    # 教训台账已于 2026-11-30 停用（决定：历史记录不作为交付物，只保留能描述当前系统的文档）。
+    # 失败状态仍写 .cowork-temp/last-failure.json 供当场排查，但不再因"未登记教训"阻断提交。
     if not passed:
         _record_failure(checks)
-    else:
-        lessons_ok, lessons_msg = check_lessons()
-        if not lessons_ok:
-            passed = False
-            blocking["lessons"] = (False, lessons_msg)
 
     # D14-18：把「环境错误」从「违规」中分流（两者都阻断，但退出码不同：2 vs 1）
     env_blocked, real_fail = _classify_failure(blocking)
@@ -902,6 +1148,12 @@ def main() -> int:
         "env_blocked_checks": env_blocked,
         "details": {k: {"ok": v[0], "output": v[1]} for k, v in checks.items()},
         "generated_at": __import__("datetime").datetime.now().isoformat(timespec="seconds"),
+        # 新增键（既有键名与语义保持不变，CI/消费方无需改动）
+        "interpreter": interpreter,
+        "scan_stats": dict(SECRET_SCAN_STATS),
+        "baseline_ghosts": [f"{g.section}: {g.key}" for g in LAST_BASELINE_GHOSTS],
+        "baseline_fixed": bool(args.fix_baseline),
+        "test_result": test_result,
     }
     # D14-22（B10-i）：统一信封（schema_version/generated_at/passed）+ 带兜底写入；
     # 自有键（mode/blocking_checks/env_blocked_checks/details）保留（CI 依赖 details/blocking_checks）。
@@ -912,10 +1164,6 @@ def main() -> int:
     print("=" * 60)
     for name, (ok, out) in checks.items():
         mark = "✅" if ok else "❌"
-        if name == "lessons":
-            print(f"\n[{mark}] lessons（强制教训登记）")
-            print(f"    {out}")
-            continue
         print(f"\n[{mark}] {name}")
         for line in out.splitlines()[:8]:
             print(f"    {line}")

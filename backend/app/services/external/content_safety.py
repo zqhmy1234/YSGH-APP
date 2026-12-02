@@ -65,7 +65,7 @@ def _block_result(provider: str, labels: list[str], reason: str = "") -> dict:
 
 def _rule_check_text(text: str) -> dict | None:
     """规则层文本预检（零费用、确定性、所有实现共用）：返回拦截结果或 None（通过）"""
-    from app.services.external.sensitive_words import check_sensitive
+    from app.infra.sensitive_words import check_sensitive
 
     rule = check_sensitive(text)
     if rule["action"] == "reject":

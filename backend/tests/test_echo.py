@@ -15,9 +15,10 @@ import uuid
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
+from app.api.rules.echo import _in_quiet_window, get_today_echo, peek_today_echo
 from app.db.models import Content, EchoHistory, EchoPreference, ProfileSensitive
-from app.services import echo as echo_svc
-from app.services.echo import dismiss_echo, get_today_echo, peek_today_echo
+from app.infra import echo as echo_svc
+from app.infra.echo import dismiss_echo
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -249,7 +250,7 @@ def test_echo_profile_allow_passes(db_user):
 
 def test_profile_sensitive_crud(db_user):
     """画像敏感对话式增删查（B1-6）：upsert → 更新 → 查 → 删 → 幂等"""
-    from app.services.echo import (
+    from app.infra.echo import (
         delete_profile_sensitive,
         list_profile_sensitive,
         upsert_profile_sensitive,
@@ -258,7 +259,8 @@ def test_profile_sensitive_crud(db_user):
     db, user = db_user
     row = upsert_profile_sensitive(db, user.id, "前女友", "forbid", ["用户原话"], locked=True)
     assert row.disposition == "forbid" and row.locked is True
-    assert row.legacy_topic is None and row.topic_enc != "前女友" and row.topic_hash
+    assert not hasattr(row, "legacy_topic")  # 放行后旧明文列/ORM 字段已删
+    assert row.topic_enc != "前女友" and row.topic_hash
     row2 = upsert_profile_sensitive(db, user.id, "前女友", "caution")
     assert row2.id == row.id and row2.disposition == "caution"  # 同话题更新
     rows = list_profile_sensitive(db, user.id)
@@ -271,7 +273,7 @@ def test_profile_sensitive_crud(db_user):
 
 
 def test_profile_sensitive_normalized_upsert_and_user_isolation(db_user, make_user):
-    from app.services.echo import delete_profile_sensitive, list_profile_sensitive, upsert_profile_sensitive
+    from app.infra.echo import delete_profile_sensitive, list_profile_sensitive, upsert_profile_sensitive
 
     db, user = db_user
     other = make_user(db, "profile-crypto")
@@ -294,7 +296,7 @@ def test_profile_sensitive_upsert_race_no_500(db_user):
     import threading
 
     from app.db.session import SessionLocal
-    from app.services.echo import upsert_profile_sensitive
+    from app.infra.echo import upsert_profile_sensitive
 
     db, user = db_user
     results: dict = {}
@@ -507,4 +509,4 @@ def test_preference_api_put_get(db_user):
 def test_quiet_window_boundaries(now_hour, start, end, expected):
     """闸2 边界：跨午夜与开始/结束时刻的判定（纯函数，不依赖 DB）。"""
     now = datetime(2026, 1, 2, now_hour, 30, tzinfo=echo_svc._local_now().tzinfo)
-    assert echo_svc._in_quiet_window(now, start, end) is expected
+    assert _in_quiet_window(now, start, end) is expected

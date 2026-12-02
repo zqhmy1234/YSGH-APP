@@ -105,6 +105,7 @@ research/**/screenshots/
 # --- 归档与本地 CLI 关联（2026-08-21 安全加固：含 workspaceId，不入库）---
 backups/
 .infisical.json
+.infisical.yaml
 
 # 本地文件系统存储后端（STORAGE_BACKEND=fs）
 backend/data/storage/
@@ -235,3 +236,8 @@ nohup.out
 deploy/data/
 
 deploy/.env
+
+# Mutmut generated mutants + caches are re-creatable; keep only reports/logs/evidence.
+research/mutation_testing/mutmut-run/mutants/
+research/mutation_testing/__pycache__/
+research/mutation_testing/mutmut-run/__pycache__/

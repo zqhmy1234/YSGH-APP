@@ -19,6 +19,7 @@ so the user gets a receipt instead of a database exception.
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     BigInteger,
@@ -36,9 +37,12 @@ from sqlalchemy import (
     text as sa_text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
+
+if TYPE_CHECKING:  # 仅类型提示用，避免与 memory_agent 循环导入
+    from app.db.models.memory_agent import KnowledgeCollection
 
 
 class MemoryEntry(Base):
@@ -70,6 +74,10 @@ class MemoryEntry(Base):
     text: Mapped[str] = mapped_column(Text)
     summary: Mapped[str] = mapped_column(Text, default="", server_default=sa_text("''"))
     story_arc: Mapped[str] = mapped_column(Text, default="", server_default=sa_text("''"))
+    # 2026-11-30：统计概览需要的入库标签；canonical 表不再依赖 App 镜像。
+    category: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    mood: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    topics: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default=sa_text("'[]'::jsonb"))
     valid_from: Mapped[date] = mapped_column(Date)
     valid_to: Mapped[date | None] = mapped_column(Date, nullable=True)
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -81,6 +89,47 @@ class MemoryEntry(Base):
     card_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str] = mapped_column(String(24), default="sculptor", server_default=sa_text("'sculptor'"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # C1（2026-11-27）：双向多对多（collection_memory_links）；删记忆只清关联行
+    linked_collections: Mapped[list[KnowledgeCollection]] = relationship(  # type: ignore[name-defined]
+        "KnowledgeCollection",
+        secondary="collection_memory_links",
+        back_populates="linked_memories",
+        # C1 真实读取：selectin 让关系在查询后一次批量加载，避免 N+1；
+        # passive_deletes 配合 DB 级 ON DELETE CASCADE——删记忆时由数据库清关联行，
+        # ORM 不再逐条 SELECT+DELETE（少一次往返，也避免并发下 phantom delete）。
+        lazy="selectin",
+        passive_deletes=True,
+    )
+
+    def as_agent_snapshot(self) -> dict[str, Any]:
+        """Agent-facing narrative snapshot row（T16）。
+
+        只在 domain read model 里调用：ORM 对象绝不越过 L2 契约。返回 JSON-safe
+        字段，含双时间（``valid_from`` 事实生效 / ``recorded_at`` 记录时间）与
+        可回指的 ``evidence_id``，供 B 链 `get_recent_memories` 直接消费。
+        """
+        evidence = list(self.evidence or ())
+        evidence_ids = [
+            str(item.get("id") or item.get("content_id") or "")
+            for item in evidence
+            if isinstance(item, dict) and (item.get("id") or item.get("content_id"))
+        ]
+        return {
+            "entry_id": str(self.entry_id),
+            "text": str(self.text or ""),
+            "summary": str(self.summary or ""),
+            "evidence": evidence,
+            "evidence_id": evidence_ids[0] if evidence_ids else "",
+            "valid_from": self.valid_from.isoformat() if isinstance(self.valid_from, date) else "",
+            "valid_to": self.valid_to.isoformat() if isinstance(self.valid_to, date) else "",
+            "recorded_at": self.recorded_at.isoformat() if isinstance(self.recorded_at, datetime) else "",
+            "kind": str(self.kind or ""),
+            "layer": str(self.layer or ""),
+            "story_arc": str(self.story_arc or ""),
+            "sensitivity": str(self.sensitivity or "normal"),
+            "confidence": float(self.confidence or 0.0),
+            "superseded_by": str(self.superseded_by or ""),
+        }
 
 
 class MemoryFactClaim(Base):
@@ -153,7 +202,10 @@ class MemoryChangeLog(Base):
 
     __tablename__ = "memory_change_log"
     __table_args__ = (
-        CheckConstraint("op IN ('insert', 'supersede', 'promote', 'delete')", name="ck_memory_change_log_op"),
+        CheckConstraint(
+            "op IN ('insert', 'supersede', 'promote', 'delete', 'update')",
+            name="ck_memory_change_log_op",
+        ),
         Index("ix_memory_change_log_user_at", "user_id", "at"),
         Index("ix_memory_change_log_batch", "batch_hash"),
     )

@@ -20,9 +20,9 @@ from sqlalchemy import select
 
 from app.db.models import Content
 from app.db.session import SessionLocal
+from app.infra.query_helpers import alive_clause
 from app.services.llm_ops.base import llm_available
 from app.services.profile_annotator import annotate_content
-from app.services.query_helpers import alive_clause
 
 logger = logging.getLogger("yishu.profile_rebuild")
 

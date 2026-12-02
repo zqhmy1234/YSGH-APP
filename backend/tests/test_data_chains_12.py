@@ -9,7 +9,7 @@
   - 每个断言显式判失败原因，不允许静默通过
 """
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 
 import pytest
 from app.db.models import Content, Event, EventItem, User
@@ -247,8 +247,27 @@ class TestL6SearchChain:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture()
+def echo_clock_noon(monkeypatch):
+    """把回响域「当前本地时刻」钉在当天 12:00，抹掉「跑测试的真实钟点」这个变量。
+
+    时间源在 L0（app/infra/echo.py::_local_now）；L3 规则层与造数辅助
+    _last_year_content() 都经**模块属性**读取，故 patch infra 模块对二者同时生效，
+    且必须在造数之前生效（taken_at 要落在当日 [day_start, day_end) 窗口内）。
+    钉正午而非静默窗口内，是为了让「今天」在整条用例内恒定（23:5x 起跑不跨日）。
+    静默窗口另由 _disable_quiet_hours 置空（L7 不测静默闸）。
+    先例：tests/test_echo_delivery_gate.py::_freeze。
+    """
+    from app.infra import echo as echo_svc
+
+    real = echo_svc._local_now()
+    pinned = datetime.combine(real.date(), time(12, 0), tzinfo=real.tzinfo)
+    monkeypatch.setattr(echo_svc, "_local_now", lambda: pinned)
+    return pinned
+
+
 def _last_year_content(db, user_id: str, text: str) -> Content:
-    from app.services import echo as echo_svc
+    from app.infra import echo as echo_svc
 
     today = echo_svc._local_now().date()
     try:
@@ -270,23 +289,39 @@ def _last_year_content(db, user_id: str, text: str) -> Content:
     return c
 
 
+def _disable_quiet_hours(db, user_id: str) -> None:
+    """关闭该用户的免打扰窗口（``quiet_start == quiet_end`` ⇒ 产品明示「不设静默」）。
+
+    L7 断言的是回响**数据链**（命中 → 建发 → 名额/dismiss），不是闸2 静默判定
+    （后者由 tests/test_echo_delivery_gate.py、tests/test_echo.py 专门覆盖）。
+    落一行偏好把窗口置空，本组用例才与「跑测试的钟点」解耦——否则 22:00–08:00 必红。
+    """
+    from app.db.models import EchoPreference
+
+    db.add(EchoPreference(user_id=str(user_id), quiet_start="00:00", quiet_end="00:00"))
+    db.commit()
+
+
 class TestL7EchoChain:
-    def test_produce_echo_today_hits(self, client, auth_headers, db):
+    def test_produce_echo_today_hits(self, client, auth_headers, db, echo_clock_noon):
         """产生：去年今日内容 → GET /echo/today 返回该条"""
         uid, headers = auth_headers("l7p")
+        _disable_quiet_hours(db, uid)
         c = _last_year_content(db, uid, "L7回响产生断言")
         r = client.get("/api/v1/echo/today", headers=headers)
         assert r.status_code == 200, r.text
         data = r.json()["data"]
-        if data is not None:
-            assert data.get("content_id") == c.id, f"echo/today 未命中: {data}"
+        # 硬断言（2026-11-29）：原为 `if data is not None:` 软断言——空数据也算绿，
+        # 会在沉默中掩盖「回响彻底不命中」。时钟已钉、静默已关，此处可直接判命中。
+        assert data is not None and data.get("content_id") == c.id, f"echo/today 未命中: {data}"
 
-    def test_process_message_payload_snapshot(self, db_user):
+    def test_process_message_payload_snapshot(self, db_user, echo_clock_noon):
         """处理：get_today_echo 命中时建发 echo 消息且 payload 含 content_id（R9-B3）"""
+        from app.api.rules.echo import get_today_echo
         from app.db.models import Message
-        from app.services.echo import get_today_echo
 
         db, user = db_user
+        _disable_quiet_hours(db, str(user.id))
         c = _last_year_content(db, str(user.id), "L7消息payload断言")
         # R9-B3：get_today_echo 命中时自建发 echo 消息（payload=快照）——
         # 无需手动 create_message，本测试同时守护「建发恰好一条」
@@ -298,12 +333,14 @@ class TestL7EchoChain:
         assert len(msgs) == 1, f"echo 消息应恰好 1 条: {len(msgs)}"
         assert (msgs[0].payload or {}).get("content_id") == c.id, f"payload 缺 content_id: {msgs[0].payload}"
 
-    def test_output_dismiss_frees_quota(self, db_user):
+    def test_output_dismiss_frees_quota(self, db_user, echo_clock_noon):
         """输出：dismiss 后当日回响为空（名额释放，UNIQUE 部分索引语义）"""
-        from app.services.echo import dismiss_echo, get_today_echo
+        from app.api.rules.echo import get_today_echo
+        from app.infra.echo import dismiss_echo
 
         db, user = db_user
         uid = str(user.id)
+        _disable_quiet_hours(db, uid)
         c = _last_year_content(db, uid, "L7dismiss断言")
         assert get_today_echo(db, uid) is not None
         dismiss_echo(db, uid, c.id)

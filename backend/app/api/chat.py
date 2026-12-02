@@ -10,7 +10,9 @@
 接线要点：
   1. **JWT → 可信 user_id**：user_id 只源于 `get_current_user`。agent 服务自身不鉴权用户身份
      （见 `agent/UPSTREAM.md` 五-1），故它不得暴露公网，本后端是唯一入口。
-  2. **会话隔离**：`conversation_id` 缺省新建；**访问他人/不存在的会话一律 404**
+  2. **单会话模型**（2026-12-01）：一个用户只有一段会话，从第一天到最后一天都是它；
+     `conversation_id` 可省略，传了也只校验归属（他人/畸形 → 404），落点仍是主会话。
+     原实现"缺省新建"是跨天失忆的根因——每开一次屏就断一次上下文
      （语义同 CONTENT_010 —— 不区分"不存在"与"无权"，避免枚举他人会话）。
   3. **失败不伪造回复**：agent 不可用 → 502/504（CHAT_001/002）。用户消息**仍落库**——
      便于复盘"用户问了但没答上"，也避免用户重问时上下文断裂。
@@ -33,6 +35,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import make_router
+from app.api.chat_care_helpers import _chat_actor, _guard_care_flags, _resolve_care_crisis_signal
+from app.api.chat_dynamic import environment_payload, memory_snapshot_payload
 from app.api.chat_helpers import (
     _KEEPALIVE_INTERVAL_S,
     _SSE_INTERNAL_CODE,
@@ -40,12 +44,15 @@ from app.api.chat_helpers import (
     _crisis_reply,
     _kind_for,
     _persona_payload,
+    _persona_with_digest,
+    _recent_history,
     _reply_payload,
     _resolve_conversation_id,
     _sse,
     _to_reply,
 )
 from app.api.deps import get_current_user
+from app.api.rules import crisis as crisis_rules
 from app.core.errors import (
     ERR_CHAT_001,
     ERR_CHAT_002,
@@ -55,27 +62,46 @@ from app.core.errors import (
 )
 from app.db.models import ChatMessage, User
 from app.db.session import SessionLocal, get_db
-from app.domain.crisis.scan import scan
 from app.domain.guard.empathy import check_empathy
 from app.domain.human import build_response_brief
+
+# persona 域名空间的使用已随 `_persona_with_digest` 一起下沉到 chat_helpers
+# （2026-11-29：chat.py 触到 600 行棘轮，两个纯函数搬走）。
+from app.infra.crisis import DbCrisisAdapter, get_crisis_port
+from app.infra.guard import GUARD_PORT
+from app.infra.memory import DbMemoryAdapter, get_memory_port
+from app.infra.persona import DbPersonaAdapter, get_persona_port
+from app.ports.crisis import CrisisPort
+from app.ports.memory import MemoryPort
+from app.ports.persona import PersonaPort
 from app.schemas.chat import ChatMessageIn, ChatMessageOut, ChatReplyOut
 from app.schemas.common import ApiResponse
 from app.services.external.agent import AgentServiceError, call_agent_chat, stream_agent_chat
-from app.services.llm_ops.output_guard import rule_screen, screen_generated
+
+# 模块级绑定：既满足 GuardPort 单一入口，也保留测试 patch 目标（chat.screen_generated）。
+screen_generated = GUARD_PORT.screen_generated
+rule_screen = GUARD_PORT.rule_screen
 
 logger = logging.getLogger("yishu.api.chat")
 
 router = make_router(prefix="/api/v1/chat", tags=["chat"])
 
+# 第 6 项助手（动态身份 / 标记守卫 / 危机覆盖）在 chat_care_helpers.py，
+# 本模块从顶部 import 后直接复用，避免 chat.py 越过 600 行结构棘轮阈值。
 
 @router.post("/messages", response_model=ApiResponse[ChatMessageOut])
 def post_message(
     req: ChatMessageIn,
-    user: User = Depends(get_current_user),
+    actor: tuple[User, bool] = Depends(_chat_actor),
     db: Session = Depends(get_db),
+    crisis: CrisisPort = Depends(get_crisis_port),
+    persona_port: PersonaPort = Depends(get_persona_port),
+    memory_port: MemoryPort = Depends(get_memory_port),
 ):
     """发一条消息，返回智能体回复（非流式；失败不伪造）。"""
     started = time.monotonic()
+    user, is_carescheduler = actor
+    _guard_care_flags(req, is_carescheduler)
     conversation_id = _resolve_conversation_id(db, str(user.id), req.conversation_id)
 
     # 1) 先落用户消息（agent 失败也要留痕："问了但没答上"可复盘）
@@ -85,17 +111,23 @@ def post_message(
         role="user",
         content=req.content,
         kind="user",
+        hidden=req.hidden,
         payload={"attachments": [a.model_dump() for a in req.attachments]} if req.attachments else None,
     )
     db.add(user_row)
     db.commit()
+    # T29: 取数据库真正分配的 chat_messages.id 作 evidence 锚点。commit 后 refresh
+    # 确保 server_default=gen_random_uuid() 的值已回填；绝不交给 LLM 自报。
+    db.refresh(user_row)
+    message_id = str(user_row.id)
 
     # 1.5) B7-04: T2/T3 在 L3 短路 —— 固定话术、0 次 LLM、不拼角色卡。
     # 先落用户消息再短路，保证"问了但没进模型"也可复盘；危机事件单独留痕。
-    signal = scan(req.content)
+    signal = _resolve_care_crisis_signal(req, crisis_rules.scan(req.content))
     if signal.level in ("t2", "t3"):
         reply_row = _crisis_reply(
-            db, user_id=str(user.id), conversation_id=conversation_id, signal=signal
+            db, user_id=str(user.id), conversation_id=conversation_id, signal=signal,
+            crisis_port=crisis,
         )
         return ApiResponse(
             data=ChatMessageOut(
@@ -106,8 +138,17 @@ def post_message(
         )
 
     # 2) 调 agent（**单次尝试**：见 services/external/agent.py 的幂等性说明，不套重试）
-    persona = _persona_payload(db, str(user.id))
-    response_brief = build_response_brief(req.content).model_dump()
+    # D→A 契约（T29/T27）：persona.profile_digest = 600 字画像段；
+    # response_brief.message_id = 本轮真实 user 消息 id（evidence 锚点，非 LLM 自报）。
+    persona = _persona_with_digest(db, str(user.id), _persona_payload(persona_port, str(user.id)))
+    response_brief = build_response_brief(req.content, message_id=message_id).model_dump()
+    # 动态层（2026-11-28）：环境是事实；记忆读不到时显式 unavailable，绝不让 agent 假装记得。
+    environment = environment_payload()
+    try:
+        memory_snapshot = memory_snapshot_payload(memory_port.read(str(user.id)))
+    except Exception:  # noqa: BLE001 —— 记忆读失败不能打断对话
+        logger.exception("记忆快照读取失败 user=%s conv=%s", user.id, conversation_id)
+        memory_snapshot = {"status": "unavailable", "note": "store_unavailable", "recent": []}
     try:
         result = call_agent_chat(
             user_id=str(user.id),
@@ -115,6 +156,16 @@ def post_message(
             conversation_id=conversation_id,
             persona=persona,
             response_brief=response_brief,
+            environment=environment,
+            memory_snapshot=memory_snapshot,
+            care_observation=req.care_observation,
+            crisis_level=req.crisis_level,
+            cadence_tier=req.cadence_tier,
+            # 单会话下这份历史通常用不到（checkpoint 里有）；只在图状态为空时播种，
+            # 作用是 checkpoint 丢了也不失忆（D-026 末段）
+            history=_recent_history(
+                db, str(user.id), conversation_id, exclude_id=message_id
+            ),
         )
     except AgentServiceError as exc:
         code = ERR_CHAT_002 if exc.http_status == 504 else ERR_CHAT_001
@@ -145,14 +196,23 @@ def post_message(
     # 2.6) B7-02 共情检查（纯规则；普通对话只拦"评判/诊断"，不做事后改写）
     empathy = check_empathy(req.content, result.text, crisis=signal.level != "none")
     if empathy.status != "pass":
+        codes = [v.code for v in empathy.violations]
+        # 硬拦只针对安全类（禁语/评判/诊断）。name / acknowledge 是**温度类**：
+        # agent 侧已在 output_validator 里拿本端点做过一次重写（见 app/api/guard.py），
+        # 到这里仍不完美就放行——"回复不够暖"的伤害远小于"你的消息被拦住"。
+        # 2026-11-30：原实现对任何 status != pass 都 422，与本节注释（"只拦评判/诊断"）不符，
+        # 实测把「妈住院了——…」这种正确复述也拦掉了。
+        hard = any(c.startswith(("taboo:", "judge:", "diagnosis:")) for c in codes)
         logger.warning(
-            "agent 回复未通过共情检查 user=%s conv=%s status=%s codes=%s",
+            "agent 回复未通过共情检查 user=%s conv=%s status=%s hard=%s codes=%s",
             user.id,
             conversation_id,
             empathy.status,
-            [v.code for v in empathy.violations][:5],
+            hard,
+            codes[:5],
         )
-        raise ApiError(ERR_CHAT_004, "AI 回复未通过温度检查，已拦截", http=422)
+        if hard:
+            raise ApiError(ERR_CHAT_004, "AI 回复未通过温度检查，已拦截", http=422)
 
     # 3) 落回复（含结构化附加：cards/chips —— 形态由 `_kind_for` 统一判定）
     reply_payload = _reply_payload(result.meta)
@@ -183,8 +243,9 @@ def post_message(
 @router.post("/messages/stream")
 def post_message_stream(
     req: ChatMessageIn,
-    user: User = Depends(get_current_user),
+    actor: tuple[User, bool] = Depends(_chat_actor),
     db: Session = Depends(get_db),
+    crisis: CrisisPort = Depends(get_crisis_port),
 ):
     """发一条消息并**流式**取回复（SSE · AG6 余项 2026-10-09）。
 
@@ -209,6 +270,8 @@ def post_message_stream(
          已推出去的前缀必然是过了规则层的 ⇒「护栏拦截不得泄漏预览」成立；
       3. **终稿仍走完整链路**（规则层 + LLM 级）：不过审 ⇒ **不落库、不返回该文本**（CHAT_004）。
     """
+    user, is_carescheduler = actor
+    _guard_care_flags(req, is_carescheduler)
     conversation_id = _resolve_conversation_id(db, str(user.id), req.conversation_id)
     user_id = str(user.id)
 
@@ -219,10 +282,14 @@ def post_message_stream(
         role="user",
         content=req.content,
         kind="user",
+        hidden=req.hidden,
         payload={"attachments": [a.model_dump() for a in req.attachments]} if req.attachments else None,
     )
     db.add(user_row)
     db.commit()
+    # T29: 与非流式同口径 —— 锚点是数据库分配的真实 id，闭包里只读不改写。
+    db.refresh(user_row)
+    message_id = str(user_row.id)
 
     def _frames():
         # ═══ A-1（2026-10-11 静态审查实锤）：消费+落库与**客户端连接解耦** ═══
@@ -251,7 +318,7 @@ def post_message_stream(
             started = time.monotonic()
             preview = ""
             # B7-04: T2/T3 在 L3 短路 —— 不建立 agent 连接、不跑模型。
-            signal = scan(req.content)
+            signal = _resolve_care_crisis_signal(req, crisis_rules.scan(req.content))
             if signal.level in ("t2", "t3"):
                 session = SessionLocal()
                 try:
@@ -261,6 +328,7 @@ def post_message_stream(
                         user_id=user_id,
                         conversation_id=conversation_id,
                         signal=signal,
+                        crisis_port=DbCrisisAdapter(session),
                     )
                     _offer(
                         (
@@ -296,14 +364,32 @@ def post_message_stream(
             session = SessionLocal()
             try:
                 _offer(("status", {"stage": "accepted"}))
-                persona = _persona_payload(session, user_id)
-                response_brief = build_response_brief(req.content).model_dump()
+                persona = _persona_with_digest(
+                    session, user_id, _persona_payload(DbPersonaAdapter(session), user_id)
+                )
+                response_brief = build_response_brief(
+                    req.content, message_id=message_id
+                ).model_dump()
+                environment = environment_payload()
+                try:
+                    memory_snapshot = memory_snapshot_payload(DbMemoryAdapter(session).read(user_id))
+                except Exception:  # noqa: BLE001 —— 记忆读失败不能打断流式对话
+                    logger.exception("流式记忆快照读取失败 user=%s conv=%s", user_id, conversation_id)
+                    memory_snapshot = {"status": "unavailable", "note": "store_unavailable", "recent": []}
                 for kind, payload in stream_agent_chat(
                     user_id=user_id,
                     message=req.content,
                     conversation_id=conversation_id,
                     persona=persona,
                     response_brief=response_brief,
+                    environment=environment,
+                    memory_snapshot=memory_snapshot,
+                    care_observation=req.care_observation,
+                    crisis_level=req.crisis_level,
+                    cadence_tier=req.cadence_tier,
+                    history=_recent_history(
+                        session, user_id, conversation_id, exclude_id=message_id
+                    ),
                 ):
                     if kind == "delta":
                         raw_preview += str(payload)

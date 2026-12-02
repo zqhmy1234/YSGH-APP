@@ -36,6 +36,13 @@ cd backend
 $env:PYTHONPATH='.'
 python -m app.services.embedding_server --port 8020
 ```
+
+> 2026-11-29 更正：本段原写 `python -m app.infra.embedding_server`，**模块不存在**
+> （实现在 `app/services/embedding_server.py`），照抄必然 ModuleNotFoundError——
+> 这也是本服务长期没被真正用起来的原因之一。compose 里已补 `embedding` 服务。
+>
+> ⚠️ 本进程的环境里 **不能** 有非空的 `EMBEDDING_SERVICE_URL`：`encode_dense` /
+> `encode_sparse` 会据它决定"走远端还是本地"，非空则服务会调用自己（递归）。
 """
 
 from __future__ import annotations
@@ -68,7 +75,7 @@ class _Batcher:
 
     def start(self) -> None:
         # 预热：先跑一次，避免首个真实请求承担模型加载（否则客户端超时）
-        from app.services.embedding import encode_dense
+        from app.infra.embedding import encode_dense
 
         t0 = time.perf_counter()
         encode_dense(["预热"])
@@ -111,7 +118,7 @@ class _Batcher:
         return fut
 
     def _loop(self) -> None:
-        from app.services.embedding import encode_dense, encode_sparse
+        from app.infra.embedding import encode_dense, encode_dense_sparse, encode_sparse
 
         while True:
             first = self._q.get()
@@ -138,8 +145,18 @@ class _Batcher:
                 todo.append((texts, want, fut, idx))
 
             try:
-                dense = encode_dense(flat) if any("dense" in w for _, w, _, _ in todo) else None
-                sparse = encode_sparse(flat) if any("sparse" in w for _, w, _, _ in todo) else None
+                # 2026-11-29：同一批里 dense 与 sparse 都要时，**只跑一次前向**
+                # （此前是 encode_dense(flat) + encode_sparse(flat) 各跑一遍，同句算两次）。
+                need_dense = any("dense" in w for _, w, _, _ in todo)
+                need_sparse = any("sparse" in w for _, w, _, _ in todo)
+                if need_dense and need_sparse:
+                    dense, sparse = encode_dense_sparse(flat)
+                elif need_dense:
+                    dense, sparse = encode_dense(flat), None
+                elif need_sparse:
+                    dense, sparse = None, encode_sparse(flat)
+                else:
+                    dense = sparse = None
             except Exception as exc:  # noqa: BLE001 —— 批失败要逐条回传异常
                 for _, _, fut, _ in todo:
                     if not fut.done():
@@ -245,7 +262,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8020)
     # 默认只绑回环：本服务只被同机 backend 调用（LAN/模拟器访问的是 backend 8010，不是这里）。
-    # 需要跨机调试时显式传 --host 0.0.0.0。
+    # ⚠️ 2026-11-29：**容器部署必须显式传 `--host 0.0.0.0`**——容器里的 127.0.0.1
+    # 是容器自己，worker/backend 按服务名访问会直接 Connection refused。
+    # compose 里已显式传；对外仍不 publish 端口（仅内网可访问）。
     ap.add_argument("--host", default="127.0.0.1")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO)

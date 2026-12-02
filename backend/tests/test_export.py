@@ -128,3 +128,103 @@ def test_export_full_db(client, auth_headers, cleanup_user):
     finally:
         cleanup_user(db, user_id)
         db.close()
+
+
+def test_export_truncated_payload_carries_hint(client, auth_headers, cleanup_user, monkeypatch):
+    """#38 回归：截断时必须有可执行的续拉指引（truncated_hint）。
+
+    上限收窄到 1 条、造 2 条内容即可稳定触发 truncated。注意两处常量都要 monkeypatch：
+    `_collect_capped` 在**调用期**读 `app.infra.export.EXPORT_MAX_PER_TYPE`（真正砍数据的
+    是它），而 hint 文案取 `app.api.export.EXPORT_MAX_PER_TYPE`（api 侧 import 的副本）——
+    只改一处会出现"实际砍到 1 条、文案写 2000"的自相矛盾。
+    """
+    from app.api import export as export_api
+    from app.infra import export as export_infra
+
+    monkeypatch.setattr(export_infra, "EXPORT_MAX_PER_TYPE", 1)
+    monkeypatch.setattr(export_api, "EXPORT_MAX_PER_TYPE", 1)
+
+    user_id, headers = auth_headers("exp-trunc")
+    db = SessionLocal()
+    try:
+        now = datetime.now(UTC)
+        for i in range(2):
+            db.add(
+                Content(
+                    id=str(uuid.uuid4()), user_id=user_id, content_type="text",
+                    text=f"第{i}条", taken_at=now, status="done", source="app",
+                )
+            )
+        db.commit()
+
+        r = client.get("/api/v1/export", headers=headers)
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert data["truncated"] is True
+        assert len(data["contents"]) == 1          # 上限生效，确认真的截断了
+        assert data["next_cursor"]                 # 续拉凭据必须在
+        hint = data["truncated_hint"]
+        assert "1 条" in hint                      # 文案里的上限与实际一致
+        assert "next_cursor" in hint               # 指引指向可执行动作
+    finally:
+        cleanup_user(db, user_id)
+        db.close()
+
+
+def test_export_untruncated_payload_has_no_hint(client, auth_headers, cleanup_user):
+    """#38 回归：未截断时不得出现 truncated_hint（正常导出的键集合保持旧契约）。"""
+    user_id, headers = auth_headers("exp-nohint")
+    db = SessionLocal()
+    try:
+        r = client.get("/api/v1/export", headers=headers)
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert data["truncated"] is False
+        assert data["next_cursor"] in (None, "")
+        assert "truncated_hint" not in data
+    finally:
+        cleanup_user(db, user_id)
+        db.close()
+
+
+def test_profile_export_includes_sensitive_topics():
+    """2026-11-25 用户拍板：导出必须含敏感话题（否则用户备份/迁移不完整）。
+
+    这条钉住"导出含敏感项"口径——与注销清除（purge.py）配套但方向相反：
+    注销时清除，导出时完整保留，避免用户备份后无法还原敏感设置。
+    """
+    from types import SimpleNamespace
+
+    from app.infra.export import _profile_out
+
+    class _FakeResult:
+        def __init__(self, rows):
+            self._rows = rows
+        def scalar_one_or_none(self):
+            return self._rows[0] if self._rows else None
+        def scalars(self):
+            outer = self
+            class _S:
+                def all(self):
+                    return outer._rows
+            return _S()
+
+    sensitive = SimpleNamespace(
+        id=1, topic="老伴离世", disposition="forbid", evidence=["e1"],
+        locked=True, added_at=None, updated_at=None,
+    )
+
+    class _FakeDB:
+        def __init__(self):
+            self.calls = 0
+        def execute(self, stmt):
+            # _profile_out 先查 UserProfile 再查 ProfileSensitive
+            self.calls += 1
+            if self.calls == 2:
+                return _FakeResult([sensitive])
+            return _FakeResult([])
+
+    out = _profile_out(_FakeDB(), "u1")
+    assert len(out["sensitive"]) == 1
+    assert out["sensitive"][0]["topic"] == "老伴离世"
+    assert out["sensitive"][0]["disposition"] == "forbid"

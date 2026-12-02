@@ -171,7 +171,7 @@ def main() -> int:
         if report["ok"]:
             print("  ✅ 服务间接线无矛盾")
         else:
-            print("  ❌ 存在不一致（上方 [FAIL]）——处置见 docs/决策台账.md §7.12")
+            print("  ❌ 存在不一致（上方 [FAIL]）——处置见 STATE.md §7.12")
         print("")
 
     return 0 if report["ok"] else 1

@@ -224,14 +224,14 @@ class TestPipelineTagHook:
         assert c.status == "done"
 
     def test_voice_content_queues_tag(self, db_user, monkeypatch, tmp_path):
-        from app.services.external.asr import AsrResult
+        from app.infra.asr import AsrResult
 
         db, user = db_user
         wav = tmp_path / "tag.wav"
         wav.write_bytes(b"RIFF....WAVEfmt ")
         c = _content(db, user.id, "voice", extra={"audio_path": str(wav)})
         monkeypatch.setattr(
-            "app.services.external.asr.transcribe",
+            "app.infra.asr.transcribe",
             lambda path, **kwargs: AsrResult(
                 text="今天心情很好",
                 channel="funasr",
@@ -256,14 +256,14 @@ class TestPipelineTagHook:
         assert r["tags_job"] == "queued"
 
     def test_no_speech_voice_skips_tag(self, db_user, monkeypatch, tmp_path):
-        from app.services.external.asr import AsrResult
+        from app.infra.asr import AsrResult
 
         db, user = db_user
         wav = tmp_path / "silence.wav"
         wav.write_bytes(b"RIFF....WAVEfmt ")
         c = _content(db, user.id, "voice", extra={"audio_path": str(wav)})
         monkeypatch.setattr(
-            "app.services.external.asr.transcribe",
+            "app.infra.asr.transcribe",
             lambda *args, **kwargs: AsrResult(
                 text="",
                 channel="local_vad",

@@ -16,6 +16,9 @@ TRANSPORTS = {"sqlalchemy", "qdrant_client", "httpx", "redis", "psycopg", "reque
 
 
 def test_exactly_fifteen_ports_are_exported():
+    # A1 收编（2026-11-28）：15 → 17，新增 StoragePort / FileIntakePort。
+    # 2026-12-01 死协议清理：17 → 15，删除 ProfileDigestPort / EvalPort
+    # （均零实现零消费方）。数量是棘轮：端口增删必须同步这里。
     assert len(PORT_EXPORTS) == 15, PORT_EXPORTS
 
 

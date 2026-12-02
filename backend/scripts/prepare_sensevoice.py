@@ -12,7 +12,7 @@ from pathlib import Path
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
-from app.services.external.asr import prepare_sensevoice_assets  # noqa: E402
+from app.infra.asr import prepare_sensevoice_assets  # noqa: E402
 
 
 def main() -> None:

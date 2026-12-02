@@ -25,9 +25,11 @@ dependencies = [
     # 缺失时链接抓取会在运行期返回 500（tests/test_fetch_ssrf.py 实测）。
     "beautifulsoup4>=4.13,<5",
     "lxml>=6,<7",
-    # Lingqu model gateway: the only provider SDK shim; all five providers
-    # (DeepSeek/Qwen/Kimi/MiniMax/GLM) go through it.
+    # LiteLLM SDK is the runtime engine behind LingquGateway; only adapters/lingqu/engine.py imports it.
     "litellm>=1.80,<2",
+    # agents/skills.py 用 yaml.safe_load 解析 SKILL.md frontmatter（多行/引号/冒号）。
+    # 此前只是 langchain 的传递依赖，显式声明避免上游调整后运行期 import 失败。
+    "pyyaml>=6,<7",
 ]
 
 # ── 依赖瘦身记录（2026-10-06，删前逐个核实过全仓 0 使用点）──
@@ -70,9 +72,8 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 markers = ["live: sends a real provider request; requires LINGQU_LIVE=1 and a key"]
-# The old v1 suite moved to archive/legacy-agent-v1/tests and is intentionally
-# not collected: it asserts the archived LangGraph/Coze implementation.
-testpaths = ["tests/agentv3", "tests/contract", "tests/harness"]
+# The agent service suite lives under tests/chat.
+testpaths = ["tests/chat"]
 
 [tool.ruff]
 target-version = "py312"
@@ -91,10 +92,16 @@ ignore = [
 combine-as-imports = true
 
 [tool.ruff.lint.per-file-ignores]
-# 测试用它自己的固定时钟/占位 token，不是生产误用（与根仓研究目录同口径）
-"tests/**" = ["S101", "S106", "DTZ001", "DTZ005", "DTZ011", "B015", "B017"]
+# 测试用它自己的固定时钟/占位 token、/tmp 工作区、临时 SQL 拼接，不是生产误用
+# （与根仓研究目录同口径）；E402 是测试先设环境再 import 的固定写法。
+"tests/**" = ["S101", "S106", "DTZ001", "DTZ005", "DTZ011", "B015", "B017",
+              "S108", "S608", "S104", "PLW0108", "B023", "B905", "B007", "E402"]
 "scripts/probe_model.py" = ["E402"]  # must load the target env before importing provider settings
-# judge 是本地测试夹具：跑 pytest 子进程、读自己生成的 junit、用 /tmp 工作区
-"src/judge/**" = ["S108", "S603", "PLW1510", "S314", "E501"]
-# base_url 来自 AGENT_BACKEND_URL 配置，不是用户输入；S310 的 file:// 风险不成立
-"src/adapters/backend.py" = ["S310"]
+# agents/ 的 sha1 是确定性缓存键（非安全哈希）；/tmp 是默认产物目录；模块级单例/预算表
+"src/agents/**" = ["S324", "S108", "PLW0603", "PLW0602", "S110", "E402"]
+"src/adapters/lingqu/gateway.py" = ["E402"]  # 先加载环境再 import 目录/凭据
+"src/chat_service.py" = ["E402", "S110"]     # 同上；容错分支有意不打断主链
+"src/llm_provider.py" = ["S105"]             # 网关 URL / Token 前缀常量，不是口令
+"src/storage/database/db.py" = ["PLW0603"]   # 引擎/会话工厂模块级单例
+"src/storage/memory/memory_saver.py" = ["PLW0603", "PLW0602"]  # 记忆管理器单例
+"src/utils/output_validator.py" = ["S110"]   # 校验兜底：坏分支不阻断主链

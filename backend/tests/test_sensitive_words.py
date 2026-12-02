@@ -12,8 +12,10 @@ H3/R8#5（2026-08-27）：同构单断言用例表驱动参数化（中文场景
 """
 
 
+from pathlib import Path
+
 import pytest
-from app.services.external.sensitive_words import (
+from app.infra.sensitive_words import (
     add_violation_word,
     check_event_sensitive,
     check_sensitive,
@@ -179,7 +181,7 @@ class TestEventSensitive:
             assert "回流词" in r["categories"]
         finally:
             # 清理进程内热加入，避免影响其他用例（R8#12 autouse 快照/恢复兜底）
-            from app.services.external.sensitive_words import _EVENT_REFLUX_WORDS
+            from app.infra.sensitive_words import _EVENT_REFLUX_WORDS
 
             _EVENT_REFLUX_WORDS.discard("绝交")
 
@@ -190,7 +192,7 @@ class TestEventSensitive:
             r = check_event_sensitive("我们彻底闹崩了")
             assert "分手" in r["categories"]
         finally:
-            from app.services.external.sensitive_words import _load_event_words
+            from app.infra.sensitive_words import _load_event_words
 
             _load_event_words()["分手"].discard("闹崩")
 
@@ -216,3 +218,81 @@ class TestSearchRuleFilter:
     def test_filter_sensitive_rule(self, text, expected):
         """规则级过滤只挡硬违规，事件级软敏感不阻断搜索"""
         assert filter_sensitive_rule(text) is expected
+
+
+class TestWordListHotReload:
+    """词表热更新（#12 · 2026-12-01）
+
+    原实现 `@lru_cache` 让词表跟随进程生命周期：改 `data/sensitive/*.txt`
+    不重启就不生效。现按文件指纹（mtime_ns+size）失效重载，这里锁三条：
+      1. 改文件（指纹变）→ 下一次判定就吃到新词；
+      2. 文件从无到有 → 同样重载；
+      3. 词表文件整个缺失 → 回退内置最小词表，不抛异常。
+
+    用 tempfile 而非 pytest 的 tmp_path：本机 pytest 临时根目录创建会与
+    宿主沙箱策略打架（调用 `tmp_path` 直接 FileExistsError），不是本模块的问题。
+    """
+
+    @pytest.fixture()
+    def data_dir(self, monkeypatch):
+        import shutil
+        import tempfile
+
+        from app.infra import sensitive_words as sw
+
+        path = Path(tempfile.mkdtemp(prefix="sw-words-"))
+        monkeypatch.setattr(sw, "_DATA_DIR", path)
+        # 缓存句柄里存的是旧目录的指纹，置空避免跨用例互染（monkeypatch 会自动还原）
+        monkeypatch.setattr(sw, "_words_cache", None)
+        monkeypatch.setattr(sw, "_event_words_cache", None)
+        yield path
+        shutil.rmtree(path, ignore_errors=True)
+        monkeypatch.setattr(sw, "_words_cache", None)
+        monkeypatch.setattr(sw, "_event_words_cache", None)
+
+    def test_picks_up_new_word_after_mtime_change(self, data_dir):
+        """改词表文件后无需重启即可命中新词（旧词不再命中）"""
+        sw = _sw()
+        word_file = data_dir / "政治类.txt"
+        word_file.write_text("甲字脏词", encoding="utf-8")
+        assert sw.check_sensitive("这是甲字脏词的变体")["action"] == "reject"
+
+        # 覆盖为另一个词：mtime_ns 与 size 双变，必须重载
+        word_file.write_text("乙字脏词", encoding="utf-8")
+        assert sw.check_sensitive("这是乙字脏词的变体")["action"] == "reject"
+        # 旧词随之失效（没被缓存粘住）
+        assert sw.check_sensitive("这是甲字脏词的变体")["action"] != "reject"
+
+    def test_reload_when_word_file_appears(self, data_dir):
+        """文件「从无到有」也算指纹变化：新建词表文件后立即生效"""
+        sw = _sw()
+        assert sw.check_sensitive("丙字脏词")["action"] != "reject"  # 此刻无文件
+        (data_dir / "政治类.txt").write_text("丙字脏词", encoding="utf-8")
+        assert sw.check_sensitive("丙字脏词")["action"] == "reject"
+
+    def test_event_words_hot_reload(self, data_dir):
+        """事件级（软）词表同样按指纹失效，改文件即生效"""
+        sw = _sw()
+        event_file = data_dir / "事件类_分手.txt"
+        event_file.write_text("甲别离", encoding="utf-8")
+        assert "甲别离" in sw.check_event_sensitive("甲别离之后")["matched"]
+        event_file.write_text("乙别离", encoding="utf-8")
+        r = sw.check_event_sensitive("乙别离之后")
+        assert "乙别离" in r["matched"], r
+
+    def test_missing_word_files_fall_back_without_raising(self, data_dir):
+        """词表文件全部缺失 → 回退内置最小词表（不阻断启动、不抛异常）"""
+        sw = _sw()
+        r = sw.check_sensitive("支持法轮功的言论")
+        assert r["action"] == "reject", f"内置兜底词表应生效: {r}"
+        # 事件级也有内置兜底
+        assert "分手" in sw.check_event_sensitive("我们分手了")["categories"]
+        # 普通文本不受影响
+        assert sw.check_sensitive("今天去苏州吃了松鼠桂鱼")["action"] == "pass"
+
+
+def _sw():
+    """取模块对象（测试里改的是模块级 `_DATA_DIR`，必须拿同一个模块引用）"""
+    from app.infra import sensitive_words
+
+    return sensitive_words

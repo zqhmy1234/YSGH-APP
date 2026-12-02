@@ -1,5 +1,9 @@
 """B-3 profile topic backfill/preflight. Never prints topic or key material.
 
+DEPRECATED (T32 放行，2026-11-26)：profile_sensitive.topic 明文列已由迁移
+t32b4c5d6e7f8 删除。本脚本仅作历史留档，不可再跑；下方原始 SQL 仍引用 topic 列，
+重跑必然失败，属预期退役行为。迁移链回放（baseline → b3 → t32）不受影响。
+
 Run ``--dry-run`` before the migration to count rows and detect normalized
 duplicates. The Alembic migration runs the same batch function atomically.
 ``--apply`` is available for a partially staged database and commits each

@@ -55,10 +55,24 @@ class WriteReceipt:
 
 @runtime_checkable
 class MemoryPort(Protocol):
+    """Canonical memory contract (corrected 2026-11-25).
+
+    §3.2's ``propose/commit/purge`` two-phase protocol never existed in code —
+    the real write path is a single idempotent dual-write (old authoritative +
+    optional shadow), and purge is an account-lifecycle concern owned by
+    LifecyclePort. This contract follows the implemented capability instead of
+    inventing a protocol to match a drawing.
+    """
+
     def read(self, user_id: str) -> MemorySnapshot: ...
 
-    def propose(self, user_id: str, *, text: str, evidence: tuple[str, ...], idempotency_key: str) -> WriteReceipt: ...
-
-    def commit(self, user_id: str, *, batch_hash: str) -> WriteReceipt: ...
-
-    def purge(self, user_id: str, *, entry_ids: tuple[str, ...] = ()) -> int: ...
+    def write(
+        self,
+        user_id: str,
+        *,
+        text: str,
+        evidence: tuple[dict, ...],
+        idempotency_key: str,
+        summary: str = "",
+        kind: str = "episode",
+    ) -> WriteReceipt: ...

@@ -5,7 +5,7 @@
 >
 > **还没拿到地址？** 先让买服务器的人填 `deploy/SERVER_INTAKE.md` 回报单（含一键采集命令）——信息齐了本清单能一次走完，不用来回问。
 
-生成时间：2026-09-21 ｜ 依据：卡 C3 出包前置门（`deploy/scripts/preflight_pack.ps1`）+ 决策台账 §1.12/§1.13
+生成时间：2026-09-21 ｜ 依据：卡 C3 出包前置门（`deploy/scripts/preflight_pack.ps1`）+ STATE.md §1.12/§1.13
 
 ---
 
@@ -160,7 +160,7 @@ powershell -ExecutionPolicy Bypass -File D:\GuangH-App\deploy\scripts\preflight_
 
 ---
 
-## 7. 上架前必须回收的临时口径（决策台账 §1.13）
+## 7. 上架前必须回收的临时口径（STATE.md §1.13）
 
 | 项 | 回收动作 |
 |---|---|

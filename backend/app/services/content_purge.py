@@ -23,7 +23,7 @@ def purge_vectors(content_ids: list[str]) -> tuple[int, list[str]]:
     if not content_ids:
         return 0, []
     try:
-        from app.services.vector_store import get_store
+        from app.infra.vector_store import get_store
 
         return get_store().delete_content_vectors(content_ids), []
     except Exception as exc:  # noqa: BLE001 —— 清尾失败不推翻"DB 已硬删"这一事实

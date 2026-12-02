@@ -1,27 +1,35 @@
 """LingquGateway: the only entry point business code should use.
 
-It implements ``LLMPort`` so ``Muse`` stays unaware of providers. One call may
-try more than one profile, but only for provider failures; auth/parameter errors
-are surfaced as-is. Credentials are resolved per candidate, so a per-provider
-key can rescue a company-key profile.
+It is the single entry point for every model call. One call tries at most one
+fallback profile, and only for provider failures; auth/parameter errors are
+surfaced as-is. Credentials are resolved per candidate, so a per-provider key
+can rescue a company-key profile.
+
+Contracts and port errors are self-held (see ``contracts.py`` / ``errors.py``):
+the deleted ``harness`` / ``ports`` packages are not needed to call a model.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import time
 from collections.abc import Mapping
 
-from harness.contracts import LLMRequest, LLMResponse, ToolCall
-from ports import PortError, PortTimeout, PortUnavailable
-
 from .catalog import Catalog, CatalogError, load_catalog
-from .contracts import Health, HealthState, ModelProfile, ModelReply, ModelRequest
+from .contracts import Health, HealthState, LLMRequest, LLMResponse, ModelProfile, ModelReply, ModelRequest, ToolCall
 from .credentials import MissingCredential, SecretResolver
 from .engine import LiteLLMEngine, ModelEngine
-from .errors import LingquError, ProviderTimeout, should_fallback
+
+logger = logging.getLogger(__name__)
+from .errors import LingquError, PortError, PortTimeout, PortUnavailable, ProviderTimeout, should_fallback
 from .router import Route, RoutingPolicy
 from .telemetry import Telemetry
+
+# 拍板：降级矩阵里“429 → 恰好 1 次 fallback”。The catalog may list a longer
+# chain for other purposes, but a single call never hops more than once.
+MAX_FALLBACKS = 1
 
 
 class LingquGateway:
@@ -65,8 +73,11 @@ class LingquGateway:
 
     def complete(self, request: LLMRequest) -> LLMResponse:
         route = self._policy.route(request.purpose)
+        # Hard cap: 429/5xx/timeout may move to at most one other profile.
+        # 400/401/403 never call ``should_fallback`` true, so they stop here.
+        candidates = route.candidates[: MAX_FALLBACKS + 1]
         last_error: LingquError | MissingCredential | None = None
-        for index, profile in enumerate(route.candidates):
+        for index, profile in enumerate(candidates):
             try:
                 credential = self._resolver.resolve(profile)
             except MissingCredential as exc:
@@ -80,28 +91,39 @@ class LingquGateway:
                     fallback_index=index,
                 )
                 continue
+            # ``LLMRequest.max_chars`` caps reply characters (Muse asks for
+            # 400..1200), but reasoning models spend that budget on hidden
+            # reasoning *before* emitting any content. Measured on DeepSeek
+            # V4.1 with the 5 read tools attached: max_tokens=256 returned
+            # content_len=0 (all 256 tokens went to reasoning), 400 was cut
+            # at finish=length with 147 chars, 800 was clean.
+            #
+            # So the floor depends on whether schemas are attached: a bare
+            # call needs little; a tool-bearing call needs room for the
+            # reasoning pass plus the answer. The LangChain adapter passes an
+            # explicit budget (``AGENT_LLM_MAX_TOKENS``) which we still floor
+            # when tools are bound — otherwise a 256-token tool turn is empty.
+            has_tools = bool(request.tool_schemas or request.tools)
+            budget = request.max_tokens if request.max_tokens is not None else request.max_chars
             model_request = ModelRequest(
                 purpose=request.purpose,
                 system=request.system,
                 user=request.user,
+                messages=request.messages,
                 tools=request.tool_schemas,
-                # ``LLMRequest.max_chars`` caps reply characters (Muse asks for
-                # 400..1200), but reasoning models spend that budget on hidden
-                # reasoning *before* emitting any content. Measured on DeepSeek
-                # V4.1 with the 5 read tools attached: max_tokens=256 returned
-                # content_len=0 (all 256 tokens went to reasoning), 400 was cut
-                # at finish=length with 147 chars, 800 was clean.
-                #
-                # So the floor depends on whether tools are attached: a bare
-                # call needs little; a tool-bearing call needs room for the
-                # reasoning pass plus the answer. Without this the agent emits
-                # an empty reply and falls back to the degraded script on every
-                # real turn that has tools enabled (found 2026-11-24).
-                max_tokens=min(max(request.max_chars, 1024 if request.tools else 256), 4096),
+                max_tokens=min(max(budget, 1024 if has_tools else 256), 4096),
                 temperature=request.temperature,
+                extra_body=request.extra_body,
             )
             started = time.monotonic()
             try:
+                # **这里不重试**。理由（对账 LangGraph 容错文档 + 分布式重试共识）：
+                #   ① 重试只能发生在一层——网关（LiteLLM router）已配 num_retries，
+                #      两层叠加会把一次失败放大成 N×M 次（retry amplification）；
+                #   ② 之前那个"错误文本包含 reasoning_content 就重发"靠**字符串匹配**判断，
+                #      属于反模式；该 400 的根因（历史轮次未回传 reasoning_content）
+                #      已在 split_messages 修掉，确定性错误本就不该重试；
+                #   ③ 重试要配退避+抖动+预算，这些交给网关统一做。
                 reply = self._engine.complete(profile, model_request, credential)
             except Exception as exc:  # noqa: BLE001 - normalized below
                 error = exc if isinstance(exc, LingquError) else _classify_unknown(exc)
@@ -114,7 +136,15 @@ class LingquGateway:
                     error_kind=error.kind,
                     fallback_index=index,
                 )
-                if should_fallback(error) and index < len(route.candidates) - 1:
+                if os.getenv("AGENT_DEBUG_LLM_BODY") == "1":
+                    # 只在上游 4xx/5xx 时打印，且截断：用于定位"报文里到底缺了什么"
+                    logger.warning(
+                        "llm_request_failed kind=%s extra_body=%s messages=%s",
+                        error.kind,
+                        json.dumps(model_request.extra_body, ensure_ascii=False)[:300],
+                        json.dumps(list(model_request.messages), ensure_ascii=False)[:2000],
+                    )
+                if should_fallback(error) and index < len(candidates) - 1:
                     continue
                 raise _to_port_error(error) from error
             self.telemetry.record(
@@ -186,8 +216,14 @@ def _to_port_error(error: LingquError) -> PortError:
 
 
 def _to_llm_response(reply: ModelReply) -> LLMResponse:
-    calls = tuple(
-        ToolCall(name=call.name, arguments={str(k): str(v) for k, v in call.arguments.items()})
-        for call in reply.tool_calls
+    # Argument values keep their JSON types: LangChain validates them against
+    # the tool's pydantic signature on the next turn.
+    calls = tuple(ToolCall(name=call.name, arguments=call.arguments) for call in reply.tool_calls)
+    return LLMResponse(
+        text=reply.text,
+        tool_calls=calls,
+        finish=reply.finish,
+        usage=reply.usage,
+        model=reply.model,
+        profile_id=reply.profile_id,
     )
-    return LLMResponse(text=reply.text, tool_calls=calls, finish=reply.finish)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.domain.memory.read_model import RawMemory, build_snapshot, unavailable_snapshot
+from app.domain.memory.read_model import MemoryStats, RawMemory, build_snapshot, unavailable_snapshot
 from app.ports.memory import Correction, NarrativeEpisode
 
 
@@ -33,3 +33,18 @@ def test_unavailable_is_explicit_and_not_empty_ok():
     snapshot = unavailable_snapshot("u1", note="store_error:OperationalError")
     assert snapshot.status == "unavailable"
     assert snapshot.narrative == () and snapshot.note.startswith("store_error:")
+
+
+def test_memory_stats_exposes_data_layer_distributions():
+    stats = MemoryStats(
+        total_entries=6,
+        active_entries=4,
+        category_counts={"事件": 2, "未分类": 2},
+        mood_distribution={"平静": 3, "未标注": 1},
+        topic_distribution={"健康": 2, "家庭": 1},
+    )
+    payload = stats.as_dict()
+    assert payload["category_counts"] == {"事件": 2, "未分类": 2}
+    assert payload["mood_distribution"] == {"平静": 3, "未标注": 1}
+    assert payload["topic_distribution"] == {"健康": 2, "家庭": 1}
+    assert sum(payload["category_counts"].values()) == payload["active_entries"]

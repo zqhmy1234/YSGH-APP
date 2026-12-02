@@ -78,7 +78,7 @@ def test_cloud_day_boundary_has_single_source():
     off_minutes = local_utc_offset_minutes()
     assert int(local_now().utcoffset().total_seconds() // 60) == off_minutes
 
-    from app.services import echo
+    from app.infra import echo
 
     assert int(echo._local_now().utcoffset().total_seconds() // 60) == off_minutes
 

@@ -11,7 +11,7 @@ from typing import Protocol, runtime_checkable
 
 from .contracts import ModelReply, ModelRequest, ModelToolCall, ProviderId, Usage
 from .credentials import Credential
-from .errors import ProviderDown, classify
+from .errors import ProviderDown, ProviderTimeout, classify
 
 
 class EngineError(RuntimeError):
@@ -34,12 +34,21 @@ class LiteLLMEngine:
             raise ProviderDown("litellm is not installed") from exc
 
         model = f"openai/{profile.model}" if credential.gateway else profile.litellm_model
-        kwargs: dict = {
-            "model": model,
-            "messages": [
+        # Full conversation wins: a tool-bearing turn contains assistant
+        # tool_calls plus tool results, which cannot be reconstructed from the
+        # legacy (system, user) pair. Fall back for Muse/digest callers that
+        # never filled ``messages``.
+        messages = (
+            list(request.messages)
+            if request.messages
+            else [
                 {"role": "system", "content": request.system},
                 {"role": "user", "content": request.user},
-            ],
+            ]
+        )
+        kwargs: dict = {
+            "model": model,
+            "messages": messages,
             "temperature": request.temperature,
             "timeout": self._timeout,
             "api_key": credential.api_key,
@@ -84,9 +93,15 @@ class LiteLLMEngine:
             finish = str(getattr(choice, "finish_reason", "stop") or "stop")
             if finish not in {"stop", "tool_calls", "length"}:
                 finish = "tool_calls" if calls else "stop"
+            reasoning = (
+                getattr(message, "reasoning_content", None)
+                or (getattr(message, "model_extra", None) or {}).get("reasoning_content")
+                or ""
+            )
             return ModelReply(
                 text=text,
                 tool_calls=calls,
+                reasoning_content=str(reasoning or ""),
                 finish=finish,  # type: ignore[arg-type]
                 usage=usage,
                 model=str(getattr(response, "model", profile.model) or profile.model),
@@ -125,4 +140,4 @@ def _json_args(value: object) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
-__all__ = ["EngineError", "FakeEngine", "LiteLLMEngine", "ModelEngine"]
+__all__ = ["EngineError", "FakeEngine", "LiteLLMEngine", "ModelEngine", "ProviderTimeout"]

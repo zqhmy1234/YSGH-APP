@@ -6,12 +6,12 @@
 - generate_daily_review：22:00 每日复盘（产品部推送策略：复盘走 push）；
   无内容用户跳过（防打扰）
 - notify_voice_done：语音处理完成 push（S4-07 第二类 push）
-- maybe_send_emotion_care：情绪关怀分层触发（B5-c，Wave4 AgentJ 实现）：
-  SAD 未说明原因→关怀追问 / SAD 已说明→回应内容 / ANGRY→陪伴出口 /
-  深夜轻量 / 连续多日频次递减；<0.7 不触发；文案库占位（产品部提供后替换）
+- ⚠️ DEPRECATED：旧 B5-c 情绪关怀（maybe_send_emotion_care / CARE_TEMPLATES /
+  _care_streak_days / _is_late_night）已于 2026-11-26 完全下线，生产链路不再调用。
+  替代实现见 app.services.care.signal_writer + app.domain.care.template_selector。
 
-关怀文案库：CARE_TEMPLATES 为产品部文案占位（2026-08-26），产品部提供正式
-文案后仅替换模板内容，触发逻辑不变。
+关怀文案库：CARE_TEMPLATES 仅为存量测试兼容保留，禁止新代码调用；正式文案走
+docs/copy_library/template_pool.json 的骨架池。
 
 22:00 复盘调度登记（2026-08-26，集成 Agent 部署侧挂定时）：
   RQ 无内置 cron —— 用 rq-scheduler / APScheduler / 系统 cron / Windows 计划任务
@@ -85,8 +85,12 @@ _TYPE_CN = {
     "article": "文章",
 }
 
-# ---- 情绪关怀（B5-c · Wave4 AgentJ）----
-EMOTION_ACTION_THRESHOLD = 0.7   # <0.7 不触发（设计口径：只存档案不参与触发）
+# ---- ⚠️ DEPRECATED 旧 B5-c 情绪关怀（2026-11-26 第 6 项 v6 完全下线）----
+# 本段常量/函数不再被任何生产链路调用（pipeline_ext/emotion.py 的触发点已摘除），
+# 仅为存量测试兼容暂留；新代码禁止引用，T03 完成后整段删除。
+# 新链路：app.services.care.signal_writer.record_signal（只落 care_signals）
+#        + app.domain.care.template_selector.select_templates（文案骨架）。
+EMOTION_ACTION_THRESHOLD = 0.7   # 旧门槛：用户已明确取消（低置信照记，不在规则层再设阈值）
 LATE_NIGHT_START_HOUR = 22       # 深夜轻量：22:00-05:00
 LATE_NIGHT_END_HOUR = 5
 CARE_STREAK_LOOKBACK_DAYS = 3    # 连续多日频次递减回看窗口
@@ -314,7 +318,10 @@ def maybe_notify_voice_done(db: Session, content: Content) -> Message | None:
 
 
 def maybe_send_emotion_care(db: Session, content: Content) -> Message | None:
-    """情绪关怀分层触发（B5-c · J-6，对齐 B5a §4 输入分布分层）。
+    """⚠️ DEPRECATED（2026-11-26）：旧 B5-c 关怀触发，生产链路已摘除。
+
+    仅为存量测试兼容保留；新链路只写 care_signals，发不发由定时 job 决定。
+    以下旧规则说明留档，禁止作为新实现依据：
 
     规则：
       - 门控：emotion==平静 或 confidence < 0.7 → 不触发（只存档案不打扰）

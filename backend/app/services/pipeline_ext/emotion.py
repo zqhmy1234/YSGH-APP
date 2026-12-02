@@ -4,7 +4,8 @@
 实现（J-5 + J-6 数据/通知联动）：
 - 语音情绪（PR#1 已实现：emotion/confidence/source/actionable）联动事件层
 - events.emotion 写入（模型字段已存在，现零写入）：主导+峰值结构（对齐 B5a §3）
-- 情绪关怀触发所需的情绪事件投递（触发逻辑在 notify.py，本钩子负责接线）
+- 情绪信号落库（第 6 项 v6：替代已下线的 notify.maybe_send_emotion_care；
+  只写 care_signals，发不发由定时 job 的确定性规则决定）
 
 接线说明（R2#2 事务边界修订）：enrich_content_emotion（pipeline.py）完成本地情绪
 增强后已调用本钩子（pipeline.py 内 consume_emotion(db, content)），初始 funasr
@@ -96,10 +97,10 @@ def _link_events_emotion(db: Session, content: Content) -> None:
 
 
 def consume_emotion(db: Session, content: Content) -> None:
-    """情绪落库后消费：① events.emotion 联动（J-5）② 关怀/voice_done 接线（J-6）。
+    """情绪落库后消费：① events.emotion 联动 ② voice_done 通知 ③ 情绪信号落库。
 
-    幂等安全：events.emotion 刷新幂等；通知由 msg_type（voice_done/care_followup）
-    语义保证可重复触发（产品侧以消息中心自然去重）。
+    幂等安全：events.emotion 刷新幂等；voice_done 由 msg_type 语义去重；
+    care_signals 由 (user_id, content_id, source) 唯一索引去重（冲突跳过）。
     """
     # ① 事件层联动
     try:
@@ -107,7 +108,7 @@ def consume_emotion(db: Session, content: Content) -> None:
     except Exception:  # noqa: BLE001 —— 事件层联动失败不阻断主流程
         logger.exception("events.emotion 联动失败 content=%s", content.id)
 
-    # ② 通知接线：voice_done + 情绪关怀（仅语音、处理完成、有文本时）
+    # ② voice_done 通知（仅语音、处理完成、有文本时）
     try:
         from app.services.notify import maybe_notify_voice_done
 
@@ -115,9 +116,14 @@ def consume_emotion(db: Session, content: Content) -> None:
     except Exception:  # noqa: BLE001 —— 通知失败不阻断主流程
         logger.exception("voice_done 通知失败 content=%s", content.id)
 
-    try:
-        from app.services.notify import maybe_send_emotion_care
+    # ③ 情绪信号落库（第 6 项 v6，替换原 maybe_send_emotion_care 触发点）：
+    #    旧链路会当场写 care_followup 消息，现改为只写 care_signals；
+    #    发不发、怎么发由后续定时 job 全确定性决定，杜绝双发。
+    #    仅语音记录（文字内容的 emotion 一般是用户转述，不是声学观察）。
+    if content.content_type == "voice":
+        try:
+            from app.services.care.signal_writer import record_signal
 
-        maybe_send_emotion_care(db, content)
-    except Exception:  # noqa: BLE001 —— 关怀触发失败不阻断主流程
-        logger.exception("情绪关怀触发失败 content=%s", content.id)
+            record_signal(db, str(content.user_id), content)
+        except Exception:  # noqa: BLE001 —— 信号写入失败不阻断主流程
+            logger.exception("情绪信号写入失败 content=%s", content.id)

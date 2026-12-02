@@ -1,7 +1,7 @@
 """B6 信任域契约（用途授权 / 保险箱 / 审计）"""
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.services.consent import CONSENT_SCOPES
+from app.ports.ports_extra import CONSENT_SCOPES
 
 
 class ConsentItemOut(BaseModel):

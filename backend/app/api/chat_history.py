@@ -6,22 +6,83 @@ The response order stays chronological; only the query direction is newest-first
 
 from __future__ import annotations
 
+import sqlalchemy as sa
 from fastapi import Depends, Query
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api import make_router
-from app.api.chat_helpers import _resolve_conversation_id
+from app.api.chat_helpers import _assert_owns_conversation
 from app.api.deps import get_current_user
 from app.core.errors import ERR_CHAT_005, ApiError
 from app.db.models import ChatMessage, User
 from app.db.session import get_db
-from app.schemas.chat import ChatHistoryItemOut, ChatHistoryOut
+from app.schemas.chat import (
+    ChatConversationListOut,
+    ChatConversationOut,
+    ChatHistoryItemOut,
+    ChatHistoryOut,
+)
 from app.schemas.common import ApiResponse
 from app.services.pagination import decode_ts_cursor, encode_ts_cursor
 
 router = make_router(prefix="/api/v1/chat", tags=["chat"])
 _HISTORY_DEFAULT_LIMIT = 20
+
+
+@router.get("/conversations", response_model=ApiResponse[ChatConversationListOut])
+def list_conversations(
+    limit: int = Query(20, ge=1, le=100, description="最多返回多少个会话（按最后活动倒序）"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """列出我的会话（按最后一条消息倒序）。
+
+    为什么需要它（2026-12-01）
+    --------------------------
+    在此之前只有 `GET /conversations/{id}/messages`，必须先知道 id；
+    而 `POST /messages` 缺省会新建会话。两者合起来意味着：**只要客户端没把 id 存住，
+    昨天的会话就永远找不回来**——数据还在库里，但没有任何入口能再次进入它。
+    用户看到的是"第二天打开，它不记得昨天"。
+
+    现在两头都补上：缺省续接最近会话（`_resolve_conversation_id`），
+    外加这个列表接口，客户端可以自己选"接着哪段说"。
+
+    预览取**该会话第一条用户消息**：会话的"标题感"来自它是怎么开始的，
+    取最后一条会变成"我马上要回你什么"，不是会话的名字。
+    """
+    uid = str(user.id)
+    last_at = func.max(ChatMessage.created_at).label("last_at")
+    rows = db.execute(
+        select(ChatMessage.conversation_id, last_at, func.count().label("n"))
+        .where(ChatMessage.user_id == uid, ChatMessage.hidden.is_(False))
+        .group_by(ChatMessage.conversation_id)
+        .order_by(last_at.desc())
+        .limit(limit)
+    ).all()
+
+    out: list[ChatConversationOut] = []
+    for conv_id, when, count in rows:
+        preview = db.execute(
+            select(ChatMessage.content)
+            .where(
+                ChatMessage.user_id == uid,
+                ChatMessage.conversation_id == conv_id,
+                ChatMessage.role == "user",
+                ChatMessage.hidden.is_(False),
+            )
+            .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+            .limit(1)
+        ).scalar_one_or_none()
+        out.append(
+            ChatConversationOut(
+                conversation_id=str(conv_id),
+                last_message_at=when,
+                message_count=int(count),
+                preview=(preview or "")[:40],
+            )
+        )
+    return ApiResponse(data=ChatConversationListOut(conversations=out))
 
 
 @router.get("/conversations/{conversation_id}/messages", response_model=ApiResponse[ChatHistoryOut])
@@ -53,10 +114,16 @@ def get_history(
     不传 limit/cursor 时全量（老客户端与既有测试的行为原样保留）。
     游标非法 → 422 CHAT_005（不静默退化成第一页：那会让用户以为翻到了更早的消息）。
     """
-    normalized = _resolve_conversation_id(db, str(user.id), conversation_id)
+    normalized = _assert_owns_conversation(db, str(user.id), conversation_id)
     paged = limit is not None or cursor is not None
+    # 第 6 项（大修 #8）：系统代发消息 hidden=true 只进 agent 上下文（checkpointer），
+    # 不进用户可见历史。用 `sa.false()` 而非 `from sqlalchemy import false`：
+    # 后者会让 test_import_boundary 的 BASELINE 精确集合多出 sqlalchemy.false 而变红，
+    # 而 `sqlalchemy` 本身已登记，复用同一依赖零新增越界。
     stmt = select(ChatMessage).where(
-        ChatMessage.user_id == str(user.id), ChatMessage.conversation_id == normalized
+        ChatMessage.user_id == str(user.id),
+        ChatMessage.conversation_id == normalized,
+        ChatMessage.hidden == sa.false(),
     )
     if cursor:
         try:

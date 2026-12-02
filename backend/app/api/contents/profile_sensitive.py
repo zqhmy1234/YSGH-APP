@@ -45,7 +45,7 @@ def profile_sensitive_add(
     user: User = Depends(get_current_user),
 ):
     """画像级敏感增/改（B1-6 对话式："别跟我提 X" → 记录话题+处置；幂等 upsert）"""
-    from app.services.echo import upsert_profile_sensitive
+    from app.infra.echo import upsert_profile_sensitive
 
     try:
         row = upsert_profile_sensitive(
@@ -63,7 +63,7 @@ def profile_sensitive_delete(
     user: User = Depends(get_current_user),
 ):
     """画像级敏感删（B1-6）：DELETE /api/v1/profile/sensitive?topic=xxx"""
-    from app.services.echo import delete_profile_sensitive
+    from app.infra.echo import delete_profile_sensitive
 
     if not topic.strip():
         raise ApiError(ERR_PROFILE_SENSITIVE_002, "topic 不能为空", http=422)
@@ -80,7 +80,7 @@ def profile_sensitive_list(
     user: User = Depends(get_current_user),
 ):
     """画像级敏感查（B1-6）：列出全部话题（可按处置级别过滤），按更新时间倒序"""
-    from app.services.echo import list_profile_sensitive
+    from app.infra.echo import list_profile_sensitive
 
     try:
         rows = list_profile_sensitive(db, user.id, disposition)

@@ -45,7 +45,7 @@ _ERROR_SPECS: list[ErrorSpec] = [
     ErrorSpec("AUTH_012", "微信登录上游不可用（网络/HTTP 异常）", 502, retryable=True),
     ErrorSpec("AUTH_013", "微信登录响应异常（缺少 openid/unionid）", 502),
     # 内测期设备码通道门控（2026-09-21）：与 AUTH_010/AUTH_011 同族——「未开启即拒绝」，
-    # 不静默降级。关闭态是**默认且上架后必须保持**的状态（docs/决策台账.md §1.13）。
+    # 不静默降级。关闭态是**默认且上架后必须保持**的状态（STATE.md §1.13）。
     ErrorSpec("AUTH_014", "设备登录未开启（内测通道）", 501),
     # 账号注销域（2026-11-24）：30 天撤销窗口内的账号只允许读 /me、恢复、重复注销
     ErrorSpec("USER_001", "账号注销处理失败", 500, retryable=True),
@@ -87,6 +87,9 @@ _ERROR_SPECS: list[ErrorSpec] = [
     ErrorSpec("EVENT_005", "内容不存在或不属于当前用户", 404),
     ErrorSpec("EVENT_006", "事件操作冲突（内容不属于该事件 / 封面不是事件成员）", 409),
     ErrorSpec("EVENT_007", "事件参数非法（拆分内容列表为空等）", 422),
+    # 数据导入（功能清单第 16 项 · 2026-11-25）：备份恢复导入的入参与事务失败
+    ErrorSpec("IMPORT_001", "导入文件不合规格", 400),
+    ErrorSpec("IMPORT_002", "导入失败，数据已回滚", 500),
     # 媒体下发票据域（Valet Key · 2026-08-31）
     ErrorSpec("MEDIA_001", "媒体票据无效或已过期", 401),
     ErrorSpec("MEDIA_002", "媒体对象不存在或不属于当前用户", 404),
@@ -105,6 +108,8 @@ _ERROR_SPECS: list[ErrorSpec] = [
     ErrorSpec("PROFILE_SENSITIVE_001", "话题参数非法", 422),
     ErrorSpec("PROFILE_SENSITIVE_002", "topic 不能为空", 422),
     ErrorSpec("PROFILE_SENSITIVE_003", "话题不存在", 404),
+    # 文件/导出域（D1 服务间端点）
+    ErrorSpec("FILE_001", "导出签名失败", 503),
     # 搜索域
     ErrorSpec("SEARCH_001", "空图片文件", 422),
     ErrorSpec("SEARCH_002", "图片超过大小上限", 422),
@@ -179,6 +184,8 @@ ERR_CONTENT_008 = "CONTENT_008"
 ERR_CONTENT_009 = "CONTENT_009"
 ERR_CONTENT_010 = "CONTENT_010"
 ERR_CONTENT_011 = "CONTENT_011"
+# T2 服务间文件/导出通道：存储签票或对象写入故障（503，不编 URL）
+ERR_FILE_001 = "FILE_001"
 ERR_PROFILE_001 = "PROFILE_001"
 ERR_PROFILE_002 = "PROFILE_002"
 ERR_CORR_001 = "CORR_001"

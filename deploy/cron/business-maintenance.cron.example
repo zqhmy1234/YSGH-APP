@@ -8,3 +8,5 @@ PATH=/usr/local/bin:/usr/bin:/bin
 # 20 4 * * * cd /opt/yishu/backend && /opt/yishu/backend/.venv/bin/python -m app.workers.maintenance cleanup --execute-cleanup --limit 500 --env-file /opt/yishu/deploy/.env >> /opt/yishu/logs/cleanup-execute.log 2>&1
 5 8 * * * cd /opt/yishu/backend && /opt/yishu/backend/.venv/bin/python -m app.workers.maintenance capsules --env-file /opt/yishu/deploy/.env >> /opt/yishu/logs/capsules.log 2>&1
 0 22 * * * cd /opt/yishu/backend && /opt/yishu/backend/.venv/bin/python -m app.workers.maintenance daily-review --env-file /opt/yishu/deploy/.env >> /opt/yishu/logs/daily-review.log 2>&1
+# 第 6 项情绪关怀：每 30 分钟扫一次待发信号（系统 cron，不进代码调度）
+*/30 * * * * cd /opt/yishu/backend && /opt/yishu/backend/.venv/bin/python -m app.workers.maintenance care-scan --env-file /opt/yishu/deploy/.env >> /opt/yishu/logs/care-scan.log 2>&1

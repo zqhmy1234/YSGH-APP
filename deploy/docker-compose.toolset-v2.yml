@@ -1,0 +1,101 @@
+# 并行验证栈（2026-11-29）—— 用新代码镜像起一套**独立**容器，不碰 yishu-v3 现有容器。
+#
+# 目的：验证 A）共享 embedding 服务真的被 worker 用上；B）进程常驻后模型只加载一次；
+#      C）生产者（backend）与消费者（worker/preview）在容器网络内真实连通。
+#
+# 关键设计：
+#   · 复用现有 infra（PG/Redis/Qdrant）——通过外部网络 yishu-v3_default 按**服务名**访问，
+#     不另起数据库（避免数据分裂与端口冲突）。
+#   · 存储用 fs + **共享命名卷**：backend 写入、worker 读取必须看到同一份文件，
+#     否则会重现"回源失败降级为元数据"的假成功。
+#   · backend 只绑 127.0.0.1:8012（避开现有 8011/8010）。
+#   · 队列沿用 high/low/preview（与现有 worker 并存会抢活，属预期；仅用于验证）。
+#
+# 用法：
+#   docker compose -f deploy/docker-compose.toolset-v2.yml up -d
+#   docker compose -f deploy/docker-compose.toolset-v2.yml down     # 收工
+
+name: yishu-toolset-v2
+
+services:
+  embedding:
+    image: yishu-backend:toolset-v2
+    container_name: yishu-v2-embedding
+    restart: unless-stopped
+    environment: &v2-env
+      DATABASE_URL: postgresql+psycopg://postgres:local-v3-only@postgres:5432/yishu
+      REDIS_URL: redis://redis:6379/0
+      QDRANT_URL: http://qdrant:6333
+      STORAGE_BACKEND: fs
+      FS_STORAGE_ROOT: /data/storage
+      PYTHONUNBUFFERED: "1"
+      YISHU_LOG_LEVEL: INFO
+      # 容器内跑的是"架构验证"，不注入外部 AI 密钥 ⇒ 打标/改写走配置缺失路径，
+      # 主链路（抽取/嵌入/索引/检索）不受影响。真实密钥档已在宿主机验证过。
+      MOCK_EXTERNAL_AI: "true"
+      # 显式置空：encode_dense/encode_sparse 按该变量决定"走远端还是本地"，
+      # 非空会让服务调用自己（递归）。见 docker-compose.yml 同名服务的说明。
+      EMBEDDING_SERVICE_URL: ""
+    volumes: &v2-volumes
+      # ⚠️ 本机 Docker Desktop 的文件共享看不到「Docker 启动后才新建」的子目录
+      # （实测：挂载 worktree 里 11-29 00:48 才出现的 backend/models ⇒ 容器内是空目录，
+      #  而主工作区的同名 models 目录可见）。故验证栈用**绝对可见路径**挂 bge-m3，
+      #  分类器不在本栈挂载（worker 会降级为规则分类并打 WARN），
+      #  因为只读父挂载下无法再嵌套卷挂载；真实环境（主工作区）路径可见，不存在此限制。
+      # 正式部署仍用相对路径 ../backend/models（见 docker-compose.yml）。
+      - /Users/silver/GHapp/backend/models:/app/models:ro
+      - v2-storage:/data/storage
+    networks: [infra]
+    command: ["python", "-m", "app.services.embedding_server", "--host", "0.0.0.0", "--port", "8020"]
+    mem_limit: 3g
+
+  worker:
+    image: yishu-backend:toolset-v2
+    container_name: yishu-v2-worker
+    restart: unless-stopped
+    environment:
+      <<: *v2-env
+      # 关键：worker 不自己加载模型，全部走 embedding 服务
+      EMBEDDING_SERVICE_URL: http://embedding:8020
+      # 关键：进程常驻，否则每 job 换进程 ⇒ 分类器/嵌入缓存永远为空
+      YISHU_WORKER_CLASS: simple
+    volumes: *v2-volumes
+    networks: [infra]
+    depends_on: [embedding]
+    command: ["python", "-m", "app.workers.worker", "high", "low"]
+    mem_limit: 4g
+
+  preview:
+    image: yishu-backend:toolset-v2
+    container_name: yishu-v2-preview
+    restart: unless-stopped
+    environment:
+      <<: *v2-env
+      EMBEDDING_SERVICE_URL: http://embedding:8020
+      YISHU_WORKER_CLASS: simple
+    volumes: *v2-volumes
+    networks: [infra]
+    depends_on: [embedding]
+    command: ["python", "-m", "app.workers.preview_job"]
+
+  backend:
+    image: yishu-backend:toolset-v2
+    container_name: yishu-v2-backend
+    restart: unless-stopped
+    environment:
+      <<: *v2-env
+      EMBEDDING_SERVICE_URL: http://embedding:8020
+    volumes: *v2-volumes
+    networks: [infra]
+    ports:
+      - "127.0.0.1:8012:8010"
+    depends_on: [embedding]
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8010", "--workers", "1"]
+
+volumes:
+  v2-storage:
+
+networks:
+  infra:
+    external: true
+    name: yishu-v3_default

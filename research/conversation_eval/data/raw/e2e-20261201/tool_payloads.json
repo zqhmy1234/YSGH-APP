@@ -1,0 +1,36 @@
+{
+ "search_favorites": {
+  "status": "empty",
+  "success": true,
+  "total": 0,
+  "favorites": [],
+  "message": "这个用户名下没有匹配的 App 收藏，可以如实说没收藏过/没匹配上"
+ },
+ "list_recent_events": {
+  "status": "empty",
+  "success": true,
+  "events": [],
+  "days": 30,
+  "total": 0,
+  "message": "这段时间确实没有事件。可以把 days 放大一档再试一次。"
+ },
+ "list_persons": {
+  "status": "ok",
+  "items": [
+   {
+    "person_id": "00000000-0000-0000-0000-000000000000",
+    "display_name": "示例",
+    "kin_term": "示例称呼"
+   }
+  ],
+  "suppressed": []
+ },
+ "delete_knowledge_collection": {
+  "success": true,
+  "status": "ok",
+  "undoable": false,
+  "restore_days": 0,
+  "restore_until": null,
+  "message": "收藏 1 已永久删除，找不回来"
+ }
+}

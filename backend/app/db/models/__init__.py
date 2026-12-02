@@ -13,7 +13,9 @@ R1#16 拆包（2026-08-27）：按域拆为 models/ 子包——
 """
 from app.db.models.auth import Device, SmsCode, User
 from app.db.models.capsule import Capsule
+from app.db.models.care import CareFallbackCooldown, CareSignal
 from app.db.models.chat import ChatMessage
+from app.db.models.collection_link import CollectionMemoryLink
 from app.db.models.content import Content, CorrectionLog
 from app.db.models.crisis import CrisisEvent
 from app.db.models.echo import EchoHistory
@@ -49,7 +51,10 @@ from app.db.models.wechat import UserWechatBinding, WechatMessage
 
 __all__ = [
     "Capsule",
+    "CareFallbackCooldown",
+    "CareSignal",
     "ChatMessage",
+    "CollectionMemoryLink",
     "Content",
     "ContentPerson",
     "CrisisEvent",

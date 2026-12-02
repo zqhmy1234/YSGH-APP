@@ -51,6 +51,7 @@ import io
 import json
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -72,6 +73,26 @@ BASELINE_PATH = REPO / "scripts" / "audit_harness_baseline.json"
 
 CRITICAL: list[str] = []
 INFO: list[str] = []
+
+
+@dataclass(frozen=True)
+class BaselineStale:
+    """基线中的**幽灵条目**：文件已删/改名、或违规已收敛到不再命中。
+
+    这是台账腐烂，不是代码违规——降级 WARN；`fix_baseline()` 只删除这些条目
+    并同步下调计数，绝不新增/抬高基线（"只拦新增"的棘轮纪律不变）。
+    """
+
+    section: str  # 例如 dup_patterns.soft_delete_filter.per_file
+    key: str
+    recorded: object = None  # 被清理的原计数（供下调 total）
+
+    def __str__(self) -> str:
+        return f"{self.section}: {self.key}"
+
+
+# audit_exports() 运行时记录的 exports 幽灵条目（供 fix_baseline 清理）。
+_STALE_EXPORTS: list[BaselineStale] = []
 
 
 def _load_baseline() -> dict:
@@ -320,7 +341,7 @@ def audit_client() -> None:
     # 该开关一旦被翻回 true，产品立刻退回"样张对话"占位态（正是 09-23 审计指出的原始问题），
     # 且外观上不易察觉 ⇒ 用 CRITICAL 把"接线完成"这个事实钉住。
     if any(e.rsplit("  ", 1)[-1] == "USE_MOCK_CHAT = true" for e in mock_true):
-        _crit("USE_MOCK_CHAT 被翻回 true —— Agent 接线锁被破坏（产品会退回演示样张；见 决策台账 §4.16）")
+        _crit("USE_MOCK_CHAT 被翻回 true —— Agent 接线锁被破坏（产品会退回演示样张；见 STATE.md §4.16）")
 
     # ② 页面路径漂移（按是否在**注释区间**分流；B10-j：改用字符级精确判定）
     pages = _registered_pages()
@@ -564,8 +585,8 @@ def audit_exports() -> None:
 
     _say("INFO", f"client/utils 导出符号 {len(decls)} 个（白名单豁免 {len(EXPORT_ALLOWLIST)} 个）")
     # 能力函数零调用＝"能力写了但没接线"，正是图搜那类缺口的形态（台账 §7.3）→ CRITICAL。
-    # 棘轮（口径同轴 5/6）：存量违规在基线 `exports.zero_cap_allowlist` **冻结、不阻断**，
-    #   **只拦新增**；基线条目若已不再违规 → 亦报 CRITICAL（禁止僵尸豁免，棘轮只许收缩）。
+    # 棘轮：存量违规在基线 `exports.zero_cap_allowlist` **冻结、不阻断**，只拦新增；
+    #   基线条目若已不再违规 → 幽灵条目，降级 WARN + 可 --fix-baseline 收缩（见下方）。
     frozen_names = set(frozen)
     live_names = {n for n, _ in zero_cap}
     new_zero = [(n, p) for n, p in zero_cap if n not in frozen_names]
@@ -582,10 +603,19 @@ def audit_exports() -> None:
         _info(f"存量零调用能力导出 {len(kept)} 个（基线冻结，销项触发见 baseline）：")
         for n, p in kept:
             _say("  ", f"{n}（{p}）")
+    # 幽灵基线 = 台账腐烂，不是代码违规：降级 WARN（不阻断），可用 --fix-baseline 清理。
+    # 真·新增零调用导出仍由上面的 new_zero 走 _crit 阻断。
+    _STALE_EXPORTS.clear()
+    for name in stale:
+        _STALE_EXPORTS.append(BaselineStale("exports.zero_cap_allowlist", name, None))
     if stale:
-        _crit(
-            f"基线 exports.zero_cap_allowlist 有 {len(stale)} 条已**不再违规**（僵尸豁免）"
-            f"——请从基线删除：{stale}"
+        _say(
+            "WARN",
+            f"基线 exports.zero_cap_allowlist 有 {len(stale)} 条已**不再违规**（幽灵条目，不阻断）"
+            f"——请从基线删除：{stale}",
+        )
+        INFO.append(
+            f"[WARN] 基线 exports.zero_cap_allowlist 幽灵条目 {stale}（不阻断，可 --fix-baseline 清理）"
         )
     # 契约常量零调用＝多为契约预留，或对应后端端点尚未接线 → 只作提示（避免噪音淹没真信号）
     if zero_const:
@@ -642,8 +672,8 @@ def _threshold_for(rel: str, thresholds: dict[str, int]) -> int:
     return thresholds["backend_py"]
 
 
-def _filesize_findings() -> tuple[list[str], list[str], list[str]]:
-    """(新增超阈或僵尸豁免=CRITICAL, 存量超阈=INFO, 存量增长或基线过高=WARN)"""
+def _filesize_findings() -> tuple[list[str], list[str], list[str], list[BaselineStale]]:
+    """(新增超阈=CRITICAL, 存量超阈=INFO, 增长/幽灵基线=WARN, 幽灵条目清单)"""
     section = _load_baseline().get("filesize", {})
     allow = section.get("allowlist", {})
     thresholds = _filesize_thresholds(section)
@@ -672,20 +702,24 @@ def _filesize_findings() -> tuple[list[str], list[str], list[str]]:
                     )
         else:
             crit.append(f"{rel} {lines} 行 > 阈值 {limit}（新增超阈：拆分或显式申请基线）")
-    # 僵尸豁免清算（D14-4 的一半 · 2026-09-24 B10-e）：基线条目若**已不再超阈**（含文件被删/改名/
-    # 已拆到阈值内），该豁免就成为"永久白条"——若不报错，基线会慢慢烂成万能豁免池，棘轮名存实亡。
-    for rel in sorted(set(allow) - seen):
-        crit.append(
-            f"基线 filesize.allowlist 的 {rel} 已不再超阈（文件被删/改名/已拆分到阈值内）"
-            "——请从基线删除该条"
+    # 幽灵基线清算：条目若**已不再超阈**（文件被删/改名/已拆到阈值内），该豁免就是"永久白条"。
+    # 但它是**台账腐烂**而非代码违规——降级 WARN（可见、不阻断），--fix-baseline 可收缩清理。
+    stale = [
+        BaselineStale("filesize.allowlist", rel, allow[rel])
+        for rel in sorted(set(allow) - seen)
+    ]
+    for item in stale:
+        warn.append(
+            f"[WARN] 基线 {item.section} 的 {item.key} 已不再超阈（幽灵条目，不阻断）"
+            "——请 --fix-baseline 清理"
         )
-    return crit, info, warn
+    return crit, info, warn, stale
 
 
 def audit_filesize() -> None:
     t = _filesize_thresholds()
     print(f"== 轴 5 · 文件体积棘轮（backend/app *.py ≤{t['backend_py']} / client *.uts|*.uvue ≤{t['client']}）==")
-    crit, info, warn = _filesize_findings()
+    crit, info, warn, _stale = _filesize_findings()
     for m in crit:
         _crit(m)
     for m in warn:
@@ -704,11 +738,12 @@ def audit_filesize() -> None:
 DUP_PATTERNS = {"soft_delete_filter": r"deleted_at\.is_\(None\)"}
 
 
-def _dup_findings() -> tuple[list[str], list[str]]:
-    """(总数上升=CRITICAL, 现状=INFO)"""
+def _dup_findings() -> tuple[list[str], list[str], list[BaselineStale]]:
+    """(总数/单文件上升=CRITICAL, 现状=INFO, 幽灵基线条目)"""
     base = _load_baseline().get("dup_patterns", {})
     crit: list[str] = []
     info: list[str] = []
+    stale: list[BaselineStale] = []
     for name, pattern in DUP_PATTERNS.items():
         entry = base.get(name, {})
         base_total = entry.get("total")
@@ -745,26 +780,29 @@ def _dup_findings() -> tuple[list[str], list[str]]:
             )
         else:
             info.append(f"{name}: {total} 处（基线 {base_total}，未上升 ✓）")
-        # 僵尸豁免清算（B10-e，同轴 5 口径）：基线 per_file 中已**归零**的条目（文件被删/改名/
-        # 手抄已收敛掉）必须删除，否则是永久白条 —— 棘轮只许收缩。
+        # 幽灵基线清算：per_file 中已**归零**的条目（文件删/改名/手抄已收敛）是台账腐烂，
+        # 不是新违规——降级 WARN（可见），--fix-baseline 只删这些条目并下调 total。
         for rel, recorded in sorted(base_files.items()):
             if int(recorded) > 0 and rel not in hits:
-                crit.append(
-                    f"基线 dup_patterns.{name}.per_file 的 {rel} 已不再命中"
-                    f"（清零或文件被删/改名，原记 {recorded} 处）——请从基线删除该条"
+                stale.append(BaselineStale(
+                    f"dup_patterns.{name}.per_file", rel, recorded,
+                ))
+                info.append(
+                    f"[WARN] 基线 dup_patterns.{name}.per_file 的 {rel} 已不再命中"
+                    f"（原记 {recorded} 处，幽灵条目不阻断）——请 --fix-baseline 清理"
                 )
-    return crit, info
+    return crit, info, stale
 
 
 def audit_dups() -> None:
     print("== 轴 6 · 重复模式棘轮（归属/软删手抄 `deleted_at.is_(None)`）==")
-    crit, info = _dup_findings()
+    crit, info, _stale = _dup_findings()
     for m in crit:
         _crit(m)
     if not crit:
         _info("重复模式总数未上升 ✓")
     for m in info:
-        _say("  ", m)
+        _say("WARN" if m.startswith("[WARN]") else "  ", m)
 
 
 def structure_findings() -> list[str]:
@@ -773,6 +811,78 @@ def structure_findings() -> list[str]:
     供 `review_agent` 等门禁复用——纯计算、不打印、不导入后端 app，秒级可跑。
     """
     return _filesize_findings()[0] + _dup_findings()[0]
+
+
+def baseline_stale_entries() -> list[BaselineStale]:
+    """只读汇总所有基线里**已不再违规**的条目（幽灵条目；从不阻断）。
+
+    覆盖 filesize / dup_patterns / token_literals / exports（后者由 audit_exports
+    最近一次运行记录）。供 review_agent 生成 WARN 与机读报告；`fix_baseline()`
+    用同一份清单做收缩清理，避免"报告说幽灵、清理却清不掉"的两套口径。
+    """
+    out = list(_filesize_findings()[3]) + list(_dup_findings()[2])
+    from audit_token_literals import scan as token_scan  # noqa: PLC0415 —— 延迟导入，避免 CLI 冷启动负担
+
+    base: dict = {}
+    if BASELINE_PATH.exists():
+        base = json.loads(BASELINE_PATH.read_text(encoding="utf-8")).get("token_literals", {})
+    current, _totals = token_scan()
+    for rel, recorded in sorted((base.get("per_file") or {}).items()):
+        cur = current.get(rel, {"hex": 0, "rgb": 0, "gradient": 0})
+        if not any(cur.values()):
+            out.append(BaselineStale("token_literals.per_file", rel, recorded))
+    out.extend(_STALE_EXPORTS)
+    return out
+
+
+def fix_baseline() -> int:
+    """只收缩：删除幽灵条目并下调对应 total；不新增、不抬高阈值。返回清理条数。"""
+    stale = baseline_stale_entries()
+    if not stale or not BASELINE_PATH.exists():
+        return 0
+    original = BASELINE_PATH.read_text(encoding="utf-8")
+    data = json.loads(original)
+    removed = 0
+    for item in stale:
+        parts = item.section.split(".")
+        node: object = data
+        ok = True
+        for part in parts:
+            if not isinstance(node, dict) or part not in node:
+                ok = False
+                break
+            node = node[part]
+        if not ok or not isinstance(node, dict) or item.key not in node:
+            continue
+        recorded = node[item.key]
+        del node[item.key]
+        removed += 1
+        # 总数同步下调（只降不升）：让基线继续等于"冻结的实际存量"，防止宽松白条。
+        if item.section.startswith("dup_patterns.") and isinstance(node, dict):
+            parent = data
+            for part in parts[:-1]:
+                if isinstance(parent, dict):
+                    parent = parent[part]
+            if isinstance(parent, dict) and isinstance(parent.get("total"), int):
+                parent["total"] = max(0, parent["total"] - int(recorded or 0))
+        elif item.section == "token_literals.per_file" and isinstance(recorded, dict):
+            totals = data.get("token_literals", {}).get("total", {})
+            for kind in ("hex", "rgb", "gradient"):
+                if isinstance(totals.get(kind), int):
+                    totals[kind] = max(0, totals[kind] - int(recorded.get(kind, 0)))
+    if removed:
+        # 保留原文件缩进/换行风格，避免一次自动清理制造 500 行格式噪音 diff。
+        indent = 1
+        for line in original.splitlines()[1:]:
+            stripped = line.lstrip(" ")
+            if stripped:
+                indent = len(line) - len(stripped)
+                break
+        suffix = "\n" if original.endswith("\n") else ""
+        BASELINE_PATH.write_text(
+            json.dumps(data, ensure_ascii=False, indent=indent) + suffix, encoding="utf-8",
+        )
+    return removed
 
 
 def audit_client_imports_axis() -> None:
@@ -878,7 +988,14 @@ def main() -> int:
     )
     ap.add_argument("--skip-openapi", action="store_true", help="无后端环境时跳过契约轴")
     ap.add_argument("--json", metavar="PATH", help="把发现写入 JSON（供 CI/台账引用）")
+    ap.add_argument(
+        "--fix-baseline", action="store_true",
+        help="清理幽灵基线条目（只删不增；真新增违规仍为 CRITICAL）",
+    )
     args = ap.parse_args()
+
+    if args.fix_baseline:
+        print(f"[baseline] 已清理 {fix_baseline()} 条幽灵条目")
 
     if args.axis in {"openapi", "all"} and not args.skip_openapi:
         audit_openapi()

@@ -32,11 +32,10 @@ official: false
 | `env_template` | 快/全量 | `deploy/scripts/check_env_template.py` | 缺口阻断 · 缺依赖降级 | |
 | `openapi_snapshot` | 快/全量 | `gen_openapi.py --check` | 漂移阻断 · 缺依赖降级 | 契约字节级 |
 | `port_consistency` | 快/全量 | 本仓文本 | 不一致阻断 | **2026-10-11 新增**（8010/8300 口径） |
-| `harness_state` | 快/全量 | `STATE.md` + `feature_list.json` | **从不阻断（WARN）** | **2026-10-11 新增**；state 漂移可见化 |
+| `harness_state` | 快/全量 | `STATE.md` + `feature_list.json` | **从不阻断（WARN）** | 2026-11-30 修订：不再限制 in-progress 条数（并行合法），改为查**每条是否交代余项** |
 | `client_compile` | **仅 `--full`** | `client_compile_gate.py` | 编译失败阻断 · 缺 HBuilderX 降级放行 | 20~56s |
 | `audit_security` | **仅 `--full`** | `audit_security.py` | 密钥/传输/存储域阻断 · **backup 域只告警** | 原为孤儿脚本 |
 | `tests` | `--full`（除非 `--skip-tests`） | `test_agent.py` | 失败阻断 · 覆盖率阈值 60 | |
-| `lessons` | 通过后 | `lessons.py` | 上次失败未登记 ⇒ 阻断 | 程序化强制 |
 
 **退出码**（单一来源 `scripts/gate_exit.py`）：`0` 通过 / `1` 违规阻断 / `2` **环境错误**（工具不可用，未真正判定）。
 
@@ -71,7 +70,6 @@ python scripts/client_compile_gate.py               # 单独跑编译门（改�
 python scripts/audit_security.py                    # 数据安全四域（--json 机读）
 python scripts/audit_harness.py all                 # 结构/契约/客户端各轴（基线对比）
 pwsh -File deploy/scripts/preflight_pack.ps1 -AllowTunnel   # 出包前置门
-python scripts/lessons.py add --error ... --root-cause ...  # 踩坑登记（门禁强制）
 ```
 
 ## 门禁报红的定位口径
@@ -91,8 +89,6 @@ python scripts/lessons.py add --error ... --root-cause ...  # 踩坑登记（门
 | `progress.md` | 追加式时间线（**以最后一条为准**；不再放"当前状态"） | 每次会话结束追加 |
 | `session-handoff.md` | 交接：§1 起的长期纪律 + §0 上次交接 | 交接时 |
 | `feature_list.json` | 能力清单（约定只 1 条 `in-progress`） | 特性状态变化时 |
-| `docs/决策台账.md` | 决策 / §5 待拍板 / §7 未关闭缺陷 | 有决策或销项时 |
-| `docs/lessons.md` | 踩坑（带 commit 时间戳） | 每次修复后（门禁强制） |
 
 > 外部审计：`node <harness-creator>/scripts/validate-harness.mjs --target .`（2026-10-11 已达 **100/100**）。
 > 它的判据是**英文关键词**（`Current State` / `Blockers` / `One feature at a time` / `Stay in scope` /

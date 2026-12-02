@@ -56,7 +56,7 @@ backend/.venv/bin/pip install -r backend/requirements.txt           # 含 torch�
 
 验证：`backend/.venv/bin/python -c "import fastapi, torch, sentence_transformers, setfit; print('ok')"`
 
-> **服务器上没有 git 历史**（内测期够用）。后续增量更新：重新打包上传覆盖；若要改走 git 流，见 `deploy/ONE_SWAP.md` 与决策台账。
+> **服务器上没有 git 历史**（内测期够用）。后续增量更新：重新打包上传覆盖；若要改走 git 流，见 `deploy/ONE_SWAP.md` 与STATE.md。
 
 ### 1.2 填 `deploy/.env`
 
@@ -152,7 +152,7 @@ du -sh backend/models ~/.cache/huggingface                   # 5 磁盘分账
 
 | 时间 | 任务 | 命令 | 说明 |
 |---|---|---|---|
-| 每日 22:00 | 每日复盘生成 | `python backend/scripts/daily_review.py` | 幂等；**决策台账 §2.6**：系统 cron 而非代码内调度 |
+| 每日 22:00 | 每日复盘生成 | `python backend/scripts/daily_review.py` | 幂等；**STATE.md §2.6**：系统 cron 而非代码内调度 |
 | 每日 03:30 | PG 备份 | `bash deploy/scripts/backup_pg.sh` | 见 `deploy/scripts/backup_pg.sh` 头部 cron 示例；RPO ≤24h |
 | 每日（低峰） | 30 天软删物理清理 | `backend/app/workers/cleanup_job.py` | **首跑先 dry-run** 确认影响范围 |
 | **每小时** | **失败/卡死任务重投** | `cd backend && python -m app.workers.requeue_job --older-than-seconds 3600 --limit 100` | 建议挂每小时第 7 分。🔴 不挂它：失败/卡死的任务**永久停在队列里**，且**不报错**（总账 A-1 那类静默失效） |
@@ -254,7 +254,7 @@ ls -lh deploy/data/wal-archive | tail -3
 | # | 项 | 现状 | 处置 |
 |---|---|---|---|
 | 1 | **空串密钥不被生产兜底拦截** | `_apply_production_safety` 只拦「默认字符串」，`JWT_SECRET=`（空）会让服务带空签名密钥启动 | **本卡只登记不改码**（`config.py` 属别的卡域）。规避：模板必填项保持注释状态；**建议主窗安派**一次加固（拒绝空/短于 32 字节） |
-| 2 | 明文访问 `http://IP:8010` + `usesCleartextTraffic` | 内测期临时口径，省备案等待 | 上架前切 HTTPS 证书并移除开关（决策台账 §1.13） |
-| 3 | `ALLOW_DEVICE_LOGIN=true` | 内测期设备码登录通道 | 上架前置回 `false`（决策台账 §1.13） |
+| 2 | 明文访问 `http://IP:8010` + `usesCleartextTraffic` | 内测期临时口径，省备案等待 | 上架前切 HTTPS 证书并移除开关（STATE.md §1.13） |
+| 3 | `ALLOW_DEVICE_LOGIN=true` | 内测期设备码登录通道 | 上架前置回 `false`（STATE.md §1.13） |
 | 4 | `DEV_PAGE_ENABLED` / Sentry / 压测门禁 6 项未达标 | 见 `docs/archive/2026-Q3/GAP_ANALYSIS_20260903_AppStore上架差距评估.md` | 上架前逐项清零 |
 | 5 | **本手册中所有命令未经真机执行** | 本机 Docker/WSL 环境不可用（`deploy/README.md` §8.1） | 上机时按 §1 逐步跑，失败项回填到本文与 README §8.3 |

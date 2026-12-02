@@ -37,7 +37,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Any
+
+from app.ports.guard import GuardVerdict
 
 logger = logging.getLogger("yishu.output_guard")
 
@@ -45,27 +46,27 @@ logger = logging.getLogger("yishu.output_guard")
 _HASH_SPACE = float(1 << 64)
 
 
-def rule_screen(text: str) -> dict[str, Any]:
+def rule_screen(text: str) -> GuardVerdict:
     """规则层筛查（同步、零成本、确定性；所有模式一致生效）。
 
     只看**硬规则**（reject 类：涉政/色情/涉枪涉爆/违规网址域名）——`mask` 类
     （广告词/号码）在生成态不做打码，交由调用方按需处理（生成文本本就不该出现号码）。
     """
-    from app.services.external.sensitive_words import check_sensitive
+    from app.infra.sensitive_words import check_sensitive
 
     verdict = check_sensitive(text or "")
     action = verdict.get("action", "pass")
-    return {
-        "pass": action != "reject",
-        "action": action,
-        "matched": verdict.get("matched", []),
-        "categories": verdict.get("categories", []),
-        "detector": "rule",
-        "reason": "rule-reject" if action == "reject" else "",
-    }
+    return GuardVerdict(
+        passed=action != "reject",
+        action=action,
+        matched=tuple(verdict.get("matched", [])),
+        categories=tuple(verdict.get("categories", [])),
+        detector="rule",
+        reason="rule-reject" if action == "reject" else "",
+    )
 
 
-def llm_screen(text: str) -> dict[str, Any]:
+def llm_screen(text: str) -> GuardVerdict:
     """LLM 级护栏（托管优先 + chat 兜底 + 规则层预检；fail-safe 拒发）。
 
     判定用 `moderate.verdict_action` 统一解读（D10-1）：`pass is False` ⇒ `reject`，
@@ -76,17 +77,17 @@ def llm_screen(text: str) -> dict[str, Any]:
 
     verdict = moderate(text or "")
     action = verdict_action(verdict)
-    return {
-        "pass": action != "reject",
-        "action": action,
-        "matched": verdict.get("matched", []),
-        "categories": verdict.get("categories", []),
-        "detector": verdict.get("detector", "managed"),
-        "reason": verdict.get("reason", ""),
-    }
+    return GuardVerdict(
+        passed=action != "reject",
+        action=action,
+        matched=tuple(verdict.get("matched", [])),
+        categories=tuple(verdict.get("categories", [])),
+        detector=verdict.get("detector", "managed"),
+        reason=verdict.get("reason", ""),
+    )
 
 
-def screen_generated(text: str, *, deep: bool = False) -> dict[str, Any]:
+def screen_generated(text: str, *, deep: bool = False) -> GuardVerdict:
     """生成态文本统一筛查入口。
 
     - `deep=False`（默认）：只跑规则层（成本≈0）；
@@ -94,7 +95,7 @@ def screen_generated(text: str, *, deep: bool = False) -> dict[str, Any]:
     - 空文本直接放行（无内容可审，避免"空串→调 LLM"的浪费）。
     """
     if not (text or "").strip():
-        return {"pass": True, "action": "allow", "matched": [], "categories": [], "detector": "empty", "reason": ""}
+        return GuardVerdict(passed=True, action="allow", detector="empty")
     verdict = rule_screen(text)
     if not verdict["pass"] or not deep:
         return verdict

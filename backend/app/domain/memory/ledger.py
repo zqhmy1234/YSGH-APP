@@ -21,7 +21,6 @@ from datetime import UTC, date, datetime
 from typing import Any, Protocol, runtime_checkable
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models.memory import MemoryEntry
@@ -161,7 +160,7 @@ class MemoryWritePort:
                 with db.begin_nested():
                     db.add(old)
                     db.flush()
-            except IntegrityError:
+            except Exception:  # noqa: BLE001 —— 只在并发赢家已落库时收敛，否则原样抛出
                 old = self._find_old_duplicate(db, user_id=user_id, text=text)
                 if old is None:
                     raise

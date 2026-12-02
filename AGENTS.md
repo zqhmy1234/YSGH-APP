@@ -4,28 +4,15 @@
 
 ## 仓库结构
 
-- `忆述光华_交付文档/` — 全部交付文档（只读参考，勿改）：
-  - `忆述光华_开工总结.md` — 收口总览（先读这个）
-  - `忆述光华_MVP方案_v3.md` — 功能 F1-F9 + 技术栈 + 成本
-  - `忆述光华_开发决策清单.md` — 32 项决策全记录
-  - `忆述光华_开发规划+分工.md` — M0-M5 里程碑 + 7 人任务卡
-  - `忆述光华_测试清单.md` — 17 模块 ~140 项（P0 ~60）
-  - `忆述光华_数据库Schema设计.md` — 28 表 10 域
-  - `忆述光华_外部API清单与成本.md` — 17 项外部依赖 + 服务器调研
-  - `忆述光华_产品部验收标准更新转达稿.md` — 产品部确认项
-  - `忆述光华_深度开发设计/01-05e` — 10 份深度设计定稿（B1 画像 / B2+02b RAG / B3 事件聚合 / B4 同步 / B5a-e 语音·护栏·纠错·后台·Windows）
-  - `MVP完成度评估_20260827/` — 完成度评估九份（**02=用户故事目录（状态唯一来源）、07=08-27 基线汇报、08=收尾完成汇报**）
-- `AGENTS.md` / `feature_list.json` / `progress.md` / `init.sh` / `session-handoff.md` — harness 文件；配套权威：`docs/决策台账.md`（术语消歧+决策+待拍板唯一登记簿）、`docs/lessons.md`（错误与教训单一来源）、`docs/lessons-主题索引.md`（按根因族复盘索引）
-- `docs/parallel-dev/` — **开发期并行任务卡（「开发 Wave 1–4」，Agent A–L，2026-08-25~26，已结束）**。⚠️ **2026-09-23 harness 清理**：波次任务卡（00–13）与归档件已删（`git log --diff-filter=D` 可回看），**仅保留 `_B5a_B5d修正后待办.md`**——其中 J-1/J-2/J-3 三项待办**未闭环**，已登记 `docs/决策台账.md` §7。**MVP 修正（2026-08-26 拍板）：桌面端（F9/B5e/Zvec/Windows 相关）已移出 MVP 归二期，并行开发只覆盖 Android+云端+微信**
-- `docs/parallel-dev-收尾/` — **收尾波次任务卡（「收尾 Wave 1–4」，2026-08-27~28，已全收口）**。⚠️ **2026-09-23 harness 清理**：任务卡与归档件（00–16/17–23）已删（`git log --diff-filter=D` 可回看），**仅保留 `19_wave3_真机补验跟踪表.md`**——该表 §4＝**缺陷台账（20 单：D-01~D-16、D-18~D-22；D-17 未启用；D-20 系补验修复单 f726942；D-22=08-29 P-2 诊断坐实 O-2 升单）与环境事件（O-1；O-2→D-22；O-3 暗物质审计；O-4 跨窗合流波）的唯一来源**，**其中 D-18/D-19 仍为「已修待复验」＝未关闭**。各卡是历史记录，勿当待办入口。⚠️「开发 Wave 4」（J/K/L）≠「收尾 Wave 4」（4a/4b 归档），全库术语表见 `docs/决策台账.md` §0
+- `AGENTS.md` / `STATE.md` / `feature_list.json` / `init.sh` / `session-handoff.md` — harness 文件；**当前状态唯一来源是 `STATE.md`**
 - `backend/` — FastAPI 后端（`app/api` · `app/services` · `app/workers`；**端口 8010**）
 - `client/` — uni-app x 客户端（`pages` / `components` / `utils`(.uts) / `styles` / `uni_modules`；**改前先读 `skills/hbuilderx-uniappx-runloop/`**）
 - `agent/` — LangGraph Agent 服务（`src/main.py`；**规范端口 8300**）
 - `deploy/` — 部署与出包（`ONE_SWAP.md` 换址 · `RUNBOOK.md` · `scripts/preflight_pack.ps1` 出包前置门 · `download/` 分发页）
 - `scripts/` — 门禁与工具（`review_agent.py` 提交门禁 · `test_agent.py` · `client_compile_gate.py` 客户端编译门 · `dev/` 本机联调脚本 · `realdevice/` 真机证据）
 - `skills/` — 领域知识（`infisical-secrets` / `hbuilderx-uniappx-runloop` / `android-media-e2e` / `apk-cloud-release`）
-- `docs/` — 决策台账（§5 待拍板 / §7 未关闭缺陷）· lessons · 各批次交接件
-- `.trae/specs/` — 波次任务书（design-token / functional-fix / refactor-extensibility）
+- `docs/` — 只放**能描述当前系统**的文档：目标架构 `docs/harness/目标Harness设计_v2.md`、功能清单、禁语清单、
+  数据规格、评测门禁标准；`docs/copy_library/` 是**运行时数据**（care dispatcher 直接读 `template_pool.json`），勿删
 - `uvue_gen/` · `design_data*/` · `design_gap_audit/` — **生成物/设计数据，勿手改**
 - `review/` · `_verify_*` — 视觉与真机验收证据，**勿清**
 - `skills/infisical-secrets/SKILL.md` — Infisical 密钥链路 skill（所有外部 API Key 统一从这里取，2026-08-19 打通）
@@ -67,13 +54,13 @@ AI      FunASR/SenseVoice 双通道 + SetFit 分类 + qwen-flash 画像标注 + 
 1. 确认工作目录 `pwd`（应为 D:\GuangH-App）
 2. **读 [`STATE.md`](STATE.md)** —— 唯一「当前状态」：正在做什么 / 下一步 / 阻塞 / 关键数字
 3. 通读本文件（规则与技术栈）
-4. 读 `docs/决策台账.md` —— **重点 §5 待拍板与 §7 未关闭缺陷**（新会话最容易漏掉的两节）
-5. 跑 `./init.ps1`（Windows）或 `./init.sh`（bash）验证环境健康
-6. 读 `feature_list.json` 看当前特性状态（**约定：只允许 1 条 `in-progress`**）
-7. `git log --oneline -5` 看最近提交，并与 `STATE.md` 记录的 HEAD 对照（不一致 ⇒ 状态可能已漂移）
-8. 需要外部 Key 时按 `skills/infisical-secrets/SKILL.md` 操作：`infisical secrets --env=dev`（列名）/ `infisical secrets get <NAME> --plain --silent`（取单条）/ `infisical run --env=dev -- <命令>`（注入运行）
-9. **客户端开发（client/）**：先读 `skills/hbuilderx-uniappx-runloop/SKILL.md`（编译/真机/UTS 避坑）；真机相册链路验收按 `skills/android-media-e2e/SKILL.md`（测试照片注入/权限/验证）
-10. **改门禁或 harness 文件前**：读 `skills/harness-gate-maintenance/SKILL.md`（含"负向探针自校验"与"运维域不阻断"两条铁律）
+5. **动 Agent/harness 前读 `docs/harness/目标Harness设计_v2.md`** —— 目标边界、Lingqu 网关、实现落点、迁移验收
+6. 跑 `./init.ps1`（Windows）或 `./init.sh`（bash）验证环境健康
+7. 读 `feature_list.json` 看当前特性状态（允许并行 `in-progress`，但每条必须交代余项）
+8. `git log --oneline -5` 看最近提交，并与 `STATE.md` 记录的 HEAD 对照（不一致 ⇒ 状态可能已漂移）
+9. 需要外部 Key 时按 `skills/infisical-secrets/SKILL.md` 操作：`infisical secrets --env=dev`（列名）/ `infisical secrets get <NAME> --plain --silent`（取单条）/ `infisical run --env=dev -- <命令>`（注入运行）
+10. **客户端开发（client/）**：先读 `skills/hbuilderx-uniappx-runloop/SKILL.md`（编译/真机/UTS 避坑）；真机相册链路验收按 `skills/android-media-e2e/SKILL.md`（测试照片注入/权限/验证）
+11. **改门禁或 harness 文件前**：读 `skills/harness-gate-maintenance/SKILL.md`（含"负向探针自校验"与"运维域不阻断"两条铁律）
 
 基线验证失败必须先修复，再开新范围。
 
@@ -81,10 +68,9 @@ AI      FunASR/SenseVoice 双通道 + SetFit 分类 + qwen-flash 画像标注 + 
 
 - **一次只做一个特性（One feature at a time）**：从 `feature_list.json` 选一个未完成特性
 - **必须有验证**：未跑验证命令不许声称完成
-- **更新产物**：会话结束前更新 `progress.md` 和 `feature_list.json`；决策/口径/待拍板有变化同步 `docs/决策台账.md`
+- **更新产物**：会话结束前更新 `STATE.md` 和 `feature_list.json`
 - **不越界（Stay in scope）**：不修改与当前特性无关的文件
 - **密钥纪律**：外部 API Key/凭证只经 Infisical 获取（skills/infisical-secrets/SKILL.md），永不硬编码/提交/聊天明文；Key 值回显属违规
-- **交付文档只读**：`忆述光华_交付文档/` 是定稿参考，修改需用户明确同意
 - **留干净状态**：下个会话必须能直接跑 `./init.sh`
 
 ## 里程碑（M0-M5，参考开发规划 v3）
@@ -98,7 +84,7 @@ AI      FunASR/SenseVoice 双通道 + SetFit 分类 + qwen-flash 画像标注 + 
 | M4 | W16-17 | 端间同步一致；断电续传正确 |
 | M5 | W18 | 数据安全全绿 + 测试清单 P0 全过 → 种子内测 |
 
-> 实际执行节奏以「开发 Wave → 收尾 Wave → 4b 修复批次」推进（`docs/决策台账.md` §1）；本表为门禁参考口径。
+> 本表为门禁参考口径；实际节奏见 `STATE.md`。
 
 ## Definition of Done
 
@@ -113,7 +99,7 @@ AI      FunASR/SenseVoice 双通道 + SetFit 分类 + qwen-flash 画像标注 + 
 
 1. 更新 `progress.md`
 2. 更新 `feature_list.json`
-3. 决策/口径变化登记 `docs/决策台账.md`；踩坑登记 `python scripts/lessons.py add`
+3. 口径变化写进 `STATE.md`（不另立台账）
 4. 记录未解决风险/阻塞
 5. 安全状态后提交（描述性 commit message）
 6. 仓库保持 **restartable（clean）**：下个会话能直接跑 `./init.ps1` / `./init.sh`；**Next steps** 见 `STATE.md`
@@ -148,7 +134,7 @@ pwsh -File deploy/scripts/preflight_pack.ps1 -AllowTunnel  # 出包前置门（�
 
 1. **快速门禁（commit 时，秒级）**：`python scripts/review_agent.py`（git hook 自动触发；手动跑亦可）——本次提交涉及的文件：Python 语法编译 / ruff lint / **密钥扫描（2026-10-11 起**含 `client/` 的 `.uts/.uvue`**）** / TODO 统计 / **structure（体积与重复棘轮）** / **audit_axes（契约·客户端·模型·导出四轴）** / **env_template** / **openapi_snapshot（契约字节级）** / **port_consistency（2026-10-11 新增）** / **harness_state（STATE.md 新鲜度，WARN 不阻断）** / lessons 强制登记。
 2. **全量门禁（完成验收 / 集成 / CI 前必跑）**：`python scripts/review_agent.py --full`——仓库级语法/lint/密钥扫描 + 全量测试（test_agent：pytest + API 冒烟 + 原型验证，覆盖率阈值 60%，口径单一来源 `scripts/gate_exit`/`review_agent.COV_THRESHOLD`）。**每个 Agent 完成声明 DoD 前、以及集成 Agent merge 后，必须跑一次 `--full`。**
-   - **门禁报红时的定位口径（2026-09-25 立规 · 教训见 `docs/lessons.md`）**：直接读**结构化失败用例清单**——
+   - **门禁报红时的定位口径**：直接读**结构化失败用例清单**——
      `python -c "import json;d=json.load(open('.cowork-temp/test-report.json',encoding='utf-8'));print(d['failed_tests'])"`；
      门禁输出本身也已把 `[失败用例（先看这里）]` 置顶。**禁止**靠"重跑全量套件"去定位用例名（≈2 分钟/次的无谓开销），也**禁止**猜报告键名（机读键固定为 `failed_tests` / `blocking_sections` / `details`）。
 3. 退出码 **0** = 通过可提交；**1** = 存在阻断项（代码违规）→ 修复后重跑；**2** = **环境错误**（工具/依赖不可用，门禁未真正判定）——判定单一来源见 `scripts/gate_exit.py`。`--full` 时另含 **`client_compile`（uni-app x 编译门，2026-10-11 新增）** 与 **`audit_security`（数据安全四域；backup 域超期只告警不阻断）**；`--skip-tests` 可只跑静态层，`--skip-client-compile` 跳过编译门（缺 HBuilderX 会自动降级放行）。
@@ -163,13 +149,10 @@ pwsh -File deploy/scripts/preflight_pack.ps1 -AllowTunnel  # 出包前置门（�
 
 ## 环境陷阱与经验
 
-> ⚠️ 已迁移至 [docs/lessons.md](docs/lessons.md)「环境陷阱与经验」专区（2026-08-20 起单一来源，2026-08-29 补录至条目 33）。
-> 踩坑必登记：`python scripts/lessons.py add --error ... --root-cause ...`（review_agent 强制）。
-> 复盘索引：[docs/lessons-主题索引.md](docs/lessons-主题索引.md)（时间线台账按根因族归组）。
 
 ## Escalation
 
-- **架构决策**：先查 `docs/决策台账.md`（基线后的补充拍板/口径/待拍板）→ 再查交付文档（开发决策清单 32 项），否则问用户
+- **架构决策**：先查 `STATE.md` 与 `docs/harness/目标Harness设计_v2.md`，仍不确定就问用户
 - **需求不清**：查交付文档（MVP v3 / 转达稿），否则问用户
 - **反复测试失败**：更新 progress，标记人工审查
 - **范围歧义**：重读 `feature_list.json` 的 definition of done

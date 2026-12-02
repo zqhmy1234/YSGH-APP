@@ -381,7 +381,7 @@ class DeviceLoginProvider(LoginProvider):
     设计口径（2026-09-21 峰宝拍板）：20 人内测零 UI 改动，首次打开按 device_id 自动建档。
     代价与约束：**同一 device_id 即同一账号**——「设备标识的稳定性」由客户端保证
     （用 Android ID，而非框架 Storage 里生成的 deviceId；清缓存即换号会导致用户以为数据丢失），
-    见 docs/决策台账.md §1.13 与任务卡 C2。
+    见 STATE.md §1.13 与任务卡 C2。
     """
 
     name = "device"

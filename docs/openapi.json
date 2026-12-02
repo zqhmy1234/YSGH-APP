@@ -305,6 +305,53 @@
         ]
       }
     },
+    "/api/v1/contents/batch": {
+      "post": {
+        "tags": [
+          "contents"
+        ],
+        "summary": "Batch Import Contents",
+        "description": "历史批量入库（功能清单第 11 项 · 非备份恢复导入）。\n\n与 POST /import（第 16 项六段 JSON 备份恢复）是两回事：本端点收内容元数据\n列表，逐条复用 create_content 的幂等/护栏/去重/入队逻辑（不造第二套），\n全批落库后跑一次 L0–L3 full 聚合。\n\n- 单条失败（重复/敏感/非法）只记入结果，不中断整批\n- client_generated_id 幂等：已存在的条目计 skipped，不重复入库\n- run_aggregation=false 便于分批导入后手动触发一次聚合",
+        "operationId": "batch_import_contents_api_v1_contents_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_BatchImportResult_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/contents": {
       "post": {
         "tags": [
@@ -725,6 +772,53 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/contents/upload-file": {
+      "post": {
+        "tags": [
+          "contents"
+        ],
+        "summary": "Upload File",
+        "description": "多类型文件中转上传（原件 → storage → contents → 管线 → 检索）。\n\nmultipart 表单：\n  file: 任意清单内类型文件（魔数为准，扩展名/content-type 仅辅助）\n  meta: JSON {remark, source, taken_at, extra, client_generated_id}\n        —— remark 建议带人物/时间/情绪，供无正文类型入检索\n\n失败语义：魔数不符 422 CONTENT_006（含\"魔数\"）；超该类上限 413 CONTENT_007\n（含\"上限\"）；meta 非法/source 非法/taken_at 非法 422 CONTENT_005。\n不静默失败、不编造 URL。",
+        "operationId": "upload_file_api_v1_contents_upload_file_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_file_api_v1_contents_upload_file_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ContentOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/api/v1/contents/{content_id}/waveform": {
@@ -2165,7 +2259,7 @@
           "export"
         ],
         "summary": "Export User Data",
-        "description": "全量数据导出（US-42）：contents + events + profile + corrections 元数据，\n不含图片二进制（url 为存储引用）。响应为 JSON 文件（Content-Disposition）。\n\n安全：需登录（get_current_user）；数据按当前用户隔离（services 层按 user_id\n过滤）；分块取数 + 每类上限截断（truncated）+ 每用户限流（超限 429）。同步返回。",
+        "description": "全量数据导出（US-42）：contents + events + profile + corrections 元数据，\n不含图片二进制（url 为存储引用）。响应为 JSON 文件（Content-Disposition）。\n\n安全：需登录（get_current_user）；数据按当前用户隔离（services 层按 user_id\n过滤）；分块取数 + 每类上限截断（truncated）+ 每用户限流（超限 429）。同步返回。\n\n为什么保持同步 `def` 而不是改 `async def` + run_in_threadpool（#38 复核结论）：\nFastAPI 本来就把同步路由丢进线程池跑，事件循环不会被这段读库/打包阻塞；\n改成 async def 后只有 run_in_threadpool 包住的那一小段下线，其余逻辑（限流、\n审计提交、响应组装）反而回到事件循环上，纯负收益。故不改，只补截断指引。",
         "operationId": "export_user_data_api_v1_export_get",
         "security": [
           {
@@ -2226,6 +2320,53 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/import": {
+      "post": {
+        "tags": [
+          "export"
+        ],
+        "summary": "Import User Data",
+        "description": "导入本系统导出的 JSON 数据（用户备份/迁移）。\n\n- 幂等：已存在的 id 跳过，重复导入不产生副本\n- 归属强制：所有行归当前登录用户，payload 里的 user_id_hashed 不改归属\n- 敏感项重加密：导出里的明文 topic 经 encrypt_topic 重新生成密文+盲索引\n- 整批事务：任一段失败全部回滚",
+        "operationId": "import_user_data_api_v1_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/api/v1/asr/transcribe": {
@@ -2567,6 +2708,33 @@
         ]
       }
     },
+    "/api/v1/echo/compare": {
+      "get": {
+        "tags": [
+          "echo"
+        ],
+        "summary": "Echo Compare",
+        "description": "同场景跨年对比（第 14 项 A）：复用去年今日八闸候选 + 今年 ±3 天照片。\n\n不写 EchoHistory、不消耗当天回响名额；无配对返回 data=null，端侧不显示入口。",
+        "operationId": "echo_compare_api_v1_echo_compare_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Union_EchoCompareOut__NoneType__"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/echo/today": {
       "get": {
         "tags": [
@@ -2599,7 +2767,7 @@
           "echo"
         ],
         "summary": "Echo Dismiss",
-        "description": "划掉不再出现（R4#15 幂等：同内容已划掉 → 直接返回成功，不重复落 dismiss 记录）\n\n幂等键 = (user_id, fingerprint)；DB 部分唯一索引 uq_echo_history_dismiss\n保证并发重复请求不叠加记录（IntegrityError → 视为已划掉）。\ncontent_id 必须是当前用户未删除的内容（IDOR 防护：非本人/已删 → 404）。",
+        "description": "划掉不再出现（幂等承诺由 EchoPort 适配器保证，见 DbEchoAdapter.dismiss）\n\ncontent_id 必须是当前用户未删除的内容（IDOR 防护：非本人/已删 → 404）。",
         "operationId": "echo_dismiss_api_v1_echo__content_id__dismiss_post",
         "security": [
           {
@@ -4548,6 +4716,59 @@
         }
       }
     },
+    "/api/v1/chat/conversations": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "List Conversations",
+        "description": "列出我的会话（按最后一条消息倒序）。\n\n为什么需要它（2026-12-01）\n--------------------------\n在此之前只有 `GET /conversations/{id}/messages`，必须先知道 id；\n而 `POST /messages` 缺省会新建会话。两者合起来意味着：**只要客户端没把 id 存住，\n昨天的会话就永远找不回来**——数据还在库里，但没有任何入口能再次进入它。\n用户看到的是\"第二天打开，它不记得昨天\"。\n\n现在两头都补上：缺省续接最近会话（`_resolve_conversation_id`），\n外加这个列表接口，客户端可以自己选\"接着哪段说\"。\n\n预览取**该会话第一条用户消息**：会话的\"标题感\"来自它是怎么开始的，\n取最后一条会变成\"我马上要回你什么\"，不是会话的名字。",
+        "operationId": "list_conversations_api_v1_chat_conversations_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "description": "最多返回多少个会话（按最后活动倒序）",
+              "default": 20,
+              "title": "Limit"
+            },
+            "description": "最多返回多少个会话（按最后活动倒序）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ChatConversationListOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/chat/conversations/{conversation_id}/messages": {
       "get": {
         "tags": [
@@ -4962,6 +5183,37 @@
         "type": "object",
         "title": "ApiResponse[AuditListOut]"
       },
+      "ApiResponse_BatchImportResult_": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BatchImportResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[BatchImportResult]"
+      },
       "ApiResponse_CapsuleDeleteOut_": {
         "properties": {
           "code": {
@@ -5023,6 +5275,37 @@
         },
         "type": "object",
         "title": "ApiResponse[CapsuleOut]"
+      },
+      "ApiResponse_ChatConversationListOut_": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatConversationListOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[ChatConversationListOut]"
       },
       "ApiResponse_ChatHistoryOut_": {
         "properties": {
@@ -6233,6 +6516,37 @@
         "type": "object",
         "title": "ApiResponse[TrashClearOut]"
       },
+      "ApiResponse_Union_EchoCompareOut__NoneType__": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EchoCompareOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[Union[EchoCompareOut, NoneType]]"
+      },
       "ApiResponse_UploadChunkOut_": {
         "properties": {
           "code": {
@@ -7294,6 +7608,132 @@
         ],
         "title": "AuditListOut"
       },
+      "BatchImportItemResult": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "client_generated_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Generated Id"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "content_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Id"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "ok"
+        ],
+        "title": "BatchImportItemResult",
+        "description": "单条入库结果：成功返回 content_id，失败返回原因（不阻断整批）"
+      },
+      "BatchImportRequest": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ContentCreate"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Items"
+          },
+          "run_aggregation": {
+            "type": "boolean",
+            "title": "Run Aggregation",
+            "description": "入库后是否触发 L0–L3 全量聚合（默认开；关掉便于分批导入后一次性聚合）",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "BatchImportRequest",
+        "description": "历史批量入库（功能清单第 11 项 · 与第 16 项备份恢复导入不同）。\n\n一次提交多条内容元数据（阶段 1 只收元数据，媒体字节另走 upload 端点）；\n逐条复用 POST /contents 的幂等/护栏/去重逻辑；全批落库后跑一次 L0–L3 full 聚合。"
+      },
+      "BatchImportResult": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "created": {
+            "type": "integer",
+            "title": "Created"
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BatchImportItemResult"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "aggregation": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Aggregation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "created",
+          "skipped",
+          "failed",
+          "items"
+        ],
+        "title": "BatchImportResult"
+      },
       "Body_complete_upload_api_v1_upload_complete_post": {
         "properties": {
           "upload_id": {
@@ -7494,6 +7934,26 @@
           "file"
         ],
         "title": "Body_upload_chunk_post_api_v1_upload_chunk_post"
+      },
+      "Body_upload_file_api_v1_contents_upload_file_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "meta": {
+            "type": "string",
+            "maxLength": 16384,
+            "title": "Meta",
+            "default": "{}"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_file_api_v1_contents_upload_file_post"
       },
       "Body_upload_photo_api_v1_contents_upload_post": {
         "properties": {
@@ -7729,6 +8189,53 @@
         "title": "ChatAttachmentIn",
         "description": "附件（契约里的 attachments[]）。MVP 仅记录，不解析内容。"
       },
+      "ChatConversationListOut": {
+        "properties": {
+          "conversations": {
+            "items": {
+              "$ref": "#/components/schemas/ChatConversationOut"
+            },
+            "type": "array",
+            "title": "Conversations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conversations"
+        ],
+        "title": "ChatConversationListOut"
+      },
+      "ChatConversationOut": {
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "title": "Conversation Id"
+          },
+          "last_message_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Message At"
+          },
+          "message_count": {
+            "type": "integer",
+            "title": "Message Count"
+          },
+          "preview": {
+            "type": "string",
+            "title": "Preview",
+            "description": "该会话第一条用户消息的前 40 字",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "last_message_at",
+          "message_count"
+        ],
+        "title": "ChatConversationOut",
+        "description": "一个会话的摘要（供客户端\"接着上次说\"选会话）。\n\n为什么不复用 `ChatHistoryOut`：那个是按会话取消息，需要先知道 id；\n这里是**先让用户看到有哪些会话**，所以只要 id + 时间 + 条数 + 一句预览。"
+      },
       "ChatHistoryItemOut": {
         "properties": {
           "id": {
@@ -7848,7 +8355,7 @@
               }
             ],
             "title": "Conversation Id",
-            "description": "会话 ID（缺省新建）"
+            "description": "会话 ID。**可省略**——单会话模型下服务端永远落到该用户唯一那段会话"
           },
           "content": {
             "type": "string",
@@ -7863,6 +8370,42 @@
             },
             "type": "array",
             "title": "Attachments"
+          },
+          "hidden": {
+            "type": "boolean",
+            "title": "Hidden",
+            "description": "系统代发消息：用户页不可见，仅 agent 上下文保留",
+            "default": false
+          },
+          "care_observation": {
+            "type": "boolean",
+            "title": "Care Observation",
+            "description": "系统转述的情绪观察（非用户亲口）",
+            "default": false
+          },
+          "crisis_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Crisis Level",
+            "description": "内部信号已判定的危机级别（t1/t2/t3）"
+          },
+          "cadence_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cadence Tier",
+            "description": "递减档位：normal/light/companion"
           }
         },
         "type": "object",
@@ -7870,7 +8413,7 @@
           "content"
         ],
         "title": "ChatMessageIn",
-        "description": "用户一条消息。`conversation_id` 缺省＝新建会话。"
+        "description": "用户一条消息。\n\n`conversation_id` 可省略：一个用户只有一段会话，服务端永远落到它上面。\n传了也仍然校验归属（他人 id → 404），但落点不变。"
       },
       "ChatMessageOut": {
         "properties": {
@@ -8336,7 +8879,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^(photos|voice|thumbnails|wechat)/"
+                "pattern": "^(photos|voice|thumbnails|wechat|files|previews)/"
               },
               {
                 "type": "null"
@@ -8349,7 +8892,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^(photos|voice|thumbnails|wechat)/"
+                "pattern": "^(photos|voice|thumbnails|wechat|files|previews)/"
               },
               {
                 "type": "null"
@@ -8741,6 +9284,39 @@
               }
             ],
             "title": "Ai Description"
+          },
+          "mime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mime"
+          },
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Name"
+          },
+          "file_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Kind"
           }
         },
         "type": "object",
@@ -8912,6 +9488,57 @@
         ],
         "title": "DeviceLoginRequest",
         "description": "设备码登录（内测期临时通道 · 2026-09-21）：客户端设备唯一标识 → 自助建档。\n\n门控：`ALLOW_DEVICE_LOGIN=false`（默认）时端点返回 501 AUTH_014，不静默降级。\ndevice_id 长度上限与 WechatLoginRequest.device_id 对齐（64），两者都是设备标识字段。"
+      },
+      "EchoCompareOut": {
+        "properties": {
+          "past": {
+            "$ref": "#/components/schemas/EchoComparePhoto"
+          },
+          "current": {
+            "$ref": "#/components/schemas/EchoComparePhoto"
+          }
+        },
+        "type": "object",
+        "required": [
+          "past",
+          "current"
+        ],
+        "title": "EchoCompareOut",
+        "description": "同场景跨年对比（功能清单第 14 项 A）；无配对时 data=null"
+      },
+      "EchoComparePhoto": {
+        "properties": {
+          "content_id": {
+            "type": "string",
+            "title": "Content Id"
+          },
+          "taken_at": {
+            "type": "string",
+            "title": "Taken At"
+          },
+          "place": {
+            "type": "string",
+            "title": "Place"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "photo_url": {
+            "type": "string",
+            "title": "Photo Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content_id",
+          "taken_at",
+          "place",
+          "text",
+          "photo_url"
+        ],
+        "title": "EchoComparePhoto",
+        "description": "跨年对比中的一张照片（签名 URL 15 分钟有效）"
       },
       "EchoDismissOut": {
         "properties": {
@@ -10581,6 +11208,63 @@
             "type": "object",
             "title": "Trace",
             "description": "命中字段/事件/标签解释，RET-016"
+          },
+          "evidence_id": {
+            "type": "string",
+            "title": "Evidence Id",
+            "description": "可回指原文的证据 id（message_id / entry_id）",
+            "default": ""
+          },
+          "channel": {
+            "type": "string",
+            "title": "Channel",
+            "description": "命中通道 dense/sparse/keyword/ledger/time",
+            "default": ""
+          },
+          "snippet": {
+            "type": "string",
+            "title": "Snippet",
+            "description": "原文片段，供 SSE final 回指",
+            "default": ""
+          },
+          "cite_as": {
+            "type": "string",
+            "title": "Cite As",
+            "description": "原文列 S1../摘要列 W1..",
+            "default": ""
+          },
+          "source_kind": {
+            "type": "string",
+            "title": "Source Kind",
+            "description": "original=原文列 / summary=摘要列",
+            "default": "original"
+          },
+          "entry_id": {
+            "type": "string",
+            "title": "Entry Id",
+            "description": "canonical memory entry id（m_<12hex>）",
+            "default": ""
+          },
+          "column": {
+            "type": "string",
+            "title": "Column",
+            "description": "所属列：S=原文 / W=摘要",
+            "default": "S"
+          },
+          "rrf_score": {
+            "type": "number",
+            "title": "Rrf Score",
+            "default": 0.0
+          },
+          "rrf_rank": {
+            "type": "integer",
+            "title": "Rrf Rank",
+            "default": 0
+          },
+          "time_weight": {
+            "type": "number",
+            "title": "Time Weight",
+            "default": 1.0
           }
         },
         "type": "object",
@@ -10702,6 +11386,78 @@
             "title": "Offset",
             "description": "跳过排序结果的前 N 条（0=第一页）",
             "default": 0
+          },
+          "alternates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Alternates",
+            "description": "查询改写；每个 alternate 独立一票，最多 6 个"
+          },
+          "layers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Layers",
+            "description": "召回层：narrative=原文列 S / fact_claim=摘要列 W"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "evidence",
+              "overview",
+              "person",
+              "time"
+            ],
+            "title": "Mode",
+            "default": "evidence"
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "event_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event From"
+          },
+          "event_to": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event To"
+          },
+          "sensitivity_mode": {
+            "type": "string",
+            "enum": [
+              "observation",
+              "enforced"
+            ],
+            "title": "Sensitivity Mode",
+            "default": "enforced"
           }
         },
         "type": "object",
@@ -10746,7 +11502,7 @@
           "has_more": {
             "type": "boolean",
             "title": "Has More",
-            "description": "true = 本次取数窗口被占满，后面**可能**还有（再取会把 offset 加上本页条数）；false = 已到候选池末尾",
+            "description": "true = 本次取数窗口被占满，后面可能还有；false = 已到候选池末尾",
             "default": false
           },
           "latency_ms": {
@@ -10756,6 +11512,89 @@
           "degraded": {
             "type": "boolean",
             "title": "Degraded",
+            "default": false
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "grounded",
+              "partial",
+              "empty",
+              "degraded",
+              "unavailable"
+            ],
+            "title": "Status",
+            "default": "grounded"
+          },
+          "gap": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Gap"
+          },
+          "gaps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Gaps",
+            "description": "gap 的兼容别名（shared 契约名）"
+          },
+          "clarify": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clarify",
+            "description": "歧义查询的澄清问句（非硬猜/非空结果）"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          },
+          "summaries": {
+            "items": {
+              "$ref": "#/components/schemas/SearchHit"
+            },
+            "type": "array",
+            "title": "Summaries",
+            "description": "摘要列 W1..（独立排序截断）"
+          },
+          "layers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Layers"
+          },
+          "trace": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Trace"
+          },
+          "relaxed": {
+            "type": "boolean",
+            "title": "Relaxed",
+            "default": false
+          },
+          "event_hit_count": {
+            "type": "integer",
+            "title": "Event Hit Count",
+            "default": 0
+          },
+          "sensitive_filtered": {
+            "type": "boolean",
+            "title": "Sensitive Filtered",
+            "description": "T32 敏感观察期是否过滤了敏感层",
             "default": false
           }
         },

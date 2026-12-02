@@ -34,6 +34,8 @@ CPython 的函数全局查找走**函数定义模块的 `__dict__`**，因此「
   2. `_index_content`（patch 目标）+ `_index_after_commit`（调用方）→ 同留本文件；
   3. `_resolve_handler` 用 `globals().get(name)` 解析处理器名，其 globals 必须就是本模块，
      故 `CONTENT_HANDLERS` / `register_content_handler` / 三个注册调用随其留驻；
+     D1 新增 `_resolve_file_kind_handler` 同理——七个文件 handler 的 re-export
+     与注册也必须留在本模块（漏 re-export = globals().get 查不到 = 静默不抽正文）；
   4. `process_content` 调 `_resolve_handler` + `_index_after_commit`，且自身是 RQ pickle 路径
      （`app/workers/worker.py: app.services.pipeline.process_content`）→ 留驻。
 剩余物理下限 ≈ 440 行，其中 `process_content` 单函数 222 行（六阶段编排，拆它即改逻辑）。
@@ -54,6 +56,34 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.db.models import Content
 from app.db.session import SessionLocal
+
+# D1（2026-11-27）多类型文件 handler：**必须 re-export 到本模块顶层**。
+# `_resolve_file_kind_handler` 用本模块 globals().get(name) 解析（与 CONTENT_HANDLERS
+# 同款 monkeypatch 语义），只写在别处 import 而不在此处列名 = 静默不执行、
+# 抽不出正文也不入检索。测试用 AST 断言这七个名字与下方注册一一对应。
+from app.services.file_handlers import (  # noqa: F401
+    handle_audio,
+    handle_image,
+    handle_office,
+    handle_pdf,
+    handle_text_file,
+    handle_video,
+    handle_zip,
+)
+from app.services.file_kind_registry import (
+    FILE_KIND_HANDLERS,
+    file_kind_key,
+    register_file_kind_handler,
+)
+from app.services.file_kinds import (  # noqa: F401
+    KIND_AUDIO,
+    KIND_IMAGE,
+    KIND_OFFICE,
+    KIND_PDF,
+    KIND_TEXT,
+    KIND_VIDEO,
+    KIND_ZIP,
+)
 
 # 波D ①（2026-09-10）re-export：搬迁到卫星模块的符号在此回引，保持
 # `app.services.pipeline.<name>` 既有导入路径可用（monkeypatch 目标 / RQ pickle 路径 /
@@ -101,8 +131,8 @@ def _get_classifier():
 
 def _index_content(db: Session, content: Content, text: str | None = None) -> None:
     """内容入向量库（B2：dense+sparse 索引进 yishu_contents）"""
-    from app.services.embedding import encode_dense, encode_sparse
-    from app.services.vector_store import get_store
+    from app.infra.embedding import encode_dense_sparse
+    from app.infra.vector_store import get_store
 
     payload_text = text or content.text
     if not payload_text:
@@ -118,8 +148,10 @@ def _index_content(db: Session, content: Content, text: str | None = None) -> No
             content.content_type,
         )
         return
-    dense = encode_dense([payload_text])[0]
-    sparse = encode_sparse([payload_text])[0]
+    # 2026-11-29：一次前向同时出 dense 与 sparse（此前是两次独立调用，
+    # 同一句文本被 tokenize+forward 两遍，实测占单条管线的 93%）。
+    dense, sparse = encode_dense_sparse([payload_text])
+    dense, sparse = dense[0], sparse[0]
     store = get_store()
     # 审查 CRITICAL 修复：taken_at 转 epoch 秒（int）落 payload，与 _to_filter 的
     # Range 数值过滤一致——此前存 ISO 字符串导致时间过滤在生产库静默不命中。
@@ -184,7 +216,7 @@ def _process_text(db: Session, content: Content) -> None:
 def _process_voice(db: Session, content: Content) -> str:
     """语音主步骤：先完成转写；本地情绪由独立低优先级任务增强。"""
 
-    from app.services.external.asr import (
+    from app.infra.asr import (
         EMOTION_ACTION_THRESHOLD,
         AsrError,
         should_enhance_with_local_emotion,
@@ -274,6 +306,17 @@ register_content_handler("text", _process_text)
 register_content_handler("voice", _process_voice)
 register_content_handler("photo", _process_photo)
 
+# D1 文件类型注册表与 content_type 注册表**物理隔离**：
+# file_kind 的 "text"/"image" 不能复用上面的 key（前者会撞 _process_text、
+# 后者与 photo 语义分裂）。带前缀的独立 dict 让两类分发互不干扰。
+register_file_kind_handler(KIND_PDF, handle_pdf)
+register_file_kind_handler(KIND_OFFICE, handle_office)
+register_file_kind_handler(KIND_IMAGE, handle_image)
+register_file_kind_handler(KIND_AUDIO, handle_audio)
+register_file_kind_handler(KIND_VIDEO, handle_video)
+register_file_kind_handler(KIND_ZIP, handle_zip)
+register_file_kind_handler(KIND_TEXT, handle_text_file)
+
 
 def _resolve_handler(content_type: str) -> Callable[..., Any] | None:
     """按内容类型取当前处理器（模块属性解析：monkeypatch/替换后取到最新实现）"""
@@ -281,6 +324,17 @@ def _resolve_handler(content_type: str) -> Callable[..., Any] | None:
     if not name:
         return None
     return globals().get(name)
+
+
+def _resolve_file_kind_handler(kind: str | None) -> Callable[..., Any] | None:
+    """按 file_kind 取处理器（独立分发表 + pipeline globals()，先于 content_type）。"""
+    if not kind:
+        return None
+    name = FILE_KIND_HANDLERS.get(file_kind_key(kind))
+    if not name:
+        return None
+    target = globals().get(name)
+    return target if callable(target) else None
 
 
 def _resolve_photo_local(content: Content) -> tuple[str | None, Path | None]:
@@ -341,8 +395,8 @@ def _index_after_commit(db: Session, content: Content) -> None:
     if content.content_type != "photo":
         return
     try:
+        from app.infra.vector_store import get_store
         from app.services.image_tower import encode_image_vector
-        from app.services.vector_store import get_store
 
         # R-4：图片向量统一走图片塔适配层（默认 bge_caption，与改动前等价）；
         # vision 后端需要图片本体，这里按 cos_key 回源（拿不到则降级用 caption 嵌入）。
@@ -398,9 +452,29 @@ def process_content(content_id: str, _inner=None) -> dict:
     timeout_s = settings.pipeline_hard_timeout_s
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pc-guard")
     try:
+        # 2026-11-29 埋点（队列吞吐排查）：把每个 job 的 pid 与总耗时打进日志。
+        # RQ 3 每 job fork 一个 work horse ⇒ 同一 worker 名下的 pid 会逐条变化，
+        # 且新 pid 里 BGE-M3 的 lru_cache 是空的（见 app/infra/embedding.get_model）。
+        # 这条日志与 embedding 的"加载完成 pid=… 耗时=…"配对，即可量化
+        # 「每条任务有多少时间是纯模型加载」。
+        import os as _os
+        import time as _time
+
+        _t0 = _time.perf_counter()
+        logger.info(
+            "JOB_START content=%s pid=%s timeout=%ss", content_id, _os.getpid(), timeout_s
+        )
         future = executor.submit(impl, content_id)
         try:
-            return future.result(timeout=timeout_s)
+            result = future.result(timeout=timeout_s)
+            logger.info(
+                "JOB_END content=%s pid=%s 耗时=%.2fs status=%s",
+                content_id,
+                _os.getpid(),
+                _time.perf_counter() - _t0,
+                (result or {}).get("status") if isinstance(result, dict) else "?",
+            )
+            return result
         except FuturesTimeoutError:
             logger.error(
                 "process_content %s 硬超时（%ss）——job 置 failed + retryable，"
@@ -435,7 +509,7 @@ def process_content(content_id: str, _inner=None) -> dict:
 
 def _process_content_impl(content_id: str) -> dict:
     """process_content 的实现体（由应用层硬超时守护调用；勿直接注册为 RQ 任务）"""
-    from app.services.external.asr import AsrError
+    from app.infra.asr import AsrError
 
     # 边界校验：content_id 必须是合法 uuid（worker 队列可能收到脏 id），
     # 否则后续 select/db.get 会抛 PG InvalidTextRepresentation（PR#1 回归修复）
@@ -460,14 +534,24 @@ def _process_content_impl(content_id: str) -> dict:
         db.commit()
 
         processed = []
-        handler = _resolve_handler(content.content_type)
+        # D1（2026-11-27）：file_kind 分发表**优先于** content_type 表。
+        # 新上传把 file_kind 写在独立列；旧记录该列为 NULL → 完全保持旧分发语义。
+        # 不复用 content_type 做 key：file_kind="text" 不能命中 _process_text。
+        file_kind = getattr(content, "file_kind", None)
+        handler = _resolve_file_kind_handler(file_kind)
+        if handler is None:
+            handler = _resolve_handler(content.content_type)
         processing_outcome = None
         if handler:
             # 阶段 1：处理器（SAVEPOINT 失败隔离——处理器部分 DB 变更失败仅回滚
             # 到本保存点，由外层统一回写 failed / re-raise，不外泄部分写入）
             with db.begin_nested():
                 processing_outcome = handler(db, content)
-            processed.append(content.content_type)
+                # 文件正文由 handler 写入 text；分类沿用既有 SetFit 路径，
+                # 让文件与文字/语音走同一套内容标记与检索管线。
+                if file_kind and (content.text or "").strip():
+                    _classify_content(db, content, content.text)
+            processed.append(file_kind or content.content_type)
 
         # 空白语音不形成记忆事件；端侧 L0/L1 真值后，云侧只跑 L2/L3 候选。
         # F3/R5-3：聚合从 process_content 拆出为独立 per-user RQ 任务——
@@ -528,7 +612,10 @@ def _process_content_impl(content_id: str) -> dict:
         # enqueue_unique 同 content 键去重，双投安全）。空白语音（no_speech）无文本不打标。
         # 失败语义：入队失败仅 log + processed 标记，不否定主内容 done（打标是增强项）。
         tags_job_status = None
-        if content.content_type in ("text", "voice") and processing_outcome != "no_speech":
+        if (
+            content.content_type in ("text", "voice")
+            or (file_kind and (content.text or "").strip())
+        ) and processing_outcome != "no_speech":
             try:
                 from app.core.queue import DEFAULT_JOB_TIMEOUT, QUEUE_LOW, enqueue_unique
 

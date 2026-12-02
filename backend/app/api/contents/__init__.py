@@ -52,9 +52,14 @@ from app.core.queue import (
 )
 from app.db.models import Content, User
 from app.db.session import get_db
+from app.infra.memory import get_memory_port
+from app.ports.memory import MemoryPort
 from app.schemas.common import ApiResponse, Page
 from app.schemas.content import (
     TRASH_RETENTION_DAYS,
+    BatchImportItemResult,
+    BatchImportRequest,
+    BatchImportResult,
     ContentCreate,
     ContentDeleteOut,
     ContentOut,
@@ -234,10 +239,78 @@ def upload_photo(
     return ApiResponse(data=_to_out(record))
 
 
+@router.post("/batch", response_model=ApiResponse[BatchImportResult])
+def batch_import_contents(
+    req: BatchImportRequest,
+    db: Session = Depends(get_db),
+    memory: MemoryPort = Depends(get_memory_port),
+    user: User = Depends(get_current_user),
+):
+    """历史批量入库（功能清单第 11 项 · 非备份恢复导入）。
+
+    与 POST /import（第 16 项六段 JSON 备份恢复）是两回事：本端点收内容元数据
+    列表，逐条复用 create_content 的幂等/护栏/去重/入队逻辑（不造第二套），
+    全批落库后跑一次 L0–L3 full 聚合。
+
+    - 单条失败（重复/敏感/非法）只记入结果，不中断整批
+    - client_generated_id 幂等：已存在的条目计 skipped，不重复入库
+    - run_aggregation=false 便于分批导入后手动触发一次聚合
+    """
+    items: list[BatchImportItemResult] = []
+    created = skipped = failed = 0
+
+    for index, item in enumerate(req.items):
+        try:
+            existing = None
+            if item.client_generated_id:
+                existing = find_alive_content_by_cgid(db, user.id, item.client_generated_id)
+            response = create_content(item, db, memory, user)
+            data = response.data or {}
+            content_id = str(data.get("id") or "")
+            if existing is not None and content_id == str(existing.id):
+                skipped += 1
+            else:
+                created += 1
+            items.append(BatchImportItemResult(
+                index=index,
+                client_generated_id=item.client_generated_id,
+                ok=True,
+                content_id=content_id,
+            ))
+        except ApiError as exc:
+            failed += 1
+            items.append(BatchImportItemResult(
+                index=index,
+                client_generated_id=item.client_generated_id,
+                ok=False,
+                error=exc.message,
+            ))
+
+    aggregation = None
+    if req.run_aggregation and created > 0:
+        try:
+            from app.services.events.aggregate import aggregate_user
+
+            aggregation = aggregate_user(db, str(user.id), mode="full")
+        except Exception as exc:  # noqa: BLE001 —— 聚合失败不否定已入库内容
+            logger.warning("batch aggregation failed user=%s: %s", user.id, exc, exc_info=True)
+            aggregation = {"status": "failed", "error": type(exc).__name__}
+
+    return ApiResponse(data=BatchImportResult(
+        total=len(req.items),
+        created=created,
+        skipped=skipped,
+        failed=failed,
+        items=items,
+        aggregation=aggregation,
+    ))
+
+
 @router.post("", response_model=ApiResponse[ContentOut])
 def create_content(
     req: ContentCreate,
     db: Session = Depends(get_db),
+    memory: MemoryPort = Depends(get_memory_port),
     user: User = Depends(get_current_user),
 ):
     """内容入库：POST → contents 表 → 异步 AI 管线（RQ）→ 状态回写（API-002/API-016）"""
@@ -388,21 +461,21 @@ def create_content(
     # 异常绝不影响内容主产物（与 shadow 写失败降级语义一致）。
     if (record.text or "").strip():
         try:
-            from app.domain.memory.ledger import MemoryWritePort
-            result = MemoryWritePort.from_env().write(
-                db,
-                user_id=str(user.id),
+            receipt = memory.write(
+                str(user.id),
                 text=record.text,
-                evidence=[{"type": "content", "id": str(record.id)}],
+                evidence=({"type": "content", "id": str(record.id)},),
                 idempotency_key=f"content:{record.id}",
                 summary=(record.text or "")[:120],
                 kind="episode",
             )
             # write() 内部只 flush 不 commit；不提交会随 get_db 关闭回滚 ⇒ 新表永远空。
             db.commit()
-            if result.shadow_failed:
+            # 影子写降级已编码在 receipt.reason（shadow_write_failed:... /
+            # shadow_store_missing），无需把 domain 的 shadow_failed 布尔泄漏到契约。
+            if receipt.reason.startswith("shadow"):
                 logger.warning("B5 shadow write degraded for content=%s: %s",
-                               record.id, result.receipt.reason)
+                               record.id, receipt.reason)
         except Exception:  # noqa: BLE001 —— 记忆写入是附加层，失败不得回滚内容
             db.rollback()
             logger.warning("B5 memory dual-write failed for content=%s", record.id, exc_info=True)
@@ -650,7 +723,18 @@ from app.api.contents.agent import (  # noqa: E402, F401 —— W1 记忆镜像�
     create_content_for_agent,  # noqa: E402, F401
     delete_content_for_agent_by_cgid,  # noqa: E402, F401
 )
+from app.api.contents.agent_favorites import (  # noqa: E402, F401 —— #50 App 收藏检索
+    agent_search_favorites,  # noqa: E402, F401
+)
+from app.api.contents.agent_file import (  # noqa: E402, F401 —— T2 服务间端点
+    agent_create_collection,
+    agent_delete_collection,
+    agent_export_markdown,
+    agent_find_file,
+    agent_link_collection_memory,
+)
 from app.api.contents.favorites import favorites_router  # noqa: E402, F401
+from app.api.contents.file_upload import upload_file  # noqa: E402, F401 —— D1 多类型收件
 from app.api.contents.profile_sensitive import profile_sensitive_router  # noqa: E402, F401
 from app.api.contents.trash import trash_router  # noqa: E402, F401
 from app.api.contents.waveform import get_content_waveform  # noqa: E402, F401

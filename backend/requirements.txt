@@ -39,6 +39,9 @@ pyarrow<26               # 上限必须钉（2026-10-10 CI 实测）：pyarrow 2
 funasr-onnx>=0.4.2       # SenseVoiceSmall 本地 CPU 情绪识别
 modelscope>=1.20         # SenseVoiceSmall-ONNX 模型下载与缓存
 imageio-ffmpeg>=0.6      # M4A/MP3/AAC 等统一解码为 16kHz 单声道
+# D1 §314 PDF 首页缩略图（Pymupdf）；pypi.org 拉 64MB wheel 会超时，
+# 装不上时须换镜像源：pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
+PyMuPDF>=1.24             # PDF 首页渲染 PNG；未装时降级为浏览器原生 PDF 预览
 
 # --- 可观测（决策 #12：Sentry 云版）---
 sentry-sdk[fastapi]>=2.13
@@ -47,6 +50,13 @@ sentry-sdk[fastapi]>=2.13
 # 产品部标注表 → 真值 JSON（scripts/convert_truth_xlsx.py + 其单测）。
 # 本服务运行时不 import 它，只在这两个脚本里用。
 openpyxl>=3.1
+
+# --- 多类型文件收件正文抽取（D1 差距 6/7：CID 中文 PDF / OOXML 精度）---
+# 生产路径按需加载；缺失时 file_extract.py 手写 BT/ET + ElementTree 降级，
+# 但家庭场景的中文 PDF（CID/ToUnicode）与 xlsx 日期、pptx 备注必须有真库。
+pypdf>=5.0
+python-docx>=1.1
+python-pptx>=1.0
 
 # --- RAG（B2：Qdrant + BGE-M3，M1 Part 2）---
 qdrant-client>=1.19

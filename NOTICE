@@ -5,18 +5,28 @@ This product includes software and text derived from Linger
 (https://github.com/simplexai-labs/linger), commit 6663e21a4f07004def7591b1e07e4725c5c73e60,
 Copyright SIMPLEX AI TECHNOLOGIES PTE. LTD., licensed under the Apache License, Version 2.0.
 
-Derived files (ported or adapted) in this repository:
+Linger upstream source is vendored at `agent/vendor/linger-upstream/` for
+reference only; it is not a runtime dependency.
 
-  agent/src/agentv3/memory/ledger.py            <- apps/node-services/src/memory/apply.ts
-  agent/src/agentv3/agents/librarian.py         <- apps/node-services/src/memory/README.md
-  agent/src/agentv3/agents/sculptor.py          <- apps/node-services/src/memory-agent.ts
-                                                   apps/node-services/src/llm-wiki/wiki-candidate-validation.ts
-  agent/src/agentv3/memory/projection.py        <- apps/node-services/docs/wiki-and-memory.md
-  agent/src/agentv3/prompts/sculptor.md         <- apps/node-services/prompts/memory-agent/principles.md
+No Linger-derived runtime port remains in the current worktree. Former harness
+adaptations (deleted from the worktree, still reachable in Git history) were:
 
-Modifications to those files are copyright the YiShu GuangHua authors and are
-likewise licensed under the Apache License, Version 2.0. The full license text is
+  agent/src/memory/ledger.py             <- apps/node-services/src/memory/apply.ts
+  agent/src/agents/librarian.py          <- apps/node-services/src/memory/README.md
+  agent/src/agents/sculptor.py           <- apps/node-services/src/memory-agent.ts
+                                             apps/node-services/src/llm-wiki/wiki-candidate-validation.ts
+  agent/src/memory/projection.py         <- apps/node-services/docs/wiki-and-memory.md
+  agent/src/prompts/sculptor.md          <- apps/node-services/prompts/memory-agent/principles.md
+
+Modifications to those former files are copyright the YiShu GuangHua authors and
+were licensed under the Apache License, Version 2.0. The full license text is
 available at http://www.apache.org/licenses/LICENSE-2.0
 
-Registration and reuse policy: docs/agent-v3/LINGER复用登记.md
+The memory fact-extraction and search prompts adapted by Linger originate from
+Hindsight (https://github.com/vectorize-io/hindsight), Copyright Vectorize AI,
+licensed under the MIT License. See `agent/vendor/linger-upstream/NOTICE` §3 for
+the adapted file list. This attribution is retained in accordance with the
+upstream license terms.
+
+Registration and reuse policy: docs/harness/目标Harness设计_v2.md §10
 Upstream pin and per-file status: agent/docs/upstream/linger.json

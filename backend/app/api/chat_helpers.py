@@ -6,27 +6,107 @@ these functions do not depend on the router or FastAPI request state.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.rules.crisis import t2_reply, t3_reply
+from app.api.rules.persona import relationship_note
 from app.core.errors import ERR_CHAT_003, ApiError
-from app.db.models import ChatMessage, UserAIPersona
-from app.domain.crisis.record import SqlCrisisPort
-from app.domain.crisis.scan import CrisisSignal, t2_reply, t3_reply
-from app.domain.persona import relationship_note, snapshot_from_row
+from app.db.models import ChatMessage
+from app.domain.persona import service as persona_service
+from app.domain.persona.cards import resolve_persona_card
+from app.domain.profile.emotion_trend import EmotionSample, compute_emotion_trend
+from app.ports.crisis import CrisisPort, CrisisSignal
+from app.ports.persona import PersonaPort
 from app.schemas.chat import ChatReplyOut
 
+logger = logging.getLogger("yishu.api.chat")
 
-def _persona_payload(db: Session, user_id: str) -> dict[str, object]:
-    """Read one snapshot; the Agent receives prose, never the 0/1/2 positions."""
-    row = db.get(UserAIPersona, user_id)
-    snapshot = snapshot_from_row(user_id, row)
+
+def _recent_emotion_text(db: Session, user_id: str) -> str:
+    """近 7 天情绪趋势（功能清单第 5 项 A）：L3 查 contents，纯函数在 domain 聚合。
+
+    查询失败/无数据一律返回空串——趋势是增益信息，不能因它中断聊天。
+    只在 unverified/图片/非语音之外的 voice 内容上取声学情绪标签。
+
+    2026-11-29 从 ``chat.py`` 搬入（该模块已到 filesize 棘轮阈值附近，
+    本次动态提示层又加了 21 行接线，正是一步之差越线）。纯读函数，无路由状态。
+    """
+    try:
+        from app.db.models import Content
+
+        rows = (
+            db.query(Content)
+            .filter(Content.user_id == user_id, Content.emotion.isnot(None))
+            .order_by(Content.taken_at.desc())
+            .limit(200)
+            .all()
+        )
+        samples = []
+        for c in rows:
+            emo = c.emotion or {}
+            label = emo.get("emotion") or ""
+            conf = emo.get("confidence") or 0
+            if not label or not c.taken_at:
+                continue
+            samples.append(EmotionSample(c.taken_at, label, float(conf), str(c.id)))
+        trend = compute_emotion_trend(samples, today=datetime.now(UTC).date())
+        return trend.text if trend.state == "ok" else ""
+    except Exception:  # noqa: BLE001 —— 增益信息不得中断聊天
+        logger.warning("emotion trend projection failed user=%s", user_id, exc_info=True)
+        return ""
+
+
+def _persona_with_digest(db: Session, user_id: str, persona: dict) -> dict:
+    """Append the ≤600-char profile projection (domain-owned, T27 layering fix).
+
+    Consent gate, projection and persona assembly all live in
+    ``persona_service.attach_profile_digest_for_user``; L3 supplies the session
+    and the optional emotion trend text (2026-11-25, 功能清单第 5 项 A).
+    Ungranted users get an explicit ``unavailable`` state, never the profile text.
+    """
+    return persona_service.attach_profile_digest_for_user(
+        db, persona, user_id, _recent_emotion_text(db, user_id)
+    )
+
+
+def _resolve_role(role_id: str | None) -> tuple[str, str]:
+    """解析 (role_id, 人设段)：**两者永远来自同一张卡**。
+
+    未知/空 id 整卡回落默认卡（标识 + 人设一起换），避免冲突身份。
+    七张卡（六张现有 + 忆光）的单一真源在 ``domain.persona.cards``。
+    """
+    card = resolve_persona_card(role_id)
+    return card.role_id, card.persona_prompt.strip()
+
+
+def _role_card_text(role_id: str | None) -> str:
+    """兼容旧调用方：只取人设段；真源是 `_resolve_role`。"""
+    return _resolve_role(role_id)[1]
+
+
+def _persona_payload(port: PersonaPort, user_id: str) -> dict[str, object]:
+    """Read one snapshot via L2 port and split prompt view from audit meta.
+
+    设计 v2 §5.4（类型级防泄漏）：
+      * ``prompt_view`` 只有 display_name / persona_prompt 两个键 —— 模型可见的唯一形状；
+      * ``audit_meta`` 含 role_id / version —— 只走 agent 侧 ctx.extra 与审计日志；
+      * 切卡 = 整块替换人格片，旧人设不累积；relationship_note 仍由 choices 独立渲染。
+
+    ``role_id`` 仍对 UI 可见（快照本身），但**不再作为 prompt 字段下发**。
+    """
+    snapshot = port.snapshot(user_id)
+    card = resolve_persona_card(snapshot.role_id)
+    view = card.to_prompt_view()
+    audit = card.to_audit_meta()
     return {
-        "role_id": snapshot.role_id,
+        "prompt_view": view.as_dict(),
+        "audit_meta": {"role_id": audit.role_id, "version": audit.version},
         "relationship_note": relationship_note(snapshot.choices),
-        "version": snapshot.version,
     }
 
 
@@ -67,6 +147,7 @@ def _crisis_reply(
     user_id: str,
     conversation_id: str,
     signal: CrisisSignal,
+    crisis_port: CrisisPort | None = None,
 ) -> ChatMessage:
     """T2/T3 short circuit: fixed script, zero LLM, one audited row.
 
@@ -74,7 +155,12 @@ def _crisis_reply(
     never block the safety reply or pretend the AI contacted anyone.
     """
     reply = t3_reply() if signal.level == "t3" else t2_reply()
-    SqlCrisisPort(db).record(user_id, signal)
+    # 优先用 L3 注入的 port；helper 单测未注入时回退到默认适配器（保持向后兼容）
+    if crisis_port is None:
+        from app.infra.crisis import DbCrisisAdapter
+
+        crisis_port = DbCrisisAdapter(db)
+    crisis_port.record(user_id, signal)
     row = ChatMessage(
         user_id=user_id,
         conversation_id=conversation_id,
@@ -129,21 +215,101 @@ _SSE_INTERNAL_MESSAGE = "服务器内部错误，请稍后重试"
 _KEEPALIVE_INTERVAL_S = 5.0
 
 
-def _resolve_conversation_id(db: Session, user_id: str, requested: str | None) -> str:
-    """缺省新建会话；显式传入时必须是**本人已有**的会话，否则 404（IDOR 防护）。"""
-    if not requested:
-        return str(uuid.uuid4())
+# 播种用的历史上限：条数与总字数双限，避免把一整年的对话塞进一次请求
+_SEED_HISTORY_MAX_ITEMS = 40
+_SEED_HISTORY_MAX_CHARS = 6000
+
+
+def _recent_history(
+    db: Session, user_id: str, conversation_id: str, *, exclude_id: str
+) -> list[dict]:
+    """取该会话最近若干条消息（时间正序），供 agent 在**图状态为空**时播种。
+
+    为什么要传：模型看到的历史在 agent 的 checkpoint 里，而业务表是另一份。
+    checkpoint 一丢（首轮 agent 挂了、DB 抖动降级成内存、运维清理），
+    界面上的历史还在、模型却失忆。业务表这份是最后一道兜底。
+
+    `exclude_id` 是本轮刚落库的那条用户消息——它会被当前请求单独送进去，
+    不排除就会在历史里再出现一次。
+    """
+    rows = db.execute(
+        select(ChatMessage.role, ChatMessage.content)
+        .where(
+            ChatMessage.user_id == user_id,
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.hidden.is_(False),
+            ChatMessage.id != exclude_id,
+        )
+        .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+        .limit(_SEED_HISTORY_MAX_ITEMS)
+    ).all()
+
+    out: list[dict] = []
+    used = 0
+    for role, content in reversed(rows):          # 取最近 N 条后翻回时间正序
+        text = (content or "").strip()
+        if not text:
+            continue
+        used += len(text)
+        if used > _SEED_HISTORY_MAX_CHARS:
+            break
+        out.append({"role": str(role), "content": text})
+    return out
+
+
+def _assert_owns_conversation(db: Session, user_id: str, conversation_id: str) -> str:
+    """**读**路径：这个会话必须是本人的，否则 404（不区分"不存在"与"无权"）。
+
+    与写路径分开是有原因的：单会话模型下写路径会把任何 id 归到主会话，
+    如果读路径也这么做，客户端查旧会话的历史会拿到主会话的内容——串档。
+    """
     try:
-        normalized = str(uuid.UUID(requested))
+        normalized = str(uuid.UUID(conversation_id))
     except (ValueError, AttributeError, TypeError) as exc:
-        # 与 deps.uuid4_str 同语义：畸形 ID 视同不存在（不暴露内部错误路径）
         raise ApiError(ERR_CHAT_003, "会话不存在", http=404) from exc
     exists = db.execute(
-        select(ChatMessage.id).where(
-            ChatMessage.user_id == user_id,
-            ChatMessage.conversation_id == normalized,
-        ).limit(1)
+        select(ChatMessage.id)
+        .where(ChatMessage.user_id == user_id, ChatMessage.conversation_id == normalized)
+        .limit(1)
     ).scalar_one_or_none()
     if exists is None:
         raise ApiError(ERR_CHAT_003, "会话不存在", http=404)
     return normalized
+
+
+def _primary_conversation_id(db: Session, user_id: str) -> str | None:
+    """该用户的**主会话**：最早那条消息所属的会话。
+
+    单会话模型里"主会话"就是唯一会话。历史数据里如果因为旧逻辑留下多段，
+    取最早的一段作主会话——它承载了这段关系最开始的那句话，后面的一切都往它上面接。
+    """
+    row = db.execute(
+        select(ChatMessage.conversation_id)
+        .where(ChatMessage.user_id == user_id)
+        .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+        .limit(1)
+    ).scalar_one_or_none()
+    return str(row) if row else None
+
+
+def _resolve_conversation_id(db: Session, user_id: str, requested: str | None) -> str:
+    """**写**路径：返回该用户唯一的那段会话，没有就新建。
+
+    2026-12-01 第二次修正（第一次改成了"续接最近一次"，方向仍然不对）
+    ------------------------------------------------------------------
+    产品模型是：**一个用户，一段会话，从第一天到第 N 天，永远同一条**。
+    不是"多段会话里挑最近一段"——那等于允许会话被切碎，切碎就会失忆。
+
+    所以这里不再看"最近"、也不再接受 `new_conversation`：
+      · 有主会话 → 永远返回它；
+      · 没有 → 用客户端给的 id（校验归属）新建，否则生成一个。
+
+    显式传 id 时的语义：**校验归属，但落点仍是主会话**。
+    客户端从旧版本带来的 id 不会报错，也不会把消息写进一段被冻结的旧会话。
+    """
+    if requested:
+        _assert_owns_conversation(db, user_id, requested)  # 他人/畸形 id 仍然 404
+    primary = _primary_conversation_id(db, user_id)
+    if primary:
+        return primary
+    return str(uuid.UUID(requested)) if requested else str(uuid.uuid4())

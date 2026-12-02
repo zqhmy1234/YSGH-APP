@@ -175,6 +175,11 @@ services:
       #   `.env` 里是 http://127.0.0.1:8300（宿主视角，拓扑 B 用），但容器内 127.0.0.1
       #   是它自己 ⇒ 照抄就又是一次「静默连不上」（与上面三个 URL 同一类坑）。
       AGENT_SERVICE_BASE_URL: http://agent:8300
+      # 2026-11-29（队列吞吐）：共享 embedding 服务。必须写**服务名**（同上一条的坑）。
+      # 空值时各进程自行加载 BGE-M3（≈1.2GB / 5~12s），且 RQ 每 job 换进程 ⇒
+      # 每条任务重载一次，实测吞吐 0.22 条/秒；配了它之后 worker 内存降到几十 MB、
+      # 模型只存在于 embedding 进程里，worker 数量才能线性扩。
+      EMBEDDING_SERVICE_URL: http://embedding:8020
     volumes: &app-volumes
       # 模型资产以只读挂载进入（不烘进镜像，避免镜像膨胀到数 GB）
       - ../backend/models:/app/models:ro
@@ -194,6 +199,35 @@ services:
     mem_limit: ${BACKEND_MEM_LIMIT:-6g}
 
   # ---------------------------------------------------------------------------
+  # 共享 embedding 服务（2026-11-29 新增）—— 解决「每个 RQ job 换一个进程 ⇒
+  #   每条任务重载一次 BGE-M3（≈1.2GB / 5~12s）」的吞吐塌陷。
+  #
+  #   背景：进程内单例（lru_cache）**天生不能跨进程共享**。RQ 3 的 Worker 每 job
+  #   fork/spawn 一个 work horse，子进程里的缓存永远是空的 ⇒ 模型加载成本被摊到
+  #   每条任务上。仓库里早有实现（app/services/embedding_server.py：单模型常驻 +
+  #   动态批处理 + LRU 向量缓存，实测 RSS 414MB），但一直没编进本文件、
+  #   EMBEDDING_SERVICE_URL 也没设，所以从未生效。
+  #
+  #   ⚠️ 必须把自身的 EMBEDDING_SERVICE_URL 置空：encode_dense/encode_sparse 在
+  #   客户端侧会读这个变量决定「走远端还是本地」，服务进程若带着非空值就会
+  #   **调用自己**（HTTP 打到自己 → 递归/超时）。故下面用 << 合并后显式覆盖为 ""。
+  #   不 publish 端口：仅供 compose 内网 backend/worker/preview 访问。
+  # ---------------------------------------------------------------------------
+  embedding:
+    profiles: ["app"]
+    image: yishu-backend:local
+    container_name: yishu-embedding
+    restart: unless-stopped
+    logging: *default-logging
+    env_file: *app-envfile
+    environment:
+      <<: *app-env
+      EMBEDDING_SERVICE_URL: ""   # 见上：非空会自调用
+    volumes: *app-volumes
+    command: ["python", "-m", "app.services.embedding_server", "--host", "0.0.0.0", "--port", "8020"]
+    mem_limit: ${EMBEDDING_MEM_LIMIT:-3g}
+
+  # ---------------------------------------------------------------------------
   # RQ worker（2026-09-28 新增）—— 拓扑 A 下的**必需**组件，原文件整个漏了
   #   没有它：管线只入队不消费 ⇒ 内容永远 processing、向量库永远为空、检索永远无结果，
   #   而且**不报错**（这是最容易误判成"代码坏了"的一类静默失效）。
@@ -209,7 +243,14 @@ services:
     restart: unless-stopped
     logging: *default-logging
     env_file: *app-envfile
-    environment: *app-env
+    environment:
+      <<: *app-env
+      # 2026-11-29：进程常驻以复用模型缓存。RQ 默认每 job fork 一个 work horse，
+      # 子进程内存全新 ⇒ 嵌入/分类的 lru_cache 永远为空，实测单条任务多付 ≈24s
+      # （重载 SetFit 底座）。SimpleWorker 在进程内执行，缓存才真正生效。
+      # 代价见 app/workers/worker.py::get_worker_class 的说明（无周期心跳、
+      # job 崩溃会带走 worker 进程 —— 由 restart: unless-stopped 兜底）。
+      YISHU_WORKER_CLASS: simple
     volumes: *app-volumes
     depends_on: *app-depends
     command: ["python", "-m", "app.workers.worker", "high", "low"]
@@ -264,3 +305,62 @@ services:
         condition: service_healthy
     # agent 是薄 API 层（无本地模型、无 torch），内存需求远低于 backend/worker
     mem_limit: ${AGENT_MEM_LIMIT:-768m}
+
+  # ---------------------------------------------------------------------------
+  # D1 预览派生层 · 转换 worker（2026-11-28 新增）—— 拓扑 A（profile=app）下启用
+  #
+  #   职责：共用 Redis 实例但只消费**独立 `preview` 队列**（不碰 high/low，避免抢走
+  #   面摊任务），把 Office 文档异步转成 PDF/HTML 派生件（产物按 sha256(内容+LibO 版本)
+  #   命名落对象存储）；失败降级"仅下载"。
+  #   镜像见 deploy/Dockerfile.preview；安全边界三层分工见 deploy/PREVIEW_DEPLOY.md。
+  #
+  #   🔴 三条部署铁律：
+  #   1. **不 publish 端口**：容器内没有 HTTP 服务与鉴权层，对外入口只有宿主
+  #      nginx → backend；Open 文档转换是高危面，任何直连都是越权。
+  #   2. **不挂模型卷**：转换 worker 不加载 BGE-M3/SetFit/SenseVoice，挂了纯浪费。
+  #   3. **不复用 *app-volumes**：那份 HuggingFace 缓存对 soffice 无意义。
+  #
+  #   env 结构**刻意照抄 worker**：preview 进程 import 同一份 backend 代码基线，
+  #   若某个 URL 不覆写就会拿 .env 的宿主形态 127.0.0.1 去连，而容器内 127.0.0.1
+  #   就是它自己 ⇒ 与 backend/agent 完全同类的"静默连不上"坑。故整段用 *app-env。
+  # ---------------------------------------------------------------------------
+  preview:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.preview
+    image: yishu-preview:local
+    container_name: yishu-preview
+    restart: unless-stopped
+    logging: *default-logging
+    env_file: *app-envfile
+    environment: *app-env
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    # 只读根 + 限容 tmpfs：LibO 把 user profile 写到 HOME=/tmp，随容器销毁；
+    # 转换临时文件也只落在 tmpfs，不写宿主盘（核算书 §4：60G 系统盘余量须保留）。
+    # 超过 512m 即转换失败 → 按设计降级"仅下载"，不会拖垮系统盘。
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    # 纵深防御：进程内不可提权、丢掉全部 Linux capability。
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # limits 是**护栏上限**不是预占：核算书 §2 常驻模型账 9–11G、§7 判据 used<12G；
+    # 既有容器护栏合计约 12.7g，故给转换层 2G 硬顶 + 2 核封顶 —— soffice 一旦失控
+    # 由 cgroup 掐断，绝不能抢走 backend/worker 的模型推理内存（16G 机器曾实测 OOM）。
+    # 用 deploy.resources.limits（Compose v2 会转成 cgroup 限制），不与 mem_limit 混用。
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+        reservations:
+          cpus: "0.25"
+          memory: 512M
+    command: ["python", "-m", "app.workers.preview_job"]

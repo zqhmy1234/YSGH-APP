@@ -363,7 +363,7 @@ def moderate(text: str) -> dict:
     修复（审查 MAJOR）：mock 模式原先无条件放行（fail-open），现规则命中即拦截。
     """
     # 第一级：规则预检（免费、确定性、所有模式生效；2026-08-20 升级为开源词库+两档）
-    from app.services.external.sensitive_words import check_sensitive
+    from app.infra.sensitive_words import check_sensitive
 
     rule = check_sensitive(text)
     if rule["action"] == "reject":

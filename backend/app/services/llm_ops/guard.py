@@ -91,7 +91,7 @@ class RuleDetector(SensitiveDetector):
         return True
 
     def detect(self, text: str) -> DetectionResult:
-        from app.services.external.sensitive_words import check_event_sensitive
+        from app.infra.sensitive_words import check_event_sensitive
 
         r = check_event_sensitive(text)
         return DetectionResult(
@@ -221,7 +221,7 @@ def reflow_violation_words(
             except Exception as exc:  # noqa: BLE001 —— 单词回流失败隔离（SAVEPOINT）
                 logger.warning("回流词写入失败 %r: %s", word, exc)
                 continue
-            from app.services.external.sensitive_words import add_violation_word
+            from app.infra.sensitive_words import add_violation_word
 
             # D10-5（2026-09-25）：**无 category** 的调用来自 moderate 违规词回流
             # ⇒ 进硬规则表（下一轮 check_sensitive 直接 reject，不必再调 LLM）；

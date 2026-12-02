@@ -1,7 +1,7 @@
 """类目路由模式（2026-11-25 实验）：默认 hard；off/soft 只放松 content_class。"""
 from __future__ import annotations
 
-from app.services.rag import _apply_class_soft_boost, _class_routing_mode
+from app.domain.search import _apply_class_soft_boost, _class_routing_mode
 
 
 def test_class_routing_mode_default_is_hard(monkeypatch):

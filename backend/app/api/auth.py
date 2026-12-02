@@ -12,7 +12,7 @@ jscode2session（优先 unionid、回退 openid）；未配置时 dev/test 走 m
 保持 501（不静默降级 mock 登录）。
 
 设备码登录（内测期临时通道 · 2026-09-21）：`ALLOW_DEVICE_LOGIN` 默认 false → 501 AUTH_014；
-内测期置 true 供 20 台设备自助建档，**上架前必须置回 false**（docs/决策台账.md §1.13）。
+内测期置 true 供 20 台设备自助建档，**上架前必须置回 false**（STATE.md §1.13）。
 """
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session

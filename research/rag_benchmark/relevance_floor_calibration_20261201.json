@@ -1,0 +1,93 @@
+{
+  "_meta": {
+    "note": "#16(b) 标定：不改代码，只用 RETRIEVAL_MIN_DENSE_SCORE / RETRIEVAL_MIN_SPARSE_SCORE 两个已有配置试不同相关性门槛，同时看正/负样本。",
+    "dataset": "truth_queries_50（43 条可测正样本 + 7 条负样本），语料 131 条，时钟冻结 2026-10-16T12:00:00+08:00",
+    "env": {
+      "mock_external_ai": true,
+      "rerank_enabled": false,
+      "answerability_reject_enabled": false,
+      "embedding": "bge-m3（经由本地 embedding 服务）"
+    },
+    "columns": {
+      "dense_floor": "retrieval_min_dense_score：稠密余弦地板，低于它且稀疏分也低于 sparse_floor 的命中被剔除",
+      "sparse_floor": "retrieval_min_sparse_score：稀疏（词法）分救援线",
+      "hit_rate@3": "正样本命中率（label 级相关，43 条）",
+      "negative_error_rate": "负样本返回非空的比例（7 条）",
+      "pos_empty_result": "正样本里被判空（用户搜不到任何东西）的条数"
+    },
+    "conclusion": "dense 地板 0.45~0.65 全部**不能**降低误召回（0.5714 不动，稀疏救援把 4 条误召回全救回），只把 hit_rate@3 从 0.9535 压到 0.8140；唯一把误召回压到 0 的组合（dense≥0.65 且 sparse≥0.30）让 hit_rate@3 掉到 0.6512（低于 0.70 门禁）并让 13/43 条正样本变成空结果。结论：不加门槛，保持默认 0/0.01。",
+    "generated_at": "2026-12-01"
+  },
+  "grid": [
+    {
+      "dense_floor": 0.0,
+      "sparse_floor": 0.01,
+      "hit_rate@3": 0.9535,
+      "negative_error_rate": 0.5714,
+      "neg_fp": 4,
+      "neg_n": 7,
+      "pos_n": 43,
+      "pos_empty_result": 0
+    },
+    {
+      "dense_floor": 0.45,
+      "sparse_floor": 0.01,
+      "hit_rate@3": 0.9302,
+      "negative_error_rate": 0.5714,
+      "neg_fp": 4,
+      "neg_n": 7,
+      "pos_n": 43,
+      "pos_empty_result": 1
+    },
+    {
+      "dense_floor": 0.55,
+      "sparse_floor": 0.01,
+      "hit_rate@3": 0.907,
+      "negative_error_rate": 0.5714,
+      "neg_fp": 4,
+      "neg_n": 7,
+      "pos_n": 43,
+      "pos_empty_result": 2
+    },
+    {
+      "dense_floor": 0.6,
+      "sparse_floor": 0.01,
+      "hit_rate@3": 0.8837,
+      "negative_error_rate": 0.5714,
+      "neg_fp": 4,
+      "neg_n": 7,
+      "pos_n": 43,
+      "pos_empty_result": 5
+    },
+    {
+      "dense_floor": 0.65,
+      "sparse_floor": 0.01,
+      "hit_rate@3": 0.8605,
+      "negative_error_rate": 0.5714,
+      "neg_fp": 4,
+      "neg_n": 7,
+      "pos_n": 43,
+      "pos_empty_result": 6
+    },
+    {
+      "dense_floor": 0.55,
+      "sparse_floor": 0.25,
+      "hit_rate@3": 0.907,
+      "negative_error_rate": 0.4286,
+      "neg_fp": 3,
+      "neg_n": 7,
+      "pos_n": 43,
+      "pos_empty_result": 2
+    },
+    {
+      "dense_floor": 0.65,
+      "sparse_floor": 0.3,
+      "hit_rate@3": 0.6977,
+      "negative_error_rate": 0.0,
+      "neg_fp": 0,
+      "neg_n": 7,
+      "pos_n": 43,
+      "pos_empty_result": 13
+    }
+  ]
+}

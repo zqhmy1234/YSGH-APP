@@ -9,7 +9,7 @@
 from datetime import UTC
 
 import pytest
-from app.services.vector_store import COLLECTION, VectorStore
+from app.infra.vector_store import COLLECTION, VectorStore
 from qdrant_client.http import models
 
 
@@ -189,7 +189,7 @@ def test_to_filter_unknown_key_raises():
     ⇒ 跨用户召回且无任何信号。现口径＝未知键 fail-closed（`UnknownFilterKey`），
     由 `tests/test_search_filters.py` 做完整契约覆盖。
     """
-    from app.services.search_filters import UnknownFilterKey
+    from app.infra.search_filters import UnknownFilterKey
 
     with pytest.raises(UnknownFilterKey):
         VectorStore._to_filter({"unknown_key": "x"})

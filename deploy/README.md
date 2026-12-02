@@ -149,7 +149,7 @@ python scripts/lessons.py add \
   --error "deploy/*.sh 在 Windows 开发机上执行报「未找到 docker compose」，而 PowerShell 里 docker compose version 正常" \
   --root-cause "本机 bash 为 GNU/Linux bash（WSL），PATH 与 Windows 进程隔离，看不到 docker.exe；报错文本与「未装 Docker」完全同形，误导排查方向"
 ```
-（登记动作归主窗——`docs/lessons.md` 不在 S1 卡白名单内。）
+（登记动作归主窗——`STATE.md` 不在 S1 卡白名单内。）
 
 ### 8.5 换行符（EOL）：`deploy/**` 文本必须 LF
 
@@ -157,7 +157,7 @@ python scripts/lessons.py add \
   `RUN apt-get update \<换行>` 这类续行若变成 `...\` + `\r`，构建器会把 `\r` 当作指令内容 → **构建失败**；
   systemd 与 psql 虽能容忍行尾 `\r`，但统一 LF 才能消除"本地能跑、上机怪"的一类歧义。
 - 本次已把 `deploy/` 下 **10 个文本文件全部归一为 LF** 并做全量复检（含 `Dockerfile.backend`）。
-- **复发风险（建议主窗处理）**：仓库 `.gitattributes` 只立了 `*.sh` / `*.py eol=lf`（决策台账 §4.8），
+- **复发风险（建议主窗处理）**：仓库 `.gitattributes` 只立了 `*.sh` / `*.py eol=lf`（STATE.md §4.8），
   **未覆盖** `*.service` / `Dockerfile*` / `*.yml` / `*.sql` / `*.template`。`.gitattributes` 不在 S1 卡白名单内，
   建议追加一行，使 Windows 侧编辑也无法把 CRLF 带进提交：
 

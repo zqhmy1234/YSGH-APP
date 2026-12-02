@@ -28,6 +28,11 @@ class PersonaChoiceQuestionOut(BaseModel):
     options: tuple[str, ...]
 
 
+# UI 展示用的三字段角色卡（persona_prompt 只进 prompt，不下发）。
+# ⚠️ 同步纪律：这里的 intro 是 ROLE_CARD_OPTIONS 中同名卡的 UI 短句；新增/改名/
+# 改性格时必须同步检查那张卡的 persona_prompt，避免用户看到的人格与 LLM 实际
+# 扮演的人格漂移。用普通注释而非 docstring——Pydantic 会把 docstring 写进
+# OpenAPI description，造成快照漂移。
 class RoleCardOptionOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -3,6 +3,12 @@
 Eight fixed sections, ≤600 chars total, three states. Read-only: this module
 never writes. The input is ``user_profile.dimensions`` (sparse JSON), never a
 live ORM row, so the projection can be unit-tested without a database.
+
+Emotion-curve note (T27 / 开发计划 §8 待明确 1): the product line "情绪进画像曲线"
+has no ``emotion_curve`` implementation anywhere in the codebase. Per the
+拍板 we degrade rather than fake it: emotion labels already live in the persona
+snapshot via the ``近期状态`` / ``mood`` dimension and are carried in this
+projection. No synthetic curve is produced here.
 """
 
 from __future__ import annotations
@@ -57,7 +63,12 @@ class ProfileDigestOut:
 
 
 def build_agent_digest(dimensions: dict | None, *, max_chars: int = DIGEST_MAX_CHARS) -> ProfileDigestOut:
-    """Build the projection; ``None`` is unavailable, thin data is insufficient."""
+    """Build the projection; ``None`` is unavailable, thin data is insufficient.
+
+    ``max_chars`` is clamped to :data:`DIGEST_MAX_CHARS`: the agent prompt
+    segment contract is a hard 600-character ceiling (J3-4), not a hint.
+    """
+    max_chars = max(1, min(int(max_chars), DIGEST_MAX_CHARS))
     if dimensions is None:
         return ProfileDigestOut(
             status="unavailable",
@@ -93,13 +104,40 @@ def build_agent_digest(dimensions: dict | None, *, max_chars: int = DIGEST_MAX_C
             continue
         text = "·" + "；".join(buckets[name])
         sections.append(DigestSectionOut(name=name, text=text[:SECTION_MAX_CHARS]))
+    sections = _fit_sections(sections, max_chars)
     rendered = "".join(f"{s.name}:{s.text}" for s in sections)
-    if len(rendered) > max_chars:
-        # Global trim, never per-section truncation that would hide a section.
-        scale = max_chars / max(1, len(rendered))
-        sections = [DigestSectionOut(name=s.name, text=s.text[: max(12, int(len(s.text) * scale))]) for s in sections]
-        rendered = "".join(f"{s.name}:{s.text}" for s in sections)
     return ProfileDigestOut(status="ok", sections=tuple(sections), text=rendered, chars=len(rendered))
+
+
+def _fit_sections(sections: list[DigestSectionOut], max_chars: int) -> list[DigestSectionOut]:
+    """Shrink deterministically until the rendered projection fits ``max_chars``.
+
+    Proportional first (keeps all sections visible and their relative weight),
+    then a longest-section-first pass.  This is needed because the 12-char
+    floor in the proportional step can itself exceed a tight budget.
+    """
+    fitting = list(sections)
+    rendered = "".join(f"{s.name}:{s.text}" for s in fitting)
+    if len(rendered) <= max_chars:
+        return fitting
+    scale = max_chars / max(1, len(rendered))
+    fitting = [DigestSectionOut(name=s.name, text=s.text[: max(12, int(len(s.text) * scale))]) for s in fitting]
+    while True:
+        rendered = "".join(f"{s.name}:{s.text}" for s in fitting)
+        if len(rendered) <= max_chars:
+            return fitting
+        textful = [i for i, s in enumerate(fitting) if s.text]
+        if textful:
+            idx = max(textful, key=lambda i: len(fitting[i].text))
+            fitting[idx] = DigestSectionOut(
+                name=fitting[idx].name, text=fitting[idx].text[:-1]
+            )
+        elif len(fitting) > 1:
+            # Only labels remain: drop whole sections rather than mangle a name.
+            fitting.pop()
+        else:
+            # A single label still cannot fit; truncate the label itself.
+            fitting[0] = DigestSectionOut(name=fitting[0].name[: max(0, max_chars - 1)], text="")
 
 
 def _render_value(value: object) -> str:

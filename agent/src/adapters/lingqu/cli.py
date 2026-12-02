@@ -1,4 +1,4 @@
-"""``python -m adapters.lingqu.cli`` — operator commands.
+"""``PYTHONPATH=src .venv/bin/python -m adapters.lingqu.cli`` — operator commands.
 
 All output is JSON or plain text without secrets. ``probe`` and ``doctor`` are
 the two commands that can touch the network; the rest are local.
