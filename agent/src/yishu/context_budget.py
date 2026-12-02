@@ -337,9 +337,10 @@ def fit_chat_context(
             )
             candidate_input += system_tokens - candidate_tokens["system"]
             candidate_tokens["system"] = system_tokens
-            # Only apply compaction if it actually reduces size (or satisfies the ceiling),
-            # so adding the omission notice cannot push a non-blocking payload across blocking.
-            if candidate_input < before or candidate_input <= trim_ceiling:
+            # In three-tier mode, only apply compaction if it reduces size (or satisfies
+            # the ceiling), so adding the omission notice cannot push a non-blocking
+            # payload across blocking. Legacy C-06 paths keep unconditional trimming.
+            if not thresholds.tiered or candidate_input < before or candidate_input <= trim_ceiling:
                 messages = candidate_messages
                 tokens = candidate_tokens
                 input_tokens = candidate_input

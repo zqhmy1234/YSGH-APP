@@ -821,11 +821,48 @@ def test_c07_tiered_budget_preserves_checkpoint_and_tool_pairing_on_error_and_bl
     assert "省略了" in retry_wires[0][0]["content"]
     assert any(item["role"] == "tool" and item["content"] == "流式三档工具回执" for item in retry_wires[0])
 
-    # Tight blocking on stream retry raises ContextBudgetBlockedError with 0 retry provider calls.
+    # Tight blocking triggered specifically on entering validation retry:
+    # round 1 completes (2 provider calls: tool call + draft), tool runs once,
+    # and the retry round is blocked before outbound with 0 retry provider calls.
+    cfg_stream_block = _config("c07-tiered-stream-retry-block")
+    for key in ("AGENT_CONTEXT_WARNING_TOKENS", "AGENT_CONTEXT_ERROR_TOKENS", "AGENT_CONTEXT_BLOCKING_TOKENS"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(completion=harness.complete))
+    graph.invoke({"messages": [HumanMessage(content="流式重试阻断旧历史。" * 260)]}, cfg_stream_block)
+
+    round1_wires = []
     retry_wires.clear()
-    monkeypatch.setenv("AGENT_CONTEXT_WARNING_TOKENS", "10")
-    monkeypatch.setenv("AGENT_CONTEXT_ERROR_TOKENS", "20")
-    monkeypatch.setenv("AGENT_CONTEXT_BLOCKING_TOKENS", str(sp_tokens + 10))
+    tool_runs_before = len(harness.tool_runs)
+
+    def _stream_retry_block_complete(**kwargs):
+        wire = kwargs["messages"]
+        if any("[校验反馈]" in str(item.get("content", "")) for item in wire if item.get("role") == "user"):
+            retry_wires.append(wire)
+            raise AssertionError("retry round must be blocked before calling provider")
+        round1_wires.append(wire)
+        return harness.complete(**kwargs)
+
+    def _fail_then_tighten_for_retry(self, reply, msgs=None):
+        monkeypatch.setenv("AGENT_CONTEXT_WARNING_TOKENS", "10")
+        monkeypatch.setenv("AGENT_CONTEXT_ERROR_TOKENS", "20")
+        monkeypatch.setenv("AGENT_CONTEXT_BLOCKING_TOKENS", str(sp_tokens + 10))
+        return False, "回复里夹了英文"
+
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(completion=_stream_retry_block_complete))
+    monkeypatch.setattr("utils.output_validator.OutputValidator.validate", _fail_then_tighten_for_retry)
+    monkeypatch.setenv("AGENT_CONTEXT_WARNING_TOKENS", str(warning_budget))
+    monkeypatch.setenv("AGENT_CONTEXT_ERROR_TOKENS", str(error_budget))
+    monkeypatch.setenv("AGENT_CONTEXT_BLOCKING_TOKENS", str(blocking_budget))
+
     with pytest.raises(ContextBudgetBlockedError):
-        list(stream_agent_with_validation(graph, TOOL_QUESTION, cfg_stream, max_rounds=2))
+        list(stream_agent_with_validation(graph, TOOL_QUESTION, cfg_stream_block, max_rounds=2))
+    assert len(round1_wires) == 2
     assert len(retry_wires) == 0
+    assert len(harness.tool_runs) == tool_runs_before + 1
+
+    stored_stream = graph.get_state(cfg_stream_block).values["messages"]
+    stream_tool_calls = {
+        tc["id"] for m in stored_stream if isinstance(m, AIMessage) for tc in (m.tool_calls or ()) if tc.get("id")
+    }
+    stream_tool_results = {m.tool_call_id for m in stored_stream if isinstance(m, ToolMessage) and m.tool_call_id}
+    assert stream_tool_calls and stream_tool_calls <= stream_tool_results

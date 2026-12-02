@@ -139,6 +139,8 @@ class LingquGateway:
                     error_kind=error.kind,
                     fallback_index=index,
                 )
+                if isinstance(exc, ContextBudgetBlockedError):
+                    raise
                 if os.getenv("AGENT_DEBUG_LLM_BODY") == "1":
                     # 保留报文结构供排查，避免记录 system prompt 中的用户上下文。
                     debug_messages = [
@@ -151,8 +153,6 @@ class LingquGateway:
                         json.dumps(model_request.extra_body, ensure_ascii=False)[:300],
                         json.dumps(debug_messages, ensure_ascii=False)[:2000],
                     )
-                if isinstance(exc, ContextBudgetBlockedError):
-                    raise
                 if should_fallback(error) and index < len(candidates) - 1:
                     continue
                 raise _to_port_error(error) from error

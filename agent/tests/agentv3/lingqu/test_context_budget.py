@@ -750,3 +750,108 @@ def test_c07_http_and_sse_error_channels_for_blocking(monkeypatch):
     assert "超出预算" in error_frames[0]["message"]
     assert "context_budget_blocked" not in error_frames[0]["message"]
     assert not any(event == "done" for event, _ in frames)
+
+
+def test_c07_lingqu_blocking_never_logs_user_or_tool_body_even_with_debug_body(monkeypatch, caplog):
+    """Even when AGENT_DEBUG_LLM_BODY=1, budget blocking must not emit user or tool text in logs."""
+    monkeypatch.setenv("AGENT_DEBUG_LLM_BODY", "1")
+    sent = []
+
+    def completion(**kwargs):
+        sent.append(kwargs)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="收到"), finish_reason="stop")],
+        )
+
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(completion=completion))
+    gateway = LingquGateway(
+        catalog=load_catalog(CATALOG),
+        env={
+            "COMPANY_LLM_API_KEY": "offline-fixture",
+            "LINGQU_FALLBACK_ENABLED": "1",
+            "LINGQU_FALLBACK_CHAIN": "qwen/qwen4-max,glm/glm-5.3",
+        },
+    )
+    model = LingquChatModel(gateway=gateway)
+    user_marker = "用户隐私提问正文_DEBUG开启也不得写出"
+    tool_marker = "工具隐私回执正文_DEBUG开启也不得写出"
+    lc_messages = [
+        SystemMessage(content="系统指令_不可入日志"),
+        HumanMessage(content="早期对话消息" * 30),
+        AIMessage(content="早期回复消息" * 30),
+        HumanMessage(content=user_marker),
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "search_memories", "args": {}, "id": "call_dbg_1", "type": "tool_call"}],
+        ),
+        ToolMessage(content=tool_marker, tool_call_id="call_dbg_1", name="search_memories"),
+    ]
+    _set_tiers(monkeypatch, warning=10, error=20, blocking=30)
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        with pytest.raises(ContextBudgetBlockedError):
+            model.invoke(lc_messages)
+
+    assert len(sent) == 0
+    rows = gateway.telemetry.snapshot()
+    assert len(rows) == 1
+    assert rows[0]["status"] == "error"
+    assert rows[0]["error_kind"] == "context_overflow"
+    assert "model_context_budget" in caplog.text
+    assert "blocked=true" in caplog.text
+    assert "llm_request_failed" not in caplog.text
+    assert user_marker not in caplog.text
+    assert tool_marker not in caplog.text
+    assert "系统指令_不可入日志" not in caplog.text
+
+
+def test_c07_legacy_and_invalid_fallback_preserve_c06_short_turn_trimming(monkeypatch, caplog):
+    """Short-turn sample (before > ceiling, notice makes post-trim >= before):
+    - Legacy AGENT_CONTEXT_INPUT_TOKENS, model-window-only, and invalid three-tier fallback
+      all preserve C-06 behavior (remove old turn and insert omission notice).
+    - Valid three-tier config keeps the net-gain guard so notice inflation cannot trigger blocking.
+    """
+    short_turns = [
+        {"role": "user", "content": "旧"},
+        {"role": "assistant", "content": "嗯"},
+        {"role": "user", "content": "新问一下"},
+    ]
+    before = _wire_tokens(short_turns)
+    ceiling = before - 1
+    assert before == 49 and ceiling == 48
+
+    # 1) Legacy single-limit AGENT_CONTEXT_INPUT_TOKENS
+    _set_tiers(monkeypatch, legacy=ceiling)
+    out_legacy = fit_chat_context(list(short_turns), [], model="c06-legacy")
+    assert out_legacy[0]["role"] == "system" and "省略了 2 条" in out_legacy[0]["content"]
+    assert out_legacy[1:] == short_turns[-1:]
+    assert _wire_tokens(out_legacy) >= before
+
+    # 2) Model-window-only (input_limit passed by Lingqu)
+    _set_tiers(monkeypatch)
+    out_window = fit_chat_context(list(short_turns), [], model="c06-window", input_limit=ceiling)
+    assert out_window[0]["role"] == "system" and "省略了 2 条" in out_window[0]["content"]
+    assert out_window[1:] == short_turns[-1:]
+
+    # 3) Invalid three-tier fallback (both with legacy env and with model window)
+    _set_tiers(monkeypatch, warning=300, error=200, blocking=400, legacy=ceiling)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        out_invalid_legacy = fit_chat_context(list(short_turns), [], model="c06-invalid-legacy")
+    assert "model_context_budget_invalid" in caplog.text
+    assert out_invalid_legacy[0]["role"] == "system" and "省略了 2 条" in out_invalid_legacy[0]["content"]
+    assert out_invalid_legacy[1:] == short_turns[-1:]
+
+    _set_tiers(monkeypatch, warning="bad", error=200, blocking=400)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        out_invalid_window = fit_chat_context(list(short_turns), [], model="c06-invalid-window", input_limit=ceiling)
+    assert "model_context_budget_invalid" in caplog.text
+    assert out_invalid_window[0]["role"] == "system" and "省略了 2 条" in out_invalid_window[0]["content"]
+    assert out_invalid_window[1:] == short_turns[-1:]
+
+    # 4) Valid three-tier config keeps net-gain protection (avoids inflating 49 across blocking=55)
+    _set_tiers(monkeypatch, warning=30, error=before, blocking=before + 6)
+    out_tiered = fit_chat_context(list(short_turns), [], model="c07-tiered-guard")
+    assert out_tiered == short_turns
