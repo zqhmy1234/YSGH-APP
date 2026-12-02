@@ -29,7 +29,17 @@ from yishu.security import RateLimiter
 # ── 1. 错误响应不得回显异常原文 ─────────────────────────────────────
 @pytest.mark.parametrize(
     "kind",
-    ["config", "auth", "rate_limit", "timeout", "upstream", "bad_input", "internal", "未知类别"],
+    [
+        "config",
+        "auth",
+        "rate_limit",
+        "timeout",
+        "upstream",
+        "bad_input",
+        "context_budget_exceeded",
+        "internal",
+        "未知类别",
+    ],
 )
 def test_client_message_never_leaks_exception_text(kind: str):
     """对外文案必须是固定中文短语，不能是 str(exc)。

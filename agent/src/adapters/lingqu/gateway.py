@@ -17,6 +17,8 @@ import os
 import time
 from collections.abc import Mapping
 
+from yishu.context_budget import ContextBudgetBlockedError
+
 from .catalog import Catalog, CatalogError, load_catalog
 from .contracts import Health, HealthState, LLMRequest, LLMResponse, ModelProfile, ModelReply, ModelRequest, ToolCall
 from .credentials import MissingCredential, SecretResolver
@@ -149,6 +151,8 @@ class LingquGateway:
                         json.dumps(model_request.extra_body, ensure_ascii=False)[:300],
                         json.dumps(debug_messages, ensure_ascii=False)[:2000],
                     )
+                if isinstance(exc, ContextBudgetBlockedError):
+                    raise
                 if should_fallback(error) and index < len(candidates) - 1:
                     continue
                 raise _to_port_error(error) from error

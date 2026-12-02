@@ -469,6 +469,7 @@ def _client_message(classified) -> str:
         "timeout": "处理超时，请稍后重试",
         "upstream": "上游服务暂时不可用，请稍后重试",
         "bad_input": "请求内容不合法",
+        "context_budget_exceeded": "本轮对话上下文超出预算上限，请缩短内容或开启新话题后重试",
         "internal": "服务内部错误，请稍后重试",
     }
     return messages.get(classified.kind, "服务内部错误，请稍后重试")

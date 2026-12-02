@@ -14,11 +14,14 @@ class BudgetedChatOpenAI(ChatOpenAI):
         messages = payload.get("messages")
         if messages is not None:
             source_messages = self._convert_input(input_).to_messages()
+            reserve = payload.get("max_completion_tokens")
+            if reserve is None:
+                reserve = payload.get("max_tokens")
             payload["messages"] = fit_chat_context(
                 messages,
                 payload.get("tools") or [],
                 model=self.model_name,
-                output_reserve=payload.get("max_completion_tokens"),
+                output_reserve=reserve if type(reserve) is int else None,
                 non_boundary_indices=user_non_boundary_indices(source_messages, messages),
             )
         return payload

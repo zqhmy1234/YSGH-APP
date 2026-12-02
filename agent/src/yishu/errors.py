@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class ClassifiedError:
-    kind: str  # config | auth | rate_limit | timeout | upstream | bad_input | internal
+    kind: str  # config | auth | rate_limit | timeout | upstream | bad_input | context_budget_exceeded | internal
     http_status: int  # 建议的响应码
     retryable: bool
 
@@ -25,7 +25,10 @@ _RULES: tuple[tuple[type[BaseException], ClassifiedError], ...] = ()
 
 def _build_rules() -> tuple[tuple[type[BaseException], ClassifiedError], ...]:
     """延迟构建规则表（避免模块导入期依赖可选库）。"""
+    from yishu.context_budget import ContextBudgetBlockedError
+
     rules: list[tuple[type[BaseException], ClassifiedError]] = [
+        (ContextBudgetBlockedError, ClassifiedError("context_budget_exceeded", 413, False)),
         (ValueError, ClassifiedError("bad_input", 400, False)),
         (KeyError, ClassifiedError("bad_input", 400, False)),
         (TimeoutError, ClassifiedError("timeout", 504, True)),
@@ -34,11 +37,26 @@ def _build_rules() -> tuple[tuple[type[BaseException], ClassifiedError], ...]:
     return tuple(rules)
 
 
+def _find_chained_error(exc: BaseException, exc_type: type[BaseException]) -> bool:
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, exc_type):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 def classify_error(exc: BaseException) -> ClassifiedError:
     """把异常归成 (kind, http_status, retryable)。未识别 → internal/500/重试一次。"""
     global _RULES  # noqa: PLW0603 —— 规则表惰性初始化，首次调用后只读
     if not _RULES:
         _RULES = _build_rules()
+    from yishu.context_budget import ContextBudgetBlockedError
+
+    if _find_chained_error(exc, ContextBudgetBlockedError):
+        return ClassifiedError("context_budget_exceeded", 413, False)
     for exc_type, classified in _RULES:
         if isinstance(exc, exc_type):
             return classified

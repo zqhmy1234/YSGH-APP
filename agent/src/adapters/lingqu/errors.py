@@ -90,6 +90,10 @@ def _status(exc: object) -> int | None:
 def classify(exc: object) -> LingquError:
     if isinstance(exc, LingquError):
         return exc
+    from yishu.context_budget import ContextBudgetBlockedError
+
+    if isinstance(exc, ContextBudgetBlockedError):
+        return ContextOverflow(str(exc), status_code=413)
     status = _status(exc)
     name = type(exc).__name__.lower()
     text = str(exc).lower()

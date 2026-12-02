@@ -19,7 +19,7 @@ from agents.context_compaction import KEEP_TURNS, SUMMARY_HEADER, SUMMARY_TASK
 from agents.tool_history import HISTORICAL_TOOL_PREFIX, MAX_HISTORICAL_LINE_CHARS
 from lingqu_chat_model import LingquChatModel
 from utils.output_validator import build_evidence_refs, stream_agent_with_validation
-from yishu.context_budget import _estimate
+from yishu.context_budget import ContextBudgetBlockedError, _estimate
 from yishu.turn_markers import validation_feedback_metadata
 
 CORRECTION = "用户将那次加班的结束时间纠正为十一点。"
@@ -674,3 +674,158 @@ def test_postgres_replay_after_reopening_checkpoint(harness, postgres_dsn, compa
         if checkpoint_ready:
             with PostgresSaver.from_conn_string(postgres_dsn) as cleanup_saver:
                 cleanup_saver.delete_thread(thread_id)
+
+
+def test_c07_tiered_budget_preserves_checkpoint_and_tool_pairing_on_error_and_blocking(harness, monkeypatch):
+    """End-to-end graph test for C-07 three-tier thresholds:
+    - error tier compacts old whole turns during tight-budget validation retries while
+      preserving current-turn tool pairing/receipts and raw checkpoint history;
+    - blocking tier stops outbound calls (0 new provider calls) while keeping tool
+      pairing and current-turn tool evidence intact in the checkpoint.
+    """
+    monkeypatch.setenv("AGENT_HISTORY_COMPACTION_TOKENS", "0")
+    for key in (
+        "AGENT_CONTEXT_INPUT_TOKENS",
+        "AGENT_CONTEXT_WARNING_TOKENS",
+        "AGENT_CONTEXT_ERROR_TOKENS",
+        "AGENT_CONTEXT_BLOCKING_TOKENS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    harness.tool_result = json.dumps(
+        {
+            "status": "grounded",
+            "hits": [
+                {
+                    "entry_id": "m_c07_ev1",
+                    "cite_as": "S1",
+                    "snippet": "本轮关键工具证据正文",
+                    "text": "本轮关键工具证据正文",
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+    sp_tokens = _estimate({"role": "system", "content": agent_core._base_prompt()})
+    error_budget = sp_tokens + 600
+    warning_budget = sp_tokens + 200
+    blocking_budget = sp_tokens + 1400
+
+    graph = agent_core.build_agent()
+    cfg = _config("c07-tiered-e2e")
+    old_user_text = "较早一轮的历史内容。" * 260
+    graph.invoke({"messages": [HumanMessage(content=old_user_text)]}, cfg)
+    graph.invoke({"messages": [HumanMessage(content=TOOL_QUESTION)]}, cfg)
+    call_id = harness.chat_calls[-1][-1]["tool_call_id"]
+
+    # 1) Tight error tier on validation retry: compacts old turn, keeps tool pairing & current receipt.
+    monkeypatch.setenv("AGENT_CONTEXT_WARNING_TOKENS", str(warning_budget))
+    monkeypatch.setenv("AGENT_CONTEXT_ERROR_TOKENS", str(error_budget))
+    monkeypatch.setenv("AGENT_CONTEXT_BLOCKING_TOKENS", str(blocking_budget))
+    retry_graph = agent_core.build_agent_no_tools()
+    retry_graph.invoke(
+        {
+            "messages": [
+                HumanMessage(
+                    content=f"{TOOL_QUESTION}\n\n[校验反馈] 请调整语气。",
+                    response_metadata=validation_feedback_metadata(),
+                )
+            ]
+        },
+        cfg,
+    )
+    retry_wire = harness.chat_calls[-1]
+    assert any(item["role"] == "user" and item["content"] == TOOL_QUESTION for item in retry_wire)
+    assert any(
+        item["role"] == "tool" and item["tool_call_id"] == call_id and item["content"] == harness.tool_result
+        for item in retry_wire
+    )
+    assert not any("较早一轮的历史内容" in str(item.get("content", "")) for item in retry_wire)
+
+    # 2) Blocking tier right after a current-turn tool call: 0 outbound calls for the post-tool
+    #    model step, while checkpoint preserves raw history, tool pairing, and current-turn evidence.
+    for key in ("AGENT_CONTEXT_WARNING_TOKENS", "AGENT_CONTEXT_ERROR_TOKENS", "AGENT_CONTEXT_BLOCKING_TOKENS"):
+        monkeypatch.delenv(key, raising=False)
+    cfg_block = _config("c07-tiered-block-tool")
+    graph.invoke({"messages": [HumanMessage(content=old_user_text)]}, cfg_block)
+    post_tool_calls = []
+
+    def _block_after_tool(**kwargs):
+        wire = kwargs["messages"]
+        post_tool_calls.append(wire)
+        if wire[-1]["role"] == "tool":
+            raise AssertionError("provider must not be called when post-tool turn reaches blocking")
+        return harness.complete(**kwargs)
+
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(completion=_block_after_tool))
+    # First model call (user question only) passes; after tool execution returns multi-hit receipt,
+    # the next model call reaches blocking before hitting provider.
+    pre_tool_budget = sp_tokens + 450
+    monkeypatch.setenv("AGENT_CONTEXT_WARNING_TOKENS", str(sp_tokens + 150))
+    monkeypatch.setenv("AGENT_CONTEXT_ERROR_TOKENS", str(sp_tokens + 300))
+    monkeypatch.setenv("AGENT_CONTEXT_BLOCKING_TOKENS", str(pre_tool_budget))
+    harness.tool_result = json.dumps(
+        {
+            "status": "grounded",
+            "hits": [
+                {
+                    "entry_id": f"m_c07_ev{i}",
+                    "cite_as": f"S{i}",
+                    "snippet": f"本轮关键工具证据片段_{i}_" + ("细节" * 40),
+                    "text": f"本轮关键工具证据正文_{i}_" + ("内容" * 80),
+                }
+                for i in range(1, 9)
+            ],
+        },
+        ensure_ascii=False,
+    )
+    with pytest.raises(ContextBudgetBlockedError):
+        graph.invoke({"messages": [HumanMessage(content=TOOL_QUESTION)]}, cfg_block)
+    assert len(post_tool_calls) == 1
+
+    stored = graph.get_state(cfg_block).values["messages"]
+    assert any(isinstance(m, HumanMessage) and m.content == old_user_text for m in stored)
+    tool_calls = {tc["id"] for m in stored if isinstance(m, AIMessage) for tc in (m.tool_calls or ()) if tc.get("id")}
+    tool_results = {m.tool_call_id for m in stored if isinstance(m, ToolMessage) and m.tool_call_id}
+    assert tool_calls and tool_calls <= tool_results
+    evidence = build_evidence_refs(stored)
+    assert any(ref["entry_id"] == "m_c07_ev1" and ref["cite_as"] == "S1" for ref in evidence)
+
+    # 3) Stream validation retry under tight three-tier error budget, then blocking budget.
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(completion=harness.complete))
+    harness.tool_result = "流式三档工具回执"
+    for key in ("AGENT_CONTEXT_WARNING_TOKENS", "AGENT_CONTEXT_ERROR_TOKENS", "AGENT_CONTEXT_BLOCKING_TOKENS"):
+        monkeypatch.delenv(key, raising=False)
+    cfg_stream = _config("c07-tiered-stream-retry")
+    graph.invoke({"messages": [HumanMessage(content="流式更早历史。" * 260)]}, cfg_stream)
+    monkeypatch.setattr(
+        "utils.output_validator.OutputValidator.validate",
+        lambda self, reply, msgs=None: (False, "回复里夹了英文") if "三档重试已修正" not in reply else (True, ""),
+    )
+    retry_wires = []
+
+    def _stream_complete(**kwargs):
+        wire = kwargs["messages"]
+        if any("[校验反馈]" in str(item.get("content", "")) for item in wire if item.get("role") == "user"):
+            retry_wires.append(wire)
+            return harness._reply("三档重试已修正。")
+        return harness.complete(**kwargs)
+
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(completion=_stream_complete))
+    monkeypatch.setenv("AGENT_CONTEXT_WARNING_TOKENS", str(warning_budget))
+    monkeypatch.setenv("AGENT_CONTEXT_ERROR_TOKENS", str(error_budget))
+    monkeypatch.setenv("AGENT_CONTEXT_BLOCKING_TOKENS", str(blocking_budget))
+    events = list(stream_agent_with_validation(graph, TOOL_QUESTION, cfg_stream, max_rounds=2))
+    assert any(kind == "replace" and payload == "三档重试已修正。" for kind, payload in events)
+    assert len(retry_wires) == 1
+    assert "省略了" in retry_wires[0][0]["content"]
+    assert any(item["role"] == "tool" and item["content"] == "流式三档工具回执" for item in retry_wires[0])
+
+    # Tight blocking on stream retry raises ContextBudgetBlockedError with 0 retry provider calls.
+    retry_wires.clear()
+    monkeypatch.setenv("AGENT_CONTEXT_WARNING_TOKENS", "10")
+    monkeypatch.setenv("AGENT_CONTEXT_ERROR_TOKENS", "20")
+    monkeypatch.setenv("AGENT_CONTEXT_BLOCKING_TOKENS", str(sp_tokens + 10))
+    with pytest.raises(ContextBudgetBlockedError):
+        list(stream_agent_with_validation(graph, TOOL_QUESTION, cfg_stream, max_rounds=2))
+    assert len(retry_wires) == 0
