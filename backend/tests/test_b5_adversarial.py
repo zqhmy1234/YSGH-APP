@@ -61,7 +61,7 @@ from app.infra.export import build_export_payload, decode_cursor, encode_cursor
 from app.infra.vault import DbVaultAdapter
 from app.main import app
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, event, func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("profile_crypto_keys")]
@@ -529,45 +529,26 @@ def test_nail_evidence_ok_at_least_one_valid_item(evidence, expected):
 
 
 def test_nail_concurrent_same_key_dual_write_converges(b5env):
-    """[NAIL] 并发同键提案应幂等收敛为一行，而不是 IntegrityError/500。
-
-    暴露问题：app/domain/memory/ledger.py:135-155 是
-    「db.get(MemoryEntry, entry_id) 判重 → SELECT 旧表判重 → INSERT」的
-    check-then-act，无锁无 upsert。两个 Session 同时以同一 idempotency_key
-    进入时都看到「不存在」，随后旧表部分唯一索引
-    uq_memories_user_hash_bucket（memory_agent.py:50-58）让其中一个崩在
-    IntegrityError。产品应有行为：INSERT ... ON CONFLICT DO NOTHING 或捕获
-    冲突后回读既有行。
-    """
-    db, _user, uid = b5env
+    """两个事务并发写同键时，旧表和新表应各留一行，并返回一次幂等命中。"""
+    _db, _user, uid = b5env
     key = f"concurrent-{uuid.uuid4().hex[:8]}"
     text = f"并发同键-{key}"
-    engine = db.get_bind()
     barrier = threading.Barrier(2)
     errors: list[Exception] = []
-
-    @event.listens_for(engine, "after_execute")
-    def _sync(conn, cursor, statement, parameters, context, executemany):  # noqa: ARG001
-        if (
-            isinstance(statement, str)
-            and statement.lstrip().upper().startswith("SELECT")
-            and "memory_entries" in statement
-        ):
-            try:
-                barrier.wait(timeout=10)
-            except threading.BrokenBarrierError:
-                pass
+    receipts = []
 
     sessions = [SessionLocal(), SessionLocal()]
     try:
         def work(session):
             try:
-                MemoryWritePort(dual_write_enabled=True).write(
+                barrier.wait(timeout=10)
+                result = MemoryWritePort(dual_write_enabled=True).write(
                     session, user_id=uid, text=text,
                     evidence=[{"type": "content", "id": str(uuid.uuid4())}],
                     idempotency_key=key,
                 )
                 session.commit()
+                receipts.append(result.receipt)
             except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
 
@@ -577,13 +558,14 @@ def test_nail_concurrent_same_key_dual_write_converges(b5env):
         for t in threads:
             t.join(timeout=30)
     finally:
-        event.remove(engine, "after_execute", _sync)
         for s in sessions:
             s.close()
 
     assert not errors, (
-        f"并发同键提案抛 {type(errors[0]).__name__}: {errors[0]!s:.160}；ledger.py:135-155"
+        f"并发同键提案抛 {type(errors[0]).__name__}: {errors[0]!s:.160}"
     )
+    assert len(receipts) == 2
+    assert sum(receipt.idempotent for receipt in receipts) == 1
     assert _fresh_count(Memory, uid) == 1 and _fresh_count(MemoryEntry, uid) == 1
 
 

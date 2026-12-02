@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models.memory import MemoryEntry
 from app.db.models.memory_agent import Memory
+from app.db.session import advisory_xact_lock
 from app.ports.memory import WriteReceipt
 
 _DEDUP_WINDOW_SECONDS = 600
@@ -135,6 +136,9 @@ class MemoryWritePort:
         if db is None:
             raise TypeError("db is required when no old_store is configured")
         if self.dual_write_enabled:
+            # Serialize retries for this entry across workers until commit or rollback.
+            digest = hashlib.blake2b(f"memory-write:{entry_id}".encode(), digest_size=8).digest()
+            advisory_xact_lock(db, int.from_bytes(digest, "big", signed=True))
             existing = db.get(MemoryEntry, entry_id)
             if existing is not None:
                 return MemoryWriteResult(

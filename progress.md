@@ -1094,3 +1094,4 @@ ShareSheet（须真机验"保存到相册"）。
 - 按 GitHub Actions 日志复跑了全仓与 Agent 的两套 Ruff 检查。修复导入、格式、测试收集与脚本参数传递问题。Artifact 文件创建时即采用 POSIX 0600 权限。
 - 本地全仓 Ruff、Agent Ruff、格式和语法检查通过。对话评测逻辑运行 43 项测试通过。
 - Fast Gate 在 GitHub Actions 通过。Agent Gate 进入测试后发现 Web 入口的身份兜底问题。调整身份来源并补强回归，缺少用户 ID 时固定返回 400，包括已有上下文的情况。
+- 隔离 PostgreSQL 的 Agent 测试在启用服务令牌时 542 项通过、6 项跳过。后端全量复跑发现同键双写可撞唯一索引，按条目 ID 在事务内串行化，补验 125 项通过。
