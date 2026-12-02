@@ -42,6 +42,8 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import ConfigDict, Field
 
+from yishu.turn_markers import user_non_boundary_indices
+
 logger = logging.getLogger("yishu.agent.lingqu_model")
 
 DEFAULT_SYSTEM = "你是忆光，一位温暖、细腻的个人AI记忆助手。"
@@ -272,11 +274,18 @@ class LingquChatModel(BaseChatModel):
         # LiteLLM sends the message array directly. The legacy system field has a separate character limit.
         if any(isinstance(message, SystemMessage) and _content_text(message.content) for message in messages):
             wire.insert(0, {"role": "system", "content": system})
+        non_boundaries = user_non_boundary_indices(messages, wire)
+        non_boundary_set = frozenset(non_boundaries)
         user = ""
-        for item in wire:
-            if item.get("role") == "user" and item.get("content"):
+        for idx, item in enumerate(wire):
+            if item.get("role") == "user" and item.get("content") and idx not in non_boundary_set:
                 user = _content_text(item["content"])
                 break
+        if not user:
+            for item in wire:
+                if item.get("role") == "user" and item.get("content"):
+                    user = _content_text(item["content"])
+                    break
 
         body: dict[str, Any] = dict(extra_body or {})
         if "AGENT_ENABLE_THINKING" in os.environ and "enable_thinking" not in body:
@@ -288,6 +297,7 @@ class LingquChatModel(BaseChatModel):
             system=system[:8000],
             user=(user or CONTINUATION_USER)[:8000],
             messages=tuple(wire),
+            non_boundary_indices=non_boundaries,
             tool_schemas=self.bound_tools,
             max_tokens=max_tokens if max_tokens is not None else _env_int("AGENT_LLM_MAX_TOKENS", DEFAULT_MAX_TOKENS),
             temperature=(

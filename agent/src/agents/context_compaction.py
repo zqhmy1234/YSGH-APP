@@ -12,8 +12,10 @@ from langchain_core.messages.utils import count_tokens_approximately
 from langgraph.constants import TAG_NOSTREAM
 
 from agents.recall_context import project_recall_history
+from agents.tool_history import project_tool_history
 from tools.web_context import project_web_result
 from yishu.observability import log_event
+from yishu.turn_markers import history_summary_metadata, is_real_user_message
 
 DEFAULT_HISTORY_TOKENS = 12_000
 KEEP_TURNS = 6
@@ -54,7 +56,10 @@ def _history_tokens(messages: Sequence[BaseMessage]) -> int:
 
 
 def _model_history(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
-    return [project_web_result(message) for message in project_recall_history(messages)]
+    return project_tool_history(
+        messages,
+        current_turn_projector=lambda msg: project_web_result(project_recall_history([msg])[0]),
+    )
 
 
 def _summary_source(messages: Sequence[BaseMessage], boundaries: list[int]) -> tuple[int, list[dict[str, str]]]:
@@ -64,9 +69,9 @@ def _summary_source(messages: Sequence[BaseMessage], boundaries: list[int]) -> t
     end = 0
     for start, stop in zip([0, *boundaries[:-1]], boundaries, strict=True):
         turn = [
-            {"role": "user" if isinstance(msg, HumanMessage) else "assistant", "text": msg.text.strip()}
+            {"role": "user" if is_real_user_message(msg) else "assistant", "text": msg.text.strip()}
             for msg in messages[start:stop]
-            if (isinstance(msg, HumanMessage) or isinstance(msg, AIMessage) and not msg.tool_calls) and msg.text.strip()
+            if (is_real_user_message(msg) or isinstance(msg, AIMessage) and not msg.tool_calls) and msg.text.strip()
         ]
         size += len(json.dumps(turn, ensure_ascii=False)) + 1
         if size > MAX_SOURCE_CHARS:
@@ -99,7 +104,7 @@ class HistoryCompaction(AgentMiddleware):
             return None
 
         messages = _model_history(history[start or 0 :])
-        turns = [i for i, message in enumerate(messages) if isinstance(message, HumanMessage)]
+        turns = [i for i, message in enumerate(messages) if is_real_user_message(message)]
         if len(turns) <= KEEP_TURNS:
             return None
 
@@ -164,4 +169,7 @@ class HistoryCompaction(AgentMiddleware):
 
 
 def _summary_message(text: str) -> HumanMessage:
-    return HumanMessage(content=f"{SUMMARY_HEADER}\n{json.dumps(text, ensure_ascii=False)}")
+    return HumanMessage(
+        content=f"{SUMMARY_HEADER}\n{json.dumps(text, ensure_ascii=False)}",
+        response_metadata=history_summary_metadata(),
+    )

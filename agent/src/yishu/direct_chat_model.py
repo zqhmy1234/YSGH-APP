@@ -5,6 +5,7 @@ from __future__ import annotations
 from langchain_openai import ChatOpenAI
 
 from yishu.context_budget import fit_chat_context
+from yishu.turn_markers import user_non_boundary_indices
 
 
 class BudgetedChatOpenAI(ChatOpenAI):
@@ -12,10 +13,12 @@ class BudgetedChatOpenAI(ChatOpenAI):
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
         messages = payload.get("messages")
         if messages is not None:
+            source_messages = self._convert_input(input_).to_messages()
             payload["messages"] = fit_chat_context(
                 messages,
                 payload.get("tools") or [],
                 model=self.model_name,
                 output_reserve=payload.get("max_completion_tokens"),
+                non_boundary_indices=user_non_boundary_indices(source_messages, messages),
             )
         return payload

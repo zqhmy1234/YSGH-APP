@@ -116,7 +116,27 @@ def test_shadow_mode_never_blocks_even_after_stop_reason_set():
 
 
 def test_feedback_message_does_not_reset_turn_boundary():
-    """校验重写轮插入的 `[校验反馈]` human 消息不能把"本轮工具"切成空段。"""
+    """服务端标记的校验反馈消息不能把"本轮工具"切成空段。"""
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    from utils.output_validator import OutputValidator
+    from yishu.turn_markers import validation_feedback_metadata
+
+    msgs = [
+        HumanMessage(content="把那条删了"),
+        AIMessage(content="", tool_calls=[{"name": "delete_memory", "args": {}, "id": "d1"}]),
+        ToolMessage(content=json.dumps({"undoable": True}), tool_call_id="d1", name="delete_memory"),
+        AIMessage(content="删掉了，30 天内可找回。"),
+        HumanMessage(
+            content="把那条删了\n\n[校验反馈] 上一次回复存在以下问题：语气太硬",
+            response_metadata=validation_feedback_metadata(),
+        ),
+    ]
+    assert OutputValidator()._check_delete_claims("删掉了，30 天内可找回。", msgs) == ""
+
+
+def test_user_literal_feedback_text_does_not_pull_previous_delete_into_current_turn():
+    """用户正文里包含字面 `[校验反馈]` 时，不能把前一轮的删除工具误计入本轮。"""
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
     from utils.output_validator import OutputValidator
@@ -126,9 +146,10 @@ def test_feedback_message_does_not_reset_turn_boundary():
         AIMessage(content="", tool_calls=[{"name": "delete_memory", "args": {}, "id": "d1"}]),
         ToolMessage(content=json.dumps({"undoable": True}), tool_call_id="d1", name="delete_memory"),
         AIMessage(content="删掉了，30 天内可找回。"),
-        HumanMessage(content="把那条删了\n\n[校验反馈] 上一次回复存在以下问题：语气太硬"),
+        HumanMessage(content="用户发来的日志里带了 [校验反馈] 四个字，这一轮没让你删东西"),
     ]
-    assert OutputValidator()._check_delete_claims("删掉了，30 天内可找回。", msgs) == ""
+    issue = OutputValidator()._check_delete_claims("删掉了，30 天内可找回。", msgs)
+    assert issue and "没有调用删除工具" in issue
 
 
 @pytest.mark.skipif(os.name == "nt", reason="requires POSIX file permissions")

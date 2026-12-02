@@ -1099,3 +1099,10 @@ ShareSheet（须真机验"保存到相册"）。
 - 提前复跑后续 VERIFY 步骤时发现台账原文在文档清理中被删除。从原提交恢复了门禁读取的 239 项台账，原四态与快照一致。
 - PR 遇到新一轮 develop 冲突后同步 `7750a2df`。保留对话压缩和出站预算，接入上游的 Agent 门禁、双写冲突重读及 RAG 路由。
 - B9 真值报告生成后，按实际报告结构从 `truth` 读取来源字段。保留字段校验和现有误召回门禁口径。
+
+## 2026-12-02 · C-04 旧工具回执降级
+
+- 历史回执按真实用户轮次投影为一行，保留工具结果状态和引用。checkpoint 持有原始回执，当前轮沿用召回去重与网页预览视图。
+- 独立复审通过。隔离 PostgreSQL 复跑 Agent 套件，562 项通过、6 项跳过。完整人物 UUID、64/65 字符网页调用 ID、次轮保存 30,000 字网页全文、畸形回执续聊和两项 checkpoint 重开回放均通过。Agent Ruff lint、格式及语法检查通过。
+- 两个多轮离线样本的回执占会话消息估算 token 比例为 93.2% → 29.5%、95.3% → 25.7%。占完整请求估算 token 比例为 44.6% → 2.4%、54.2% → 2.0%。复跑见 `agent/tests/agentv3/test_tool_history.py` 和 `agent/tests/chat/test_tool_context_sizes.py` 的多轮测试。
+- `./init.ps1` 和 `python scripts/review_agent.py --full` 通过。后端 pytest 2,328 项通过、7 项跳过、22 项取消选择，覆盖率 83.87%。API 冒烟及研究验证通过。RAG 分组因缺 Hugging Face 缓存未纳入，客户端编译因缺 HBuilderX CLI 按门禁规则降级放行。

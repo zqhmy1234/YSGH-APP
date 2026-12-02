@@ -55,6 +55,7 @@ class LiteLLMEngine:
             model=profile.id,
             input_limit=max(0, profile.context_window - request.max_tokens),
             output_reserve=request.max_tokens,
+            non_boundary_indices=request.non_boundary_indices if request.messages else (),
         )
         kwargs: dict = {
             "model": model,

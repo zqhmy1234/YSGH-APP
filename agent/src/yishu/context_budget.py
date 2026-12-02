@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from collections import Counter
+from collections.abc import Collection
 from typing import Any
 
 from yishu.observability import log_event
@@ -46,6 +47,7 @@ def fit_chat_context(
     model: str,
     input_limit: int | None = None,
     output_reserve: int | None = None,
+    non_boundary_indices: Collection[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Keep the newest turn and remove older whole turns from the outbound request."""
     configured = os.getenv("AGENT_CONTEXT_INPUT_TOKENS")
@@ -68,10 +70,11 @@ def fit_chat_context(
     input_tokens = sum(sizes) + tool_tokens + 3
     before = input_tokens
     omitted = 0
+    skip_boundaries = frozenset(non_boundary_indices or ())
     if input_limit is not None and input_tokens > input_limit:
         start = 0
         for boundary, message in enumerate(messages):
-            if message.get("role") != "user" or boundary == start:
+            if message.get("role") != "user" or boundary == start or boundary in skip_boundaries:
                 continue
             for index in range(start, boundary):
                 if sections[index] != "system":

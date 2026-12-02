@@ -3,7 +3,7 @@ import os
 import re
 import sys
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
@@ -16,8 +16,11 @@ from sqlalchemy.engine import make_url
 from adapters.lingqu.gateway import LingquGateway
 from agents import agent as agent_core, context_compaction
 from agents.context_compaction import KEEP_TURNS, SUMMARY_HEADER, SUMMARY_TASK
+from agents.tool_history import HISTORICAL_TOOL_PREFIX, MAX_HISTORICAL_LINE_CHARS
 from lingqu_chat_model import LingquChatModel
-from utils.output_validator import build_evidence_refs
+from utils.output_validator import build_evidence_refs, stream_agent_with_validation
+from yishu.context_budget import _estimate
+from yishu.turn_markers import validation_feedback_metadata
 
 CORRECTION = "用户将那次加班的结束时间纠正为十一点。"
 SECOND_CORRECTION = "第二次更正，那天其实加班到十二点。"
@@ -286,9 +289,19 @@ def test_model_receives_lightweight_recall_but_checkpoint_preserves_evidence(har
     assert harness.chat_calls[-1][-1]["tool_call_id"] == raw.tool_call_id
 
     graph.invoke({"messages": [HumanMessage(content="再确认。")]}, _config())
-    assert next(item["content"] for item in harness.chat_calls[-1] if item["role"] == "tool") == json.dumps(
-        projected, ensure_ascii=False, separators=(",", ":")
+    next_wire = harness.chat_calls[-1]
+    prior_tool = next(item for item in next_wire if item["role"] == "tool")
+    assert prior_tool["tool_call_id"] == raw.tool_call_id
+    assert prior_tool["content"].startswith(f"{HISTORICAL_TOOL_PREFIX}search_memories|")
+    assert f"ref=call:{raw.tool_call_id}" in prior_tool["content"]
+    assert len(prior_tool["content"]) <= MAX_HISTORICAL_LINE_CHARS
+    # Checkpoint raw payload and evidence refs stay intact across turns.
+    stored_after = graph.get_state(_config()).values["messages"]
+    stored_raw = next(
+        msg for msg in stored_after if isinstance(msg, ToolMessage) and msg.tool_call_id == raw.tool_call_id
     )
+    assert stored_raw.content == harness.tool_result
+    assert [ref["snippet"] for ref in build_evidence_refs(result["messages"])] == ["原始记忆", "摘要"]
 
 
 def test_never_splits_or_replays_a_tool_exchange_across_the_cut(harness):
@@ -392,26 +405,217 @@ def test_default_budget_compacts_long_old_history_once(harness, default_budget, 
 def test_default_budget_keeps_large_recent_tool_result_until_it_ages_out(harness, default_budget):
     harness.tool_result = "长工具正文。" * 4_700
     graph = agent_core.build_agent()
-    graph.invoke({"messages": _budget_history(1_200, question=TOOL_QUESTION)}, _config())
+    first_result = graph.invoke({"messages": _budget_history(1_200, question=TOOL_QUESTION)}, _config())
     tool_wire = harness.chat_calls[-1]
     assert tool_wire[-1]["content"] == harness.tool_result
     assert not harness.summary_calls
+    call_id = tool_wire[-1]["tool_call_id"]
 
     for followup in range(KEEP_TURNS):
         graph.invoke({"messages": [HumanMessage(content=f"简短追问 {followup}。")]}, _config())
-        results = [item for item in harness.chat_calls[-1] if item["role"] == "tool"]
-        assert bool(results) == (followup < KEEP_TURNS - 1)
-        if results:
-            assert results == [tool_wire[-1]]
+        wire = harness.chat_calls[-1]
+        results = [item for item in wire if item["role"] == "tool"]
+        assert len(results) == 1
+        assert results[0]["tool_call_id"] == call_id
+        assert results[0]["content"].startswith(f"{HISTORICAL_TOOL_PREFIX}search_memories|")
+        assert f"ref=call:{call_id}" in results[0]["content"]
+        assert len(results[0]["content"]) <= MAX_HISTORICAL_LINE_CHARS
+        assert any(call["id"] == call_id for item in wire for call in item.get("tool_calls", ()))
 
     assert harness.tool_runs == ["测试记忆"]
-    assert len(harness.summary_calls) == len(default_budget)
-    estimates = [event["tokens_after"] for event in default_budget]
-    assert estimates[0] > 12_000 and estimates[-1] < 12_000
+    # C-04 prior-turn degradation keeps history well under the 12,000-token LLM summary threshold.
+    assert not harness.summary_calls and not default_budget
+    stored_tool = next(msg for msg in first_result["messages"] if isinstance(msg, ToolMessage))
+    assert stored_tool.content == harness.tool_result
     print(
-        f"default recent tool: {len(harness.tool_result)} chars; "
-        f"post-compaction estimates={estimates}; tool_runs={len(harness.tool_runs)}"
+        f"default recent tool: {len(harness.tool_result)} chars -> "
+        f"{len(results[0]['content'])} chars next turn; summary_calls={len(harness.summary_calls)}; "
+        f"tool_runs={len(harness.tool_runs)}"
     )
+
+
+def test_literal_feedback_user_turn_degrades_prior_tool_and_keeps_call_pairing(harness, monkeypatch):
+    monkeypatch.setenv("AGENT_HISTORY_COMPACTION_TOKENS", "0")
+    harness.tool_result = "很长的检索正文。" * 400
+    graph = agent_core.build_agent()
+    graph.invoke({"messages": [HumanMessage(content=TOOL_QUESTION)]}, _config("literal-fb"))
+    call_id = harness.chat_calls[-1][-1]["tool_call_id"]
+
+    graph.invoke(
+        {"messages": [HumanMessage(content="我从日志里复制了 [校验反馈] 四个字，帮我看看是什么意思")]},
+        _config("literal-fb"),
+    )
+    wire = harness.chat_calls[-1]
+    tool_items = [item for item in wire if item["role"] == "tool"]
+    assert len(tool_items) == 1
+    assert tool_items[0]["tool_call_id"] == call_id
+    assert tool_items[0]["content"].startswith(f"{HISTORICAL_TOOL_PREFIX}search_memories|")
+    assert f"ref=call:{call_id}" in tool_items[0]["content"]
+    assert any(call["id"] == call_id for item in wire for call in item.get("tool_calls", ()))
+
+
+def test_sync_and_stream_validation_retry_preserve_current_turn_tool_under_tight_budget(harness, monkeypatch):
+    monkeypatch.setenv("AGENT_HISTORY_COMPACTION_TOKENS", "0")
+    harness.tool_result = "本轮关键工具回执_保留完整"
+    tight_budget = str(_estimate({"role": "system", "content": agent_core._base_prompt()}) + 500)
+
+    graph = agent_core.build_agent()
+    config_sync = _config("retry-tight-sync")
+    graph.invoke({"messages": [HumanMessage(content="较早的旧对话内容。" * 260)]}, config_sync)
+    graph.invoke({"messages": [HumanMessage(content=TOOL_QUESTION)]}, config_sync)
+    sync_call_id = harness.chat_calls[-1][-1]["tool_call_id"]
+
+    # Sync retry with server-marked validation feedback under tight outbound budget.
+    monkeypatch.setenv("AGENT_CONTEXT_INPUT_TOKENS", tight_budget)
+    retry_graph = agent_core.build_agent_no_tools()
+    retry_graph.invoke(
+        {
+            "messages": [
+                HumanMessage(
+                    content=f"{TOOL_QUESTION}\n\n[校验反馈] 请调整措辞。",
+                    response_metadata=validation_feedback_metadata(),
+                )
+            ]
+        },
+        config_sync,
+    )
+    sync_wire = harness.chat_calls[-1]
+    assert any(item["role"] == "user" and item["content"] == TOOL_QUESTION for item in sync_wire)
+    assert any(
+        item["role"] == "tool" and item["tool_call_id"] == sync_call_id and item["content"] == harness.tool_result
+        for item in sync_wire
+    )
+    assert not any("较早的旧对话内容" in str(item.get("content", "")) for item in sync_wire)
+    assert all("yishu_turn_kind" not in item for item in sync_wire)
+
+    # Stream retry via stream_agent_with_validation under tight outbound budget.
+    monkeypatch.delenv("AGENT_CONTEXT_INPUT_TOKENS", raising=False)
+    config_stream = _config("retry-tight-stream")
+    graph.invoke({"messages": [HumanMessage(content="流式更早旧对话。" * 260)]}, config_stream)
+    monkeypatch.setattr(
+        "utils.output_validator.OutputValidator.validate",
+        lambda self, reply, msgs=None: (False, "回复里夹了英文") if "重试已修正" not in reply else (True, ""),
+    )
+    retry_wires = []
+
+    def _stream_complete(**kwargs):
+        wire = kwargs["messages"]
+        if any("[校验反馈]" in str(item.get("content", "")) for item in wire if item.get("role") == "user"):
+            retry_wires.append(wire)
+            return harness._reply("重试已修正。")
+        return harness.complete(**kwargs)
+
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(completion=_stream_complete))
+    monkeypatch.setenv("AGENT_CONTEXT_INPUT_TOKENS", tight_budget)
+    events = list(stream_agent_with_validation(graph, TOOL_QUESTION, config_stream, max_rounds=2))
+    assert any(kind == "replace" and payload == "重试已修正。" for kind, payload in events)
+    assert len(retry_wires) == 1
+    stream_wire = retry_wires[0]
+    assert stream_wire[0]["role"] == "system" and "省略了" in stream_wire[0]["content"]
+    assert any(item["role"] == "user" and item["content"] == TOOL_QUESTION for item in stream_wire)
+    assert any(item["role"] == "tool" and item["content"] == harness.tool_result for item in stream_wire)
+    assert not any("流式更早旧对话" in str(item.get("content", "")) for item in stream_wire)
+    assert all("yishu_turn_kind" not in item for item in stream_wire)
+
+
+def test_person_exists_next_turn_update_uses_full_uuid_from_c04_history(monkeypatch):
+    """Turn 1 calls real record_person(mode=create) -> status=exists with a 36-char UUID;
+    turn 2 reads the full UUID from the C-04 one-line history projection and updates it.
+    """
+    from clients.backend_client import BackendResponse
+    from tools import person_tools
+
+    full_uuid = "12345678-9abc-4def-8123-456789abcdef"
+    updates: list[tuple[str, dict]] = []
+
+    class _FakeBackend:
+        def list_persons(self, limit: int = 100):
+            return BackendResponse(
+                200,
+                [{"person_id": full_uuid, "display_name": "王秀兰", "effective_state": "家人"}],
+            )
+
+        def update_person(self, person_id: str, payload: dict):
+            assert str(UUID(person_id)) == full_uuid
+            updates.append((person_id, payload))
+            return BackendResponse(200, {"person_id": person_id, "effective_state": "家人·亲密"})
+
+    def complete(**kwargs):
+        wire = kwargs["messages"]
+        last = wire[-1]
+        if last["role"] == "user" and "帮我记一下" in last["content"]:
+            call = SimpleNamespace(
+                function=SimpleNamespace(
+                    name="record_person",
+                    arguments=json.dumps({"mode": "create", "display_name": "王秀兰", "kin_term": "老妈"}),
+                )
+            )
+            return RecordingProvider._reply("", finish="tool_calls", calls=[call])
+        if last["role"] == "tool":
+            data = json.loads(last["content"])
+            if data.get("status") == "exists":
+                return RecordingProvider._reply("已经记过王秀兰了，要更新她的称呼吗？")
+            assert data.get("status") == "ok" and data.get("person_id") == full_uuid
+            return RecordingProvider._reply("已经帮你更新好王秀兰的称呼了。")
+        assert last["role"] == "user" and "更新" in last["content"]
+        prior_person = next(item for item in wire if item["role"] == "tool")
+        assert prior_person["content"].startswith(f"{HISTORICAL_TOOL_PREFIX}record_person|")
+        extracted_id = next(
+            part.split("=", 1)[1] for part in prior_person["content"].split("|") if part.startswith("person_id=")
+        )
+        assert str(UUID(extracted_id)) == full_uuid
+        call = SimpleNamespace(
+            function=SimpleNamespace(
+                name="record_person",
+                arguments=json.dumps({"mode": "update", "person_id": extracted_id, "kin_term": "妈妈"}),
+            )
+        )
+        return RecordingProvider._reply("", finish="tool_calls", calls=[call])
+
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(completion=complete))
+    monkeypatch.setattr(person_tools, "get_backend_client", _FakeBackend)
+    gateway = LingquGateway(env={"COMPANY_LLM_API_KEY": "offline-person-fixture", "LINGQU_FALLBACK_ENABLED": "0"})
+    saver = MemorySaver()
+    monkeypatch.setattr(agent_core, "_AGENT_CACHE", None)
+    monkeypatch.setattr(agent_core, "_AGENT_NO_TOOLS", None)
+    monkeypatch.setattr(agent_core, "active_model_info", dict)
+    monkeypatch.setattr(agent_core, "get_memory_saver", lambda: saver)
+    monkeypatch.setattr(agent_core, "build_model", lambda: LingquChatModel(gateway=gateway))
+    monkeypatch.setattr(agent_core, "_TOOL_LIST", lambda: [person_tools.record_person])
+    monkeypatch.setenv("AGENT_HISTORY_COMPACTION_TOKENS", "0")
+
+    graph = agent_core.build_agent()
+    cfg = _config("person-exists-update")
+    turn1 = graph.invoke({"messages": [HumanMessage(content="帮我记一下王秀兰，是我老妈")]}, cfg)
+    assert "更新" in turn1["messages"][-1].content
+    assert updates == []
+
+    turn2 = graph.invoke({"messages": [HumanMessage(content="确认更新她的称呼为妈妈")]}, cfg)
+    assert "更新好" in turn2["messages"][-1].content
+    assert updates == [(full_uuid, {"kin_term": "妈妈"})]
+
+
+def test_malformed_recall_tool_result_in_history_does_not_break_next_turn(harness, monkeypatch):
+    """A malformed historical recall payload (e.g. hits=[], summaries=42) must degrade
+    conservatively instead of raising TypeError on subsequent turns.
+    """
+    monkeypatch.setenv("AGENT_HISTORY_COMPACTION_TOKENS", "0")
+    harness.tool_result = json.dumps({"hits": [], "summaries": 42}, ensure_ascii=False)
+    graph = agent_core.build_agent()
+    cfg = _config("malformed-recall")
+
+    turn1 = graph.invoke({"messages": [HumanMessage(content=TOOL_QUESTION)]}, cfg)
+    raw = next(msg for msg in turn1["messages"] if isinstance(msg, ToolMessage))
+    assert raw.content == harness.tool_result
+
+    turn2 = graph.invoke({"messages": [HumanMessage(content="顺便再聊两句，昨晚加班到十一点。")]}, cfg)
+    assert turn2["messages"][-1].content == "十一点。"
+    wire = harness.chat_calls[-1]
+    prior_tool = next(item for item in wire if item["role"] == "tool")
+    assert prior_tool["tool_call_id"] == raw.tool_call_id
+    assert prior_tool["content"].startswith(f"{HISTORICAL_TOOL_PREFIX}search_memories|")
+    assert f"ref=call:{raw.tool_call_id}" in prior_tool["content"]
+    assert len(prior_tool["content"]) <= MAX_HISTORICAL_LINE_CHARS
 
 
 @pytest.fixture
@@ -454,6 +658,18 @@ def test_postgres_replay_after_reopening_checkpoint(harness, postgres_dsn, compa
             assert result["messages"][-1].content == "十一点。"
             assert _sent_summaries(harness.chat_calls[-1]) == ([CORRECTION] if compaction else [])
             assert harness.tool_runs == ["测试记忆"]
+            reopened_wire = harness.chat_calls[-1]
+            reopened_tools = [item for item in reopened_wire if item["role"] == "tool"]
+            assert reopened_tools
+            assert all(
+                item["content"].startswith(HISTORICAL_TOOL_PREFIX)
+                and f"ref=call:{item['tool_call_id']}" in item["content"]
+                for item in reopened_tools
+            )
+            stored_tools = [
+                msg for msg in restored.get_state(config).values["messages"] if isinstance(msg, ToolMessage)
+            ]
+            assert any(msg.content == TOOL_RESULT for msg in stored_tools)
     finally:
         if checkpoint_ready:
             with PostgresSaver.from_conn_string(postgres_dsn) as cleanup_saver:

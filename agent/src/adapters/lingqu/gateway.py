@@ -110,6 +110,7 @@ class LingquGateway:
                 system=request.system,
                 user=request.user,
                 messages=request.messages,
+                non_boundary_indices=request.non_boundary_indices,
                 tools=request.tool_schemas,
                 max_tokens=min(max(budget, 1024 if has_tools else 256), 4096),
                 temperature=request.temperature,

@@ -216,6 +216,9 @@ def handle_tool_errors(request, handler):
         _text, artifact_id = artifacts.maybe_offload(tool_name, str(_clean))
         if artifact_id:
             metrics.observe_artifact()
+            if isinstance(result, ToolMessage):
+                meta = {**getattr(result, "response_metadata", {}), "artifact_id": artifact_id}
+                result = result.model_copy(update={"response_metadata": meta})
 
     # ── H-07：失败分四类，回灌的话术跟着变 ─────────────────────
     # 原来一律回「请检查入参后重试」：参数错、没权限、网络抖、真出故障
@@ -244,6 +247,7 @@ def handle_tool_errors(request, handler):
         # 整段入参回显进日志。
         err_head=result_text[-200:].replace("\n", " ") if is_error else "",
         failure_kind=failure_kind,
+        artifact_id=artifact_id,
         # 默认空。排查"工具到底返回了什么"时才设 AGENT_DEBUG_TOOL_RESULT=1——
         # 隐私纪律要求默认不落内容，但这一个开关的缺失曾让"空 ToolMessage"
         # 这类事实无法确认，只能靠 result_len 反推。
