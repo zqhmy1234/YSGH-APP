@@ -66,6 +66,7 @@ class Usage(LingquModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    cached_prompt_tokens: int | None = Field(default=None, ge=0)
 
 
 class ModelRequest(LingquModel):

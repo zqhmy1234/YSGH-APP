@@ -1,20 +1,22 @@
 """LingquChatModel 契约测试：协议翻译、工具 id、流式口径、唯一出口。
 
-全部使用进程内 FakeGateway，不触网、不需要 key；被测对象是适配器本身，
-Fake 只放在被测函数的**下游**（替代 LingquGateway），不是替代被测逻辑。
+测试使用 FakeGateway 或 LiteLLM 出站桩，无需网络或外部凭证。
 """
 
 from __future__ import annotations
 
 import ast
 import re
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
 from adapters.lingqu.contracts import LLMRequest, LLMResponse, ToolCall
+from adapters.lingqu.gateway import LingquGateway
 from lingqu_chat_model import LingquChatModel, build_model, split_messages
 
 _GATEWAY_FILE = Path(__file__).resolve().parents[3] / "src" / "adapters" / "lingqu" / "gateway.py"
@@ -137,6 +139,53 @@ def test_adapter_sends_full_messages_not_just_system_user():
     request = gateway.calls[0]
     assert [item["role"] for item in request.messages] == ["user", "assistant", "tool"]
     assert request.system  # min_length=1 由适配器兜底
+
+
+@pytest.mark.parametrize("mode", ["plain", "tool_history", "stream"])
+def test_provider_receives_complete_system_prompt(monkeypatch, mode):
+    sent = []
+
+    def completion(**kwargs):
+        sent.append(kwargs["messages"])
+        choice = SimpleNamespace(message=SimpleNamespace(content="收到。"), finish_reason="stop")
+        return SimpleNamespace(choices=[choice])
+
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(completion=completion))
+    gateway = LingquGateway(env={"COMPANY_LLM_API_KEY": "offline-fixture"})
+    model = LingquChatModel(gateway=gateway)
+    system = "约定。" * 3_000
+    notice = "系统末尾标记"
+    messages = [
+        SystemMessage(content=system),
+        SystemMessage(content=notice),
+        HumanMessage(content="帮我核对时间。"),
+    ]
+    if mode != "plain":
+        messages.extend(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "search_memories", "args": {}, "id": "call_1", "type": "tool_call"}
+                    ],
+                ),
+                ToolMessage(content="十一点", tool_call_id="call_1"),
+            ]
+        )
+
+    if mode == "stream":
+        list(model.stream(messages))
+    else:
+        model.invoke(messages)
+
+    (wire,) = sent
+    expected_roles = ["system", "user"]
+    if mode != "plain":
+        expected_roles.extend(["assistant", "tool"])
+    assert [item["role"] for item in wire] == expected_roles
+    assert wire[0]["content"] == f"{system}\n\n{notice}"
+    if mode != "plain":
+        assert wire[2]["tool_calls"][0]["id"] == wire[3]["tool_call_id"] == "call_1"
 
 
 def test_build_model_direct_channel(monkeypatch):

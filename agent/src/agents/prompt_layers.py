@@ -143,6 +143,7 @@ class PromptContext:
     tool_registry: Any = None
     skill_catalog: Any = None
     mcp_instructions: Any = None
+    omitted_history_messages: int = 0
 
 
 @dataclass(frozen=True)
@@ -303,6 +304,20 @@ class PromptAssembler:
                 "clip_with_marker",
                 lambda ctx: self._render_care(ctx.care_context),
             ),
+            PromptBlock(
+                "history_notice",
+                "system",
+                120,
+                None,
+                False,
+                "fail",
+                lambda ctx: (
+                    f"【历史省略】更早的 {ctx.omitted_history_messages} 条对话消息已省略。"
+                    "需要时查询可用记录，仍无法确认时说明当前只能看到近期内容。"
+                    if ctx.omitted_history_messages
+                    else ""
+                ),
+            ),
         )
 
     @property
@@ -324,6 +339,7 @@ class PromptAssembler:
         tool_registry: Any = None,
         skill_catalog: Any = None,
         mcp_instructions: Any = None,
+        omitted_history_messages: int = 0,
     ) -> str:
         """装配并返回完整 prompt；任一泄漏命中或契约破坏即 fail-closed。
 
@@ -342,6 +358,7 @@ class PromptAssembler:
                 tool_registry=tool_registry,
                 skill_catalog=skill_catalog,
                 mcp_instructions=mcp_instructions,
+                omitted_history_messages=omitted_history_messages,
             )
         )
 

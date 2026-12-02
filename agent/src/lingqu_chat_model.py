@@ -271,6 +271,9 @@ class LingquChatModel(BaseChatModel):
         extra_body: dict[str, Any] | None = None,
     ) -> Any:
         system, wire = split_messages(messages)
+        # LiteLLM sends the message array directly. The legacy system field has a separate character limit.
+        if any(isinstance(message, SystemMessage) and _content_text(message.content) for message in messages):
+            wire.insert(0, {"role": "system", "content": system})
         user = ""
         for item in wire:
             if item.get("role") == "user" and item.get("content"):

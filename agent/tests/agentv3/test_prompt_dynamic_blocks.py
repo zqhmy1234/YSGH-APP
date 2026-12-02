@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from agents import prompt_layers
 from agents.prompt_layers import (
     PromptAssembler,
     PromptAssemblyError,
@@ -59,12 +60,23 @@ def test_registry_order_and_authority() -> None:
         "relationship_note",
         "response_brief",
         "care",
+        "history_notice",
     ]
     assert [block.priority for block in blocks] == sorted(block.priority for block in blocks)
     authority = {block.name: block.authority for block in blocks}
     assert authority["base"] == "system"
     assert authority["memory_snapshot"] == "data"
     assert authority["mcp_instructions"] == "procedure"
+    assert authority["history_notice"] == "system"
+
+
+def test_history_notice_counts_toward_total_budget(monkeypatch) -> None:
+    assembler = PromptAssembler()
+    monkeypatch.setattr(prompt_layers, "MAX_PROMPT_CHARS", len(BASE))
+
+    assert assembler.assemble(BASE) == BASE
+    with pytest.raises(PromptAssemblyError, match="超过硬上限"):
+        assembler.assemble(BASE, omitted_history_messages=3)
 
 
 def test_environment_renders_only_given_facts() -> None:

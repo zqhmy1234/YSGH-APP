@@ -76,6 +76,22 @@ def test_missing_company_key_skips_to_provider_key():
     assert calls[1]["profile_id"] == "qwen/qwen4-max"
 
 
+def test_debug_failure_log_redacts_system_prompt(monkeypatch, caplog):
+    monkeypatch.setenv("AGENT_DEBUG_LLM_BODY", "1")
+    engine = FakeEngine(error=BadRequestError("invalid parameter", status_code=400))
+    gateway = _gateway(engine)
+    system = "私有上下文测试标记"
+    messages = ({"role": "system", "content": system}, {"role": "user", "content": "测试消息"})
+
+    with pytest.raises(Exception, match="bad_request"):
+        gateway.complete(LLMRequest(system=system, user="测试消息", messages=messages))
+
+    assert engine.calls[0][1].messages == messages
+    assert system not in caplog.text
+    assert '"role": "system", "content": "[redacted]"' in caplog.text
+    assert '"role": "user"' in caplog.text
+
+
 def test_probe_uses_token_floor_and_health():
     engine = FakeEngine()
     gateway = _gateway(engine)

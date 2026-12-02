@@ -21,11 +21,11 @@ from .catalog import Catalog, CatalogError, load_catalog
 from .contracts import Health, HealthState, LLMRequest, LLMResponse, ModelProfile, ModelReply, ModelRequest, ToolCall
 from .credentials import MissingCredential, SecretResolver
 from .engine import LiteLLMEngine, ModelEngine
-
-logger = logging.getLogger(__name__)
 from .errors import LingquError, PortError, PortTimeout, PortUnavailable, ProviderTimeout, should_fallback
 from .router import Route, RoutingPolicy
 from .telemetry import Telemetry
+
+logger = logging.getLogger(__name__)
 
 # 拍板：降级矩阵里“429 → 恰好 1 次 fallback”。The catalog may list a longer
 # chain for other purposes, but a single call never hops more than once.
@@ -137,12 +137,16 @@ class LingquGateway:
                     fallback_index=index,
                 )
                 if os.getenv("AGENT_DEBUG_LLM_BODY") == "1":
-                    # 只在上游 4xx/5xx 时打印，且截断：用于定位"报文里到底缺了什么"
+                    # 保留报文结构供排查，避免记录 system prompt 中的用户上下文。
+                    debug_messages = [
+                        {"role": "system", "content": "[redacted]"} if msg.get("role") == "system" else msg
+                        for msg in model_request.messages
+                    ]
                     logger.warning(
                         "llm_request_failed kind=%s extra_body=%s messages=%s",
                         error.kind,
                         json.dumps(model_request.extra_body, ensure_ascii=False)[:300],
-                        json.dumps(list(model_request.messages), ensure_ascii=False)[:2000],
+                        json.dumps(debug_messages, ensure_ascii=False)[:2000],
                     )
                 if should_fallback(error) and index < len(candidates) - 1:
                     continue
