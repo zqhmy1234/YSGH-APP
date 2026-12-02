@@ -357,11 +357,11 @@ jobs:
           p = pathlib.Path('.cowork-temp/b9-truth50.json')
           if not p.exists():
               print('::error::B9 报告未产出'); sys.exit(1)
-          d = json.loads(p.read_text(encoding='utf-8'))
-          missing = [k for k in ('command','generated_at','env') if k not in d]
+          truth = json.loads(p.read_text(encoding='utf-8')).get('truth', {})
+          missing = [k for k in ('command','generated_at','env') if k not in truth]
           if missing:
               print(f'::error::B9 报告缺口径自证字段: {missing}'); sys.exit(1)
-          print(f"::notice::B9 报告口径齐全 command={d['command']} generated_at={d['generated_at']}")
+          print(f"::notice::B9 报告口径齐全 command={truth['command']} generated_at={truth['generated_at']}")
           PYEOF
 
       - name: Run RAG integration tests (pytest -m rag)
