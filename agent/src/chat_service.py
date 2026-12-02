@@ -102,6 +102,48 @@ def _is_production() -> bool:
     return is_production()
 
 
+def _model_name() -> str:
+    """本轮用的模型名（只用于日志，不暴露给用户）。"""
+    try:
+        from lingqu_chat_model import active_model_info
+
+        return str(active_model_info().get("model") or "")
+    except Exception:  # noqa: BLE001 —— 取不到就不记，不影响对话
+        return ""
+
+
+def _ctx_assembly_chars() -> str:
+    """本轮装配出的 system prompt 总字数（由 prompt_layers 写入）。"""
+    try:
+        from yishu.context import request_context
+
+        ctx = request_context.get()
+        return str((getattr(ctx, "extra", None) or {}).get("assembly_chars") or 0)
+    except Exception:  # noqa: BLE001
+        return "0"
+
+
+def _ctx_history_msgs(result) -> int:
+    """本轮之前的历史消息数（= 总消息数 - 本轮新增）。"""
+    try:
+        msgs = (result or {}).get("messages") or []
+        return max(0, len(msgs) - 4)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _ctx_prompt_fp() -> str:
+    """本轮装配出的 prompt 指纹（由 prompt_layers 写进请求上下文）。"""
+    try:
+        from yishu.context import request_context
+
+        ctx = request_context.get()
+        extra = getattr(ctx, "extra", None) or {}
+        return str(extra.get("assembly_fp") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _agent_summary_fields(summary: dict) -> dict:
     """把 agent 运行时摘要摊平成可安全入日志的标量字段。
 
@@ -578,6 +620,20 @@ def health() -> HealthResponse:
     )
 
 
+@app.get("/metrics")
+def metrics_snapshot(x_agent_token: str | None = Header(default=None)) -> dict:
+    """进程内指标快照（H-09）。
+
+    鉴权口径与 `/internal/checkpoints` 一致：同一把 `AGENT_SERVICE_TOKEN`。
+    指标虽是聚合数，但里面有灰度分组与失败分布，属于运行态信息，
+    不该像 `/health` 那样裸奔（8300 只对内，但"只对内"不是鉴权）。
+    """
+    _require_token(x_agent_token)
+    from agents import metrics as _metrics
+
+    return _metrics.snapshot()
+
+
 @app.delete("/internal/checkpoints/{user_id}")
 def delete_user_checkpoints(
     user_id: str,
@@ -689,7 +745,27 @@ def chat(req: ChatRequest, x_agent_token: str | None = Header(default=None)) -> 
             validator_status=diag.get("status"),
             agent_ms=diag.get("agent_ms"),
             usage=diag.get("usage"),
+            # H-04：一轮能还原——用的哪个模型、装配出的 prompt 是哪一版
+            model=_model_name(),
+            assembly_fp=_ctx_prompt_fp(),
+            budget=(diag.get("budget") or {}),
         )
+        # H-09：一轮一行指标（进程内累计，/metrics 可读）
+        try:
+            from agents import metrics as _metrics
+
+            _budget = (diag.get("budget") or {})
+            _metrics.observe_turn(
+                prompt_chars=int(_ctx_assembly_chars()),
+                history_msgs=int(_ctx_history_msgs(result)),
+                tool_calls=int(diag.get("tool_calls") or 0),
+                status=str(diag.get("status") or ""),
+                stop_reason=str(_budget.get("stopped") or ""),
+                variant=str(_budget.get("variant") or ""),
+            )
+        except Exception:  # noqa: BLE001 —— 指标不能打断对话
+            pass
+
         meta = result.get("_meta") if isinstance(result, dict) else None
         reply = _normalize_reply(result)
         if not reply.strip():

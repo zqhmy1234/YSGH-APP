@@ -4,7 +4,7 @@
 > 历史长文不堆在这里；考古用 `git log`。
 
 **最后更新**：2026-12-02
-**分支**：`develop` ｜ **Lingqu 修复基线**：`40c41373`（实际 HEAD 以 `git rev-parse HEAD` 为准）
+**分支**：`codex/context-engineering` ｜ **集成基线**：`origin/develop@0b86a8cb`（实际 HEAD 以 `git rev-parse HEAD` 为准）
 
 ---
 
@@ -18,7 +18,9 @@
 
 **2026-12-02 · C-05 缓存核验**：Lingqu 已保留上游缓存命中 token，`cache-check` 可对相同合成前缀发两次同路由请求。离线验证区分字段缺失、零命中和正命中，定向回归 182 项通过，2 项 live 未运行。当前机器缺少 Infisical 连接配置和模型凭证，实际命中仍待测，prompt 顺序维持现有布局。
 
-- **集成阻塞**：全仓 Ruff 在后端、研究与脚本目录的存量文件中命中 186 项，37 项可安全自动修复。`llm_provider.py` 的两条公开常量误报已修复，Windows 提交钩子优先使用项目虚拟环境。最近一次完整门禁的后端 pytest 与 API 冒烟也有存量阻塞，测试库缺 `contents.mime`。本轮以 `40c41373` 为基线，发布至独立审阅分支 `codex/context-engineering`，远端 `develop` 已前进到 `0b86a8cb`。
+**2026-12-02 · Context 集成**：吸收远端 Harness 提交，并从本地 `codex/context-compaction@6116d7e0` 移植滚动摘要、召回去重、网页预览入库和定向回放测试。压缩与主 Agent 共用状态定义。摘要游标消失后清理旧摘要，以覆盖清空同一会话的路径。定向离线回归 249 项通过，2 项需隔离 PostgreSQL，2 项 live 与 1 项 Windows 权限断言未执行。Windows 权限断言在原始 develop 已复现。
+
+- **集成阻塞**：全仓 Ruff 在后端、研究与脚本目录的存量文件中命中 186 项。最近一次完整门禁的后端 pytest 与 API 冒烟有存量阻塞，测试库缺 `contents.mime`。Context 通过单一 PR 交付审阅，完整验收仍待全量门禁。
 
 **2026-12-01：台账 25 条缺陷修完 23 条。**
 

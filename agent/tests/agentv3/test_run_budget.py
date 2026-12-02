@@ -1,0 +1,165 @@
+"""单轮预算与终止条件（H-01）+ 失败四类（H-07）。"""
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from agents import run_budget as rb
+
+
+@pytest.fixture(autouse=True)
+def _clean():
+    rb.reset()
+    yield
+    rb.reset()
+
+
+def _budget(**kw):
+    b = rb.RunBudget(**kw)
+    return b
+
+
+def test_wall_clock_stops_further_tool_calls():
+    """超过墙钟就不再执行工具，并给出"把话说完"的指令。"""
+    b = _budget(deadline_s=0.01)
+    time.sleep(0.02)
+    reason = b.check("search_memories", {"query": "x"})
+    assert reason and "秒" in reason
+    # 一旦设了 stop_reason，后续调用一律被拦（不再执行）
+    assert b.check("list_persons", {}) == reason
+
+
+def test_tool_call_cap():
+    # reserve_ratio=0：这条专测**硬上限**，收尾预留由 test_reserve_* 覆盖
+    b = _budget(max_tool_calls=2, deadline_s=99, reserve_ratio=0)
+    assert b.check("a", 1) == ""
+    b.record("a")
+    assert b.check("b", 2) == ""
+    b.record("b")
+    assert "2 次" in b.check("c", 3)
+
+
+def test_same_signature_repeat_stops_on_third():
+    """同名同参：第 3 次不该再执行（结果不会变）。"""
+    b = _budget(max_repeat=2, deadline_s=99)
+    assert b.check("search_memories", {"q": "大理"}) == ""
+    assert b.check("search_memories", {"q": "大理"}) == ""
+    third = b.check("search_memories", {"q": "大理"})
+    assert third and "同样的参数" in third
+
+
+def test_different_args_are_not_treated_as_repeat():
+    """换关键词继续找是正常行为，不能被当成重复。"""
+    b = _budget(max_repeat=2, deadline_s=99)
+    for q in ("大理", "云南", "洱海", "双廊"):
+        assert b.check("search_memories", {"q": q}) == ""
+
+
+def test_interleaved_tools_reset_repeat_streak():
+    b = _budget(max_repeat=2, deadline_s=99)
+    assert b.check("a", 1) == ""
+    assert b.check("b", 2) == ""
+    # 回到 a，但中间隔了 b —— 连续计数被打断，按新签名算
+    assert b.check("a", 1) == ""
+
+
+def test_record_counts_per_tool():
+    b = _budget(deadline_s=99)
+    b.record("search_memories")
+    b.record("search_memories")
+    b.record("save_memory")
+    assert b.tool_dist == {"search_memories": 2, "save_memory": 1}
+    assert b.tool_calls == 3
+
+
+@pytest.mark.parametrize(
+    "text,exc,kind",
+    [
+        ("HTTP 403 不属于当前用户", "", rb.FAIL_PERMISSION),
+        ("CONSENT_REQUIRED", "", rb.FAIL_PERMISSION),
+        ("422 参数不合法", "", rb.FAIL_ARG),
+        ("missing required field", "", rb.FAIL_ARG),
+        ("ReadTimeout timeout", "", rb.FAIL_TRANSIENT),
+        ("503 unavailable", "", rb.FAIL_TRANSIENT),
+        ("KeyError 'foo'", "KeyError", rb.FAIL_UNKNOWN),
+    ],
+)
+def test_classify_failure(text, exc, kind):
+    assert rb.classify_failure(text, exc) == kind
+
+
+def test_failure_reply_tells_next_step_not_just_failed():
+    """四类话术必须各不相同，且都说清"下一步做什么"。"""
+    replies = {k: rb.failure_reply(k, "save_memory") for k in
+               (rb.FAIL_ARG, rb.FAIL_TRANSIENT, rb.FAIL_PERMISSION, rb.FAIL_UNKNOWN)}
+    assert len(set(replies.values())) == 4
+    assert "改对再试" in replies[rb.FAIL_ARG]
+    assert "稍后再试" in replies[rb.FAIL_TRANSIENT]
+    assert "设置" in replies[rb.FAIL_PERMISSION]
+    assert "别反复试" in replies[rb.FAIL_UNKNOWN]
+    # 不得泄露异常原文
+    assert "Traceback" not in replies[rb.FAIL_UNKNOWN]
+
+
+def test_summary_shape():
+    b = _budget(deadline_s=99)
+    b.check("a", 1)
+    b.record("a")
+    b.record_failure(rb.FAIL_ARG)
+    s = b.summary()
+    assert s["tool_calls"] == 1 and s["failures"] == {rb.FAIL_ARG: 1}
+    assert s["stopped"] == ""
+
+
+# ══ 工具计数不能一调用数两遍（2026-12-01 发现的老 bug）═══════════════════
+
+def _msgs():
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    return [
+        HumanMessage(content="看看我记过哪些人，顺便看收藏"),
+        AIMessage(content="", tool_calls=[
+            {"name": "list_persons", "args": {}, "id": "c1"},
+            {"name": "get_knowledge_summary", "args": {}, "id": "c2"},
+        ]),
+        ToolMessage(content="{}", tool_call_id="c1", name="list_persons"),
+        ToolMessage(content="{}", tool_call_id="c2", name="get_knowledge_summary"),
+        AIMessage(content="好", tool_calls=[{"name": "search_favorites", "args": {}, "id": "c3"}]),
+        ToolMessage(content="{}", tool_call_id="c3", name="search_favorites"),
+    ]
+
+
+def test_count_tool_calls_not_doubled():
+    from utils.output_validator import _count_tool_messages, tool_call_distribution
+
+    assert _count_tool_messages(_msgs()) == 3
+    assert tool_call_distribution(_msgs()) == {
+        "list_persons": 1,
+        "get_knowledge_summary": 1,
+        "search_favorites": 1,
+    }
+
+
+def test_proposed_but_unanswered_still_counted():
+    """提议了但没结果（被预算拦下）也要算一次，否则会低估。"""
+    from langchain_core.messages import AIMessage, HumanMessage
+    from utils.output_validator import _count_tool_messages
+
+    msgs = [HumanMessage(content="x"), AIMessage(content="", tool_calls=[
+        {"name": "find_file", "args": {}, "id": "c9"}])]
+    assert _count_tool_messages(msgs) == 1
+
+
+def test_same_tool_total_cap_catches_arg_variation():
+    """换参数硬找（签名不同）也要被拦住 —— 这是递归上限被撞的真实原因。
+    2026-12-01 实测：模型换 limit/days 反复调同一个工具，signature 全不同，
+    单靠"同签名重复"拦不住，最后撞 recursion_limit 整轮报废。
+    """
+    b = rb.RunBudget(deadline_s=99, max_tool_calls=20, reserve_ratio=0,
+                     max_repeat=9, max_per_tool=3, enforce=True)
+    for i, days in enumerate((7, 30, 90)):
+        assert b.check("get_recent_memories", {"days": days}) == ""
+        b.record("get_recent_memories")
+    reason = b.check("get_recent_memories", {"days": 365})
+    assert reason and "已经调了 3 次" in reason

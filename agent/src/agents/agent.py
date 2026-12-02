@@ -8,7 +8,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NotRequired
 
 from langchain.agents import AgentState as LangChainAgentState
 from langchain.agents import create_agent
@@ -16,6 +16,8 @@ from langchain.agents.middleware import dynamic_prompt, wrap_tool_call
 from langchain_core.messages import AIMessage, AnyMessage, RemoveMessage, ToolMessage, convert_to_messages
 from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
 
+from agents import artifacts, metrics, run_budget
+from agents.context_compaction import HistoryCompaction, HistorySummary
 from agents.prompt_layers import PromptAssembler, PromptPersonaView
 from agents.skills import read_skill, reset_read_skills
 
@@ -129,6 +131,7 @@ def _windowed_messages(old, new):
 
 class AgentState(LangChainAgentState):
     messages: Annotated[list[AnyMessage], _windowed_messages]
+    history_summary: NotRequired[HistorySummary | None]
 
 
 @wrap_tool_call
@@ -149,6 +152,19 @@ def handle_tool_errors(request, handler):
         tool_name = (request.tool_call or {}).get("name", "unknown")
     except Exception:  # noqa: BLE001,S110 —— 取名字失败不能连带影响主流程
         pass
+
+    # ── H-01：执行**之前**判预算 ────────────────────────────────
+    # 等花完了再停，等于把半句话留给用户；所以先看还能不能调。
+    b = run_budget.current()
+    _args_now = (request.tool_call or {}).get("args") or {}
+    if b is not None:
+        blocked = b.check(tool_name, _args_now)
+        if blocked:
+            from yishu.observability import log_event
+
+            log_event("tool_blocked_by_budget", level=logging.WARNING,
+                      tool=tool_name, reason=blocked[:60])
+            return ToolMessage(content=blocked, tool_call_id=request.tool_call["id"])
 
     started = time.perf_counter()
     try:
@@ -188,6 +204,36 @@ def handle_tool_errors(request, handler):
     # 工具失败在日志里完全不可见，只表现为 LLM 反复重试直到撞递归上限。
     # 因此必须从返回值里识别这层包装，否则这类故障永远查不出来。
     is_error = "Error invoking tool" in result_text or "操作遇到问题" in result_text
+    if b is not None:
+        b.record(tool_name)
+
+    # ── H-08：读类工具的大结果落库，上下文只留摘要 ───────────────
+    # 只压"可以重跑"的读类工具：标记里让模型用同样参数再调一次即可回捞。
+    # 写类工具结果短，且重跑有副作用，一律不压。
+    artifact_id = ""
+    if not is_error:
+        # 用干净的 content，不用 str(ToolMessage)（那是 repr，会多出 content= 外壳）。
+        # H-08：只留档，**不动返回给模型的正文**——当前轮的结果模型正要拿去回答。
+        _clean = result.content if isinstance(result, ToolMessage) else result_text
+        _text, artifact_id = artifacts.maybe_offload(tool_name, str(_clean))
+        if artifact_id:
+            metrics.observe_artifact()
+
+    # ── H-07：失败分四类，回灌的话术跟着变 ─────────────────────
+    # 原来一律回「请检查入参后重试」：参数错、没权限、网络抖、真出故障
+    # 收到同一句话，模型只能瞎试，用户听到的永远是"服务不可用"。
+    failure_kind = ""
+    if is_error:
+        failure_kind = run_budget.classify_failure(result_text)
+        if b is not None:
+            b.record_failure(failure_kind)
+        metrics.observe_failure(failure_kind)
+        result = ToolMessage(
+            content=run_budget.failure_reply(failure_kind, tool_name),
+            tool_call_id=getattr(result, "tool_call_id", None) or request.tool_call["id"],
+        )
+        result_text = str(result)
+
     log_event(
         "tool_failed" if is_error else "tool_done",
         level=logging.ERROR if is_error else logging.INFO,
@@ -199,6 +245,7 @@ def handle_tool_errors(request, handler):
         # 错误摘要截到 200 字：足够看出"哪类错"（参数校验/DB/权限），又不至于把
         # 整段入参回显进日志。
         err_head=result_text[-200:].replace("\n", " ") if is_error else "",
+        failure_kind=failure_kind,
         # 默认空。排查"工具到底返回了什么"时才设 AGENT_DEBUG_TOOL_RESULT=1——
         # 隐私纪律要求默认不落内容，但这一个开关的缺失曾让"空 ToolMessage"
         # 这类事实无法确认，只能靠 result_len 反推。
@@ -351,6 +398,7 @@ def inject_turn_context(request) -> str:
 # create_agent 会合并中间件与图的状态定义。统一 schema，保留自定义 messages reducer。
 handle_tool_errors.state_schema = AgentState
 inject_turn_context.state_schema = AgentState
+HistoryCompaction.state_schema = AgentState
 
 
 def build_agent(ctx=None):
@@ -392,7 +440,7 @@ def build_agent(ctx=None):
         model=llm,
         system_prompt=cfg.get("sp"),
         tools=[*tools, read_skill],  # skill 读取工具不入 _TOOL_LIST / parity
-        middleware=[handle_tool_errors, inject_turn_context],
+        middleware=[handle_tool_errors, inject_turn_context, HistoryCompaction(llm)],
         checkpointer=get_memory_saver(),
         state_schema=AgentState,
     )
@@ -453,7 +501,7 @@ def build_agent_no_tools(ctx=None):
         tools=[],  # 关键：无工具（重试轮连 read_skill 也不给）
         # 重试轮无工具（连 read_skill 也不给），技能目录也不再额外注入；
         # PromptAssembler 的 skill_catalog 层仍按 ctx 渲染，调用方不传就不出现。
-        middleware=[handle_tool_errors, inject_turn_context],
+        middleware=[handle_tool_errors, inject_turn_context, HistoryCompaction()],
         checkpointer=get_memory_saver(),
         state_schema=AgentState,
     )
@@ -518,6 +566,8 @@ def _prepare_run(user_id: str, ctx):
     # 每轮开头清空"本轮已读 skill"集合（ContextVar 并发隔离）：避免上一轮读过
     # 的技能在下一轮被误判为"已读"而拿不到正文。
     reset_read_skills()
+    # 单轮预算（H-01）：每轮一份，含墙钟 / 工具次数 / 同签名重复
+    run_budget.start_run()
 
     # 对话上下文隔离：优先用调用方给的 thread_id（run_agent HTTP 入口传的是
     # 会话 id），缺省才退回 user_id。
@@ -533,7 +583,8 @@ def _prepare_run(user_id: str, ctx):
         recursion_limit = 10
     config = {
         "configurable": {"thread_id": thread_id},
-        "recursion_limit": recursion_limit,
+        # The before_agent compaction hook uses one graph step.
+        "recursion_limit": recursion_limit + 1,
     }
     heal_dangling_tool_calls(agent, config)
     return agent, config

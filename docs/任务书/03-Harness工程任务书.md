@@ -17,6 +17,34 @@
 
 ---
 
+
+---
+
+## 进度（2026-12-01 夜，全部 8 条）
+
+| 编号 | 状态 | 落地位置 | 备注 |
+|---|---|---|---|
+| **H-01** 六项终止 | **完成（5/6）** | `agents/run_budget.py` + 中间件 | 步数（`recursion_limit`）/ 墙钟 60s / 工具总次数 12 / 同签名重复 3 / **同工具总次数 4** 均生效；**token 做不了**——网关不回 usage（实测 `tokens_in=0`） |
+| **H-02** 预算前置 | **完成** | 同上 `reserve_ratio=0.2` | 执行**前**判断；最后 20% 只收尾不开新事，保证"能把话说完整" |
+| **H-04** Trace | **完成** | `prompt_layers` · `chat_service` | `assembly_fp` + 每块字数 + `model` + `budget` + `variant` |
+| **H-06** 完成声明对账 | **完成（删除域）** | `OutputValidator._check_delete_claims` | 说删了要真删；说"永久"必须 `undoable=false`；定语指代不误判 |
+| **H-07** 失败四类 | **完成** | `run_budget.classify_failure` | arg / transient / permission / unknown，话术各异 |
+| **H-08** 大结果留档 | **完成（只留档，不截断当前轮）** | `agents/artifacts.py` → `/data/artifacts` | 见下方"设计修正" |
+| **H-09** 指标 | **完成（6 项）** | `agents/metrics.py` + `GET /metrics` | turns / stopped / artifacts / prompt 字数分布 / 工具数分布 / 校验状态 / 失败类型 / 灰度分组；**token 仍缺** |
+| **H-10** 灰度回滚 | **完成** | `agents/rollout.py` | 按 `user_id` 确定性分桶；`AGENT_ROLLOUT_PCT` 控制；A 组 shadow 只记不拦，调回 0 即全量回退 |
+
+### 两条设计修正（实测踩出来的）
+
+**① 「压掉大结果、让模型需要时再调一次」是错的——会死循环。**
+第一版把超长结果换成"摘要 + 需要就再调一次"，模型真的去再调，再调又被截断，
+最后撞 `recursion_limit`，那一轮回复直接报废（日志 `validator_status=recursion_salvaged`）。
+**结论：截断必须按"历史"粒度做（只压上一轮以前），不能压当前轮**——当前轮的结果模型正要拿去回答。
+现在 H-08 只做"服务端留档"，正文原样返回；真正的上下文瘦身留给 C-04。
+
+**② 同签名重复拦不住"换参数硬找"。**
+模型换 `days`/`limit` 反复调同一个工具时，签名全不同，"同签名"规则一次都不触发。
+补了**同工具总次数**上限（默认 4），这才是"无进展"的真正抓手。
+
 ## 一、完全体长什么样
 
 一次对话在系统里是这样跑完的：

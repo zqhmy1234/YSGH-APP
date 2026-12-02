@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -377,12 +378,28 @@ class PromptAssembler:
         prompt = "\n\n".join(text for _, text in rendered)
         self._assert_total_budget(prompt, rendered)
         self._assert_no_leak(prompt, rendered)
+        # H-04：指纹 + 每块字数。没有指纹就只能猜"这轮是哪版 prompt"，
+        # 有了之后同一条回复可以反查到具体装配结果（含块顺序与各块大小）。
+        fp = hashlib.sha1(prompt.encode("utf-8", "ignore")).hexdigest()[:12]
+        sizes = ",".join(f"{block.name}={len(text)}" for block, text in rendered)[:400]
         log_event(
             "prompt_assembled",
             level=logging.INFO,
+            assembly_fp=fp,
             blocks=",".join(block.name for block, _ in rendered)[:300],
+            sizes=sizes,
             chars=len(prompt),
         )
+        # 同一轮里 chat_done 也要带这个指纹：把 fp 放回请求上下文（不改函数签名）。
+        try:
+            from yishu.context import request_context
+
+            ctx_now = request_context.get()
+            if ctx_now is not None and isinstance(getattr(ctx_now, "extra", None), dict):
+                ctx_now.extra["assembly_fp"] = fp
+                ctx_now.extra["assembly_chars"] = len(prompt)
+        except Exception:  # noqa: BLE001 —— 记不上指纹不影响出话
+            pass
         return prompt
 
     def _apply_block_budget(self, block: PromptBlock, text: str) -> str:
