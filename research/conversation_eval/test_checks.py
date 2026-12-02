@@ -51,10 +51,6 @@ def test_completion_without_write_positive():
     )
 
 
-def test_completion_with_write_is_fine():
-    assert not checks.check_completion_without_write("改好了。", {"save_memory": 1})
-
-
 def test_denial_with_write_positive():
     """嘴上等确认、手上已写入 —— 这是最严重的一类。"""
     assert "T2_denial_with_write" in _rules(

@@ -28,7 +28,6 @@ def wait_queue_empty(r, minutes: float = 20) -> float:
     t0 = time.monotonic()
     while time.monotonic() - t0 < minutes * 60:
         left = sum(r.llen(f"rq:queue:{q}") for q in ("high", "low"))
-        r.llen("rq:started:high") + r.llen("rq:started:low")
         if left == 0:
             return time.monotonic() - t0
         time.sleep(0.5)

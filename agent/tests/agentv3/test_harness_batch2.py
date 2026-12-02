@@ -8,9 +8,7 @@ import time
 
 import pytest
 
-from agents import artifacts as art
-from agents import metrics, rollout
-from agents import run_budget as rb
+from agents import artifacts as art, metrics, rollout, run_budget as rb
 
 
 # ── H-02 收尾预留 ────────────────────────────────────────────────

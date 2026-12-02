@@ -14,8 +14,7 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from sqlalchemy.engine import make_url
 
 from adapters.lingqu.gateway import LingquGateway
-from agents import agent as agent_core
-from agents import context_compaction
+from agents import agent as agent_core, context_compaction
 from agents.context_compaction import KEEP_TURNS, SUMMARY_HEADER, SUMMARY_TASK
 from lingqu_chat_model import LingquChatModel
 from utils.output_validator import build_evidence_refs

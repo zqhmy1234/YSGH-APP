@@ -167,7 +167,7 @@ def test_same_tool_total_cap_catches_arg_variation():
     单靠"同签名重复"拦不住，最后撞 recursion_limit 整轮报废。
     """
     b = rb.RunBudget(deadline_s=99, max_tool_calls=20, reserve_ratio=0, max_repeat=9, max_per_tool=3, enforce=True)
-    for _i, days in enumerate((7, 30, 90)):
+    for days in (7, 30, 90):
         assert b.check("get_recent_memories", {"days": days}) == ""
         b.record("get_recent_memories")
     reason = b.check("get_recent_memories", {"days": 365})
