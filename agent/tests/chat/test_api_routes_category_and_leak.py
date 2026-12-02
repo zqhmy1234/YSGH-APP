@@ -29,12 +29,14 @@
 from __future__ import annotations
 
 import os
+from secrets import token_hex
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from web import api_routes as ar
+from yishu.context import new_context, request_context
 
 
 @pytest.fixture(scope="module")
@@ -180,10 +182,14 @@ def test_missing_token_is_rejected_when_token_configured(client, auth_headers):
     assert r.status_code == 401
 
 
-def test_missing_user_id_is_rejected(client):
-    """无 user_id ⇒ 400（fail-closed，2026-10-04 移除 COZE_USER_ID 兜底后口径）。"""
-    token = (os.getenv("AGENT_SERVICE_TOKEN") or "").strip()
-    if not token:
-        pytest.skip("AGENT_SERVICE_TOKEN 未配置，本用例不适用")
-    r = client.get("/api/memories", headers={"X-Agent-Token": token})
+def test_missing_user_id_is_rejected(client, monkeypatch):
+    """有效服务令牌不能用已有上下文的用户身份代替请求身份。"""
+    token = token_hex(32)
+    monkeypatch.setenv("AGENT_SERVICE_TOKEN", token)
+    previous = request_context.set(new_context(method="test", user_id="another_user"))
+    try:
+        r = client.get("/api/memories", headers={"X-Agent-Token": token})
+    finally:
+        request_context.reset(previous)
     assert r.status_code == 400
+    assert r.json()["detail"] == "缺少 user_id"
