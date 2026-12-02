@@ -162,8 +162,7 @@ def handle_tool_errors(request, handler):
         if blocked:
             from yishu.observability import log_event
 
-            log_event("tool_blocked_by_budget", level=logging.WARNING,
-                      tool=tool_name, reason=blocked[:60])
+            log_event("tool_blocked_by_budget", level=logging.WARNING, tool=tool_name, reason=blocked[:60])
             return ToolMessage(content=blocked, tool_call_id=request.tool_call["id"])
 
     started = time.perf_counter()

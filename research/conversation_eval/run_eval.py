@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import date
+from datetime import UTC, datetime
 from pathlib import Path
 
 import checks
@@ -27,14 +27,14 @@ CASES = ROOT / "data" / "cases.jsonl"
 
 
 def load_cases(path: Path) -> list[dict]:
-    return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def evaluate(cases: list[dict]) -> tuple[list[dict], list[dict]]:
     rows: list[dict] = []
     wrote_before = False        # 会话内累计：前面几轮有没有写过
-    for case in cases:
-        case = {**case, "prior_write": wrote_before}
+    for original_case in cases:
+        case = {**original_case, "prior_write": wrote_before}
         findings = checks.run_deterministic(case)
         wrote_before = wrote_before or checks._has_write(case.get("tools") or {})
         rows.append(
@@ -124,7 +124,7 @@ def main() -> int:
     stats = summarize(rows)
     print(f"\n确定性层：TP={stats['tp']} FP={stats['fp']} FN={stats['fn']} 干净={stats['tn']}")
     # TNR 的分母是"干净样本"，样本太少时百分比没有意义（审计 B3：别把不会做的题算成做对）
-    tnr = stats["tnr"] if stats["tn"] >= 10 else "不适用（干净样本仅 %d 条）" % stats["tn"]
+    tnr = stats["tnr"] if stats["tn"] >= 10 else f"不适用（干净样本仅 {stats['tn']} 条）"
     print(f"  TPR={stats['tpr']}  TNR={tnr}   （20 条同源调参，只证明规则能跑，不证明泛化）")
     print(f"语义层：待评 {stats['semantic_pending']} 条 —— 裁判未校准，未参与判定")
     if stats["known_issue"]:
@@ -140,7 +140,7 @@ def main() -> int:
 
     if args.judge:
         print("\nL4 语义裁判：")
-        for case, row in zip(cases, rows):
+        for case, row in zip(cases, rows, strict=False):
             if not row["expected_semantic"]:
                 continue
             verdicts = judges.judge(case)
@@ -148,12 +148,12 @@ def main() -> int:
 
     if args.html:
         payload = {
-            "date": date.today().isoformat(),
+            "date": datetime.now(UTC).astimezone().date().isoformat(),
             "stats": stats,
             "cases": [
                 {**{k: c.get(k) for k in ("id", "turn", "scene", "user", "reply", "tools")},
                  **{k: r[k] for k in ("violations", "warnings", "expected_semantic", "findings", "known_issue")}}
-                for c, r in zip(cases, rows)
+                for c, r in zip(cases, rows, strict=False)
             ],
         }
         html_path = Path(args.html)
@@ -175,7 +175,7 @@ def main() -> int:
         out = Path(args.json)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(
-            {"date": date.today().isoformat(), "cases": len(cases),
+            {"date": datetime.now(UTC).astimezone().date().isoformat(), "cases": len(cases),
              "stats": stats, "rows": rows, "conversation": convo,
              "tool_contract": {"payloads": len(payloads),
                                "findings": [f.evidence for f in contract]}},

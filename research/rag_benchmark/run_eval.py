@@ -169,9 +169,9 @@ def _run_scale_point(size: int, n_queries: int = 50) -> dict:
     A-4（2026-10-14）修：索引与查询**都用 SCALE_COLLECTION**（此前两者不同库，
     P95 没测在实际语料上）。另加 warm-up 排除 BGE 冷加载，避免首次查询把 P95 抬高。
     """
-    from app.schemas.search import SearchQuery
-    from app.infra.embedding import encode_query
     from app.domain.search import search
+    from app.infra.embedding import encode_query
+    from app.schemas.search import SearchQuery
 
     corpus = _load_json(BENCH_DIR / "corpora" / "corpus_e_scale.json")["items"][:size]
     _reset_collection(SCALE_COLLECTION)
@@ -204,8 +204,8 @@ def _run_scale_point(size: int, n_queries: int = 50) -> dict:
 
 def _make_ranker(content_type: str | None = None, collection: str | None = None):
     """构造 ranker：query → [(id, score)]（可按类型过滤测路由/过滤）"""
-    from app.schemas.search import SearchQuery
     from app.domain.search import search
+    from app.schemas.search import SearchQuery
 
     col = collection or TEXT_BENCH_COLLECTION
 
@@ -420,8 +420,8 @@ def _eval_truth_queries(
 
 def _check_rewrite_case(case: dict, now=None) -> bool:
     """改写层单例正确性校验（§6.4：相对时间→filter 解析 + NER + 显式参数优先）"""
-    from app.schemas.search import SearchQuery
     from app.domain.search.rewrite import _rewrite_query
+    from app.schemas.search import SearchQuery
 
     params = case.get("params") or {}
     q = SearchQuery(q=case["query"], **{k: v for k, v in params.items() if k in ("place", "tag")})

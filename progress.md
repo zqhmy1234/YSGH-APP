@@ -1088,3 +1088,8 @@ ShareSheet（须真机验"保存到相册"）。
 - 集成分支吸收 `origin/develop@0b86a8cb`，从 `codex/context-compaction@6116d7e0` 移植滚动摘要、召回去重、网页预览及回放测试。
 - 主 Agent、无工具重试和压缩中间件共用状态定义。清空会话或摘要游标离开窗口时清理旧摘要。
 - 定向组合回归 249 项通过。2 项 PostgreSQL 重连测试、2 项 live 和 1 项仅 POSIX 文件权限断言待对应环境验证。
+
+## 2026-12-02 · PR #8 门禁修复
+
+- 按 GitHub Actions 日志复跑了全仓与 Agent 的两套 Ruff 检查。修复导入、格式、测试收集与脚本参数传递问题。Artifact 文件创建时即采用 POSIX 0600 权限。
+- 本地全仓 Ruff、Agent Ruff、格式和语法检查通过。对话评测逻辑运行 43 项测试通过。

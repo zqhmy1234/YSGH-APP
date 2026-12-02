@@ -12,6 +12,7 @@
   L5 接入       FastAPI：middleware + deps — RequestID/CORS/限流/鉴权/错误码
   L6 端侧       不在本稿
 """
+
 from __future__ import annotations
 
 import pathlib
@@ -32,7 +33,16 @@ def esc(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
-def text(x: int, y: int, s: str, size: int = 14, weight: int = 400, fill: str = INK, anchor: str = "start", rot: int | None = None) -> str:
+def text(
+    x: int,
+    y: int,
+    s: str,
+    size: int = 14,
+    weight: int = 400,
+    fill: str = INK,
+    anchor: str = "start",
+    rot: int | None = None,
+) -> str:
     t = f' transform="rotate({rot} {x} {y})"' if rot is not None else ""
     return (
         f'<text x="{x}" y="{y}" font-family="PingFang SC, Hiragino Sans GB, sans-serif" '
@@ -42,19 +52,25 @@ def text(x: int, y: int, s: str, size: int = 14, weight: int = 400, fill: str = 
 
 def box(x: int, y: int, w: int, h: int, fill: str = FILL, stroke: str = LINE, dash: str = "", rx: int = 10) -> str:
     d = f' stroke-dasharray="{dash}"' if dash else ""
-    return f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}" fill="{fill}" stroke="{stroke}" stroke-width="1"{d}/>'
+    return (
+        f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}" '
+        f'fill="{fill}" stroke="{stroke}" stroke-width="1"{d}/>'
+    )
 
 
 def arrow(x1: int, y1: int, x2: int, y2: int, dash: str = "") -> str:
     d = f' stroke-dasharray="{dash}"' if dash else ""
-    return f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{MUTED}" stroke-width="1.2"{d} marker-end="url(#a)"/>'
+    return (
+        f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{MUTED}" stroke-width="1.2"{d} marker-end="url(#a)"/>'
+    )
 
 
 def svg(w: int, h: int, body: str, title: str) -> str:
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img">
 <title>{esc(title)}</title>
 <defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-<path d="M2 1L8 5L2 9" fill="none" stroke="{MUTED}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<path d="M2 1L8 5L2 9" fill="none" stroke="{MUTED}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</marker></defs>
 <rect width="{w}" height="{h}" fill="{FILL}"/>
 {body}
 </svg>
@@ -112,7 +128,16 @@ def fig_dirs() -> str:
         y += 78
     b.append(box(48, y, w - 96, 74, BAND, LINE, "6 4"))
     b.append(text(64, y + 28, "跨层禁令", 15, 500))
-    b.append(text(64, y + 50, "L3 不写 SQL；L2 不返回 ORM 对象；L0 不写业务判断。（L1 现状未守：14 个文件直接碰 db/infra）", 13, 400, MUTED))
+    b.append(
+        text(
+            64,
+            y + 50,
+            "L3 不写 SQL；L2 不返回 ORM 对象；L0 不写业务判断。（L1 现状未守：14 个文件直接碰 db/infra）",
+            13,
+            400,
+            MUTED,
+        )
+    )
     return svg(w, y + 96, "\n".join(b), "层到目录映射")
 
 
@@ -214,7 +239,16 @@ def fig_recall() -> str:
         b.append(box(272, y, w - 320, 62))
         b.append(text(288, y + 36, how, 13, 400))
         y += 76
-    b.append(text(48, y + 24, "降级不是失败：接口照常 200，但响应里必须能看到 degraded，否则用户以为「就是没有」。", 13, 400, MUTED))
+    b.append(
+        text(
+            48,
+            y + 24,
+            "降级不是失败：接口照常 200，但响应里必须能看到 degraded，否则用户以为「就是没有」。",
+            13,
+            400,
+            MUTED,
+        )
+    )
     return svg(w, y + 44, "\n".join(b), "检索降级链")
 
 
@@ -241,7 +275,16 @@ def fig_pipeline() -> str:
     y2 = y + bh + 30
     b.append(box(48, y2, w - 96, 92, BAND))
     b.append(text(64, y2 + 26, "卡住时的两条兜底", 14, 500))
-    b.append(text(64, y2 + 50, "① retryable 失败由 RQ 重投；② 重投耗尽仍失败 → workers/requeue_job.py 超龄重扫", 13, 400, MUTED))
+    b.append(
+        text(
+            64,
+            y2 + 50,
+            "① retryable 失败由 RQ 重投；② 重投耗尽仍失败 → workers/requeue_job.py 超龄重扫",
+            13,
+            400,
+            MUTED,
+        )
+    )
     b.append(text(64, y2 + 72, "实测踩过：processing 卡死无人收尸，表现为「一直转圈」而没有任何报错。", 13, 400, MUTED))
     return svg(w, y2 + 112, "\n".join(b), "异步管线状态机")
 

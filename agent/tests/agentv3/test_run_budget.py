@@ -1,4 +1,5 @@
 """单轮预算与终止条件（H-01）+ 失败四类（H-07）。"""
+
 from __future__ import annotations
 
 import time
@@ -91,8 +92,10 @@ def test_classify_failure(text, exc, kind):
 
 def test_failure_reply_tells_next_step_not_just_failed():
     """四类话术必须各不相同，且都说清"下一步做什么"。"""
-    replies = {k: rb.failure_reply(k, "save_memory") for k in
-               (rb.FAIL_ARG, rb.FAIL_TRANSIENT, rb.FAIL_PERMISSION, rb.FAIL_UNKNOWN)}
+    replies = {
+        k: rb.failure_reply(k, "save_memory")
+        for k in (rb.FAIL_ARG, rb.FAIL_TRANSIENT, rb.FAIL_PERMISSION, rb.FAIL_UNKNOWN)
+    }
     assert len(set(replies.values())) == 4
     assert "改对再试" in replies[rb.FAIL_ARG]
     assert "稍后再试" in replies[rb.FAIL_TRANSIENT]
@@ -114,15 +117,19 @@ def test_summary_shape():
 
 # ══ 工具计数不能一调用数两遍（2026-12-01 发现的老 bug）═══════════════════
 
+
 def _msgs():
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
     return [
         HumanMessage(content="看看我记过哪些人，顺便看收藏"),
-        AIMessage(content="", tool_calls=[
-            {"name": "list_persons", "args": {}, "id": "c1"},
-            {"name": "get_knowledge_summary", "args": {}, "id": "c2"},
-        ]),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "list_persons", "args": {}, "id": "c1"},
+                {"name": "get_knowledge_summary", "args": {}, "id": "c2"},
+            ],
+        ),
         ToolMessage(content="{}", tool_call_id="c1", name="list_persons"),
         ToolMessage(content="{}", tool_call_id="c2", name="get_knowledge_summary"),
         AIMessage(content="好", tool_calls=[{"name": "search_favorites", "args": {}, "id": "c3"}]),
@@ -144,10 +151,13 @@ def test_count_tool_calls_not_doubled():
 def test_proposed_but_unanswered_still_counted():
     """提议了但没结果（被预算拦下）也要算一次，否则会低估。"""
     from langchain_core.messages import AIMessage, HumanMessage
+
     from utils.output_validator import _count_tool_messages
 
-    msgs = [HumanMessage(content="x"), AIMessage(content="", tool_calls=[
-        {"name": "find_file", "args": {}, "id": "c9"}])]
+    msgs = [
+        HumanMessage(content="x"),
+        AIMessage(content="", tool_calls=[{"name": "find_file", "args": {}, "id": "c9"}]),
+    ]
     assert _count_tool_messages(msgs) == 1
 
 
@@ -156,9 +166,8 @@ def test_same_tool_total_cap_catches_arg_variation():
     2026-12-01 实测：模型换 limit/days 反复调同一个工具，signature 全不同，
     单靠"同签名重复"拦不住，最后撞 recursion_limit 整轮报废。
     """
-    b = rb.RunBudget(deadline_s=99, max_tool_calls=20, reserve_ratio=0,
-                     max_repeat=9, max_per_tool=3, enforce=True)
-    for i, days in enumerate((7, 30, 90)):
+    b = rb.RunBudget(deadline_s=99, max_tool_calls=20, reserve_ratio=0, max_repeat=9, max_per_tool=3, enforce=True)
+    for _i, days in enumerate((7, 30, 90)):
         assert b.check("get_recent_memories", {"days": days}) == ""
         b.record("get_recent_memories")
     reason = b.check("get_recent_memories", {"days": 365})

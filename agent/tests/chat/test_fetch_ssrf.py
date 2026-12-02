@@ -49,7 +49,7 @@ from yishu.fetch import FetchClient, _pin_to_ip, _resolve_public_ips
         "169.254.169.254",  # 云metadata，最经典的 SSRF 目标
         "10.20.28.21",  # 内网
         "100.64.1.1",  # CGNAT：ipaddress.is_private 对它返回 False，必须单列
-        "0.0.0.0",
+        "0.0.0.0",  # noqa: S104 - blocked-address test case
         "::1",
     ],
 )

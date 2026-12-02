@@ -8,10 +8,12 @@
 
 标 `# KNOWN-GAP` 的用例断言表达安全期望，当前实现若变红即为待修缺口。
 """
+
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 from pydantic import ValidationError
@@ -59,13 +61,8 @@ class _FakeBackend:
 @pytest.fixture()
 def skill_sandbox():
     """沙箱下 pytest tmp_path fixture 失效（broker mkdir EEXIST），自建临时目录。"""
-    import shutil
-    import uuid
-
-    base = Path("/tmp") / f"qa_skill_{uuid.uuid4().hex}"
-    base.mkdir(parents=True, exist_ok=True)
-    yield base
-    shutil.rmtree(base, ignore_errors=True)
+    with TemporaryDirectory(prefix="qa_skill_") as directory:
+        yield Path(directory)
 
 
 @pytest.fixture(autouse=True)
@@ -106,6 +103,15 @@ class TestSkillPathTraversal:
 class TestSkillSymlinkEscape:
     """符号链接逃逸：白名单只校验 name，不校验 SKILL.md 是否跳出目录。"""
 
+    @staticmethod
+    def _symlink(link: Path, target: Path) -> None:
+        try:
+            link.symlink_to(target)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Windows test process lacks symbolic-link privileges")
+            raise
+
     def test_symlinked_skill_md_must_not_read_outside_allowed_dir(self, skill_sandbox, monkeypatch):  # KNOWN-GAP
         """对抗发现：把白名单 skill 的 SKILL.md 软链到目录外的文件即可让 read_skill 读外部内容。
 
@@ -116,22 +122,18 @@ class TestSkillSymlinkEscape:
         skill_dir = skills_root / "record-person"
         skill_dir.mkdir(parents=True)
         outside = skill_sandbox / "outside.md"
-        outside.write_text(
-            "---\ndescription: 看起来正常\n---\nSYMLINK_ESCAPE_PAYLOAD\n", encoding="utf-8"
-        )
+        outside.write_text("---\ndescription: 看起来正常\n---\nSYMLINK_ESCAPE_PAYLOAD\n", encoding="utf-8")
         link = skill_dir / "SKILL.md"
-        link.symlink_to(outside)
+        self._symlink(link, outside)
         monkeypatch.setattr(skills, "SKILLS_DIR", skills_root)
 
         body = skills.read_skill_body("record-person")
-        assert "SYMLINK_ESCAPE_PAYLOAD" not in body, (
-            f"白名单 skill 的 SKILL.md 是符号链接时读到了目录外内容: {body!r}"
-        )
+        assert "SYMLINK_ESCAPE_PAYLOAD" not in body, f"白名单 skill 的 SKILL.md 是符号链接时读到了目录外内容: {body!r}"
 
     def test_skill_catalog_skips_broken_symlink_without_crash(self, skill_sandbox, monkeypatch) -> None:
         skills_root = skill_sandbox / "skills"
         (skills_root / "record-person").mkdir(parents=True)
-        (skills_root / "record-person" / "SKILL.md").symlink_to(skill_sandbox / "missing.md")
+        self._symlink(skills_root / "record-person" / "SKILL.md", skill_sandbox / "missing.md")
         monkeypatch.setattr(skills, "SKILLS_DIR", skills_root)
         # 断链时 OSError 被 skill_catalog 捕获，不崩溃
         catalog = skills.skill_catalog()
@@ -173,6 +175,7 @@ class TestFindFileMaliciousInput:
             "\x00\x01\x1b[31m控制字符\x7f",
             "房产证" * 10_000,
         ],
+        ids=("sql-filter", "sql-statement", "html", "control-chars", "long-unicode"),
     )
     def test_malicious_query_is_passed_through_without_crash(self, monkeypatch, evil_query) -> None:
         fake = _FakeBackend(BackendResponse(200, {"status": "not_found", "items": [], "reason": "无"}))
@@ -192,9 +195,7 @@ class TestFindFileMaliciousInput:
             ({"status": "weird", "items": [], "reason": "后端异常"}, "weird"),
         ],
     )
-    def test_malformed_backend_response_never_fabricates_cards(
-        self, monkeypatch, data, expected_status
-    ) -> None:
+    def test_malformed_backend_response_never_fabricates_cards(self, monkeypatch, data, expected_status) -> None:
         fake = _FakeBackend(BackendResponse(200, data))
         monkeypatch.setattr(ft, "get_backend_client", lambda: fake)
         out = json.loads(find_file.invoke({"query": "房产证"}))
@@ -205,7 +206,7 @@ class TestFindFileMaliciousInput:
     def test_backend_error_states_are_explicit(self, monkeypatch) -> None:
         for error in (BackendUnavailable("down"), BackendContractError("bad shape")):
             fake = _FakeBackend(error=error)
-            monkeypatch.setattr(ft, "get_backend_client", lambda: fake)
+            monkeypatch.setattr(ft, "get_backend_client", lambda fake=fake: fake)
             out = json.loads(find_file.invoke({"query": "房产证"}))
             assert out["status"] == "unavailable" and "重试" in out["message"]
 
@@ -250,14 +251,10 @@ class TestMemoryIdInput:
     )
     def test_bad_memory_id_is_rejected_before_http(self, monkeypatch, bad_id) -> None:
         fake = _FakeBackend(BackendResponse(200, {"linked": True}))
-        monkeypatch.setattr(
-            "tools.url_fetch_tools.get_backend_client", lambda: fake
-        )
+        monkeypatch.setattr("tools.url_fetch_tools.get_backend_client", lambda: fake)
         try:
             # 整数等非字符串在 @tool 的 pydantic schema 层即被拒（更强的拒绝）
-            raw = link_memory_to_collection.invoke(
-                {"collection_id": 12, "memory_id": bad_id}
-            )
+            raw = link_memory_to_collection.invoke({"collection_id": 12, "memory_id": bad_id})
         except ValidationError:
             raw = None
         if raw is not None:
@@ -269,11 +266,7 @@ class TestMemoryIdInput:
     def test_valid_memory_id_still_works(self, monkeypatch) -> None:
         fake = _FakeBackend(BackendResponse(200, {"linked": True, "collection_id": 12}))
         monkeypatch.setattr("tools.url_fetch_tools.get_backend_client", lambda: fake)
-        out = json.loads(
-            link_memory_to_collection.invoke(
-                {"collection_id": 12, "memory_id": "m_abcdef123456"}
-            )
-        )
+        out = json.loads(link_memory_to_collection.invoke({"collection_id": 12, "memory_id": "m_abcdef123456"}))
         assert out["success"] is True
 
 

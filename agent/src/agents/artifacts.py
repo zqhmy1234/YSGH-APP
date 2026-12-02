@@ -20,23 +20,35 @@
 `AGENT_ARTIFACT_DIR`，默认 `/data/artifacts`（容器里是持久 bind mount）。
 落盘是为了审计与排障：上下文里省了，服务端还留着原文。
 """
+
 from __future__ import annotations
 
-import hashlib
+import json
 import os
-import time
+from functools import lru_cache
 from pathlib import Path
+from tempfile import mkdtemp
+from uuid import uuid4
 
 #: 超过这个长度才落库。中位 455，取 800 ⇒ 约四分之一的结果会被压。
 DEFAULT_MAX_INLINE_CHARS = 800
 
 #: 读类工具：结果可重新获取，压掉安全。
-READ_TOOLS = frozenset({
-    "search_memories", "get_recent_memories", "get_memory_stats",
-    "search_knowledge_collections", "get_knowledge_summary", "search_favorites",
-    "list_recent_events", "list_persons", "find_file", "fetch_url_content",
-    "export_knowledge_collections",
-})
+READ_TOOLS = frozenset(
+    {
+        "search_memories",
+        "get_recent_memories",
+        "get_memory_stats",
+        "search_knowledge_collections",
+        "get_knowledge_summary",
+        "search_favorites",
+        "list_recent_events",
+        "list_persons",
+        "find_file",
+        "fetch_url_content",
+        "export_knowledge_collections",
+    }
+)
 
 
 def _max_inline() -> int:
@@ -56,14 +68,21 @@ def enabled() -> bool:
     return bool((os.getenv("AGENT_ARTIFACT_DIR") or "").strip())
 
 
+@lru_cache(maxsize=1)
+def _fallback_dir() -> Path:
+    return Path(mkdtemp(prefix="yishu-artifacts-"))
+
+
 def _dir() -> Path:
-    p = Path(os.getenv("AGENT_ARTIFACT_DIR") or "/tmp/yishu-artifacts")
-    try:
-        p.mkdir(parents=True, exist_ok=True)
-    except OSError:  # 容器外/只读环境：退回临时目录，仍然能跑
-        p = Path("/tmp/yishu-artifacts")
-        p.mkdir(parents=True, exist_ok=True)
-    return p
+    configured = os.getenv("AGENT_ARTIFACT_DIR")
+    if configured:
+        path = Path(configured)
+        try:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError:
+            return _fallback_dir()
+        return path
+    return _fallback_dir()
 
 
 def maybe_offload(tool: str, text: str) -> tuple[str, str]:
@@ -83,18 +102,12 @@ def maybe_offload(tool: str, text: str) -> tuple[str, str]:
     if not enabled() or tool not in READ_TOOLS or len(text) <= limit:
         return text, ""
 
-    aid = hashlib.sha1(f"{tool}|{text[:200]}|{time.time()}".encode("utf-8", "ignore")).hexdigest()[:12]
+    aid = uuid4().hex[:12]
     try:
-        import json
-
-        (_dir() / f"{aid}.json").write_text(
-            json.dumps({"tool": tool, "chars": len(text), "body": text}, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        try:
-            (_dir() / f"{aid}.json").chmod(0o600)   # 只本人可读：里面是用户原文
-        except OSError:
-            pass
+        path = _dir() / f"{aid}.json"
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump({"tool": tool, "chars": len(text), "body": text}, stream, ensure_ascii=False)
         _prune()
     except OSError:
         return text, ""
@@ -113,7 +126,7 @@ def _prune() -> None:
     间隔不能太大：每 25 个清一次时，清理后的尾巴会再堆 25 个，
     实测 30 次写入会留下 10 个（超过 MAX_KEEP=5）。间隔 5 ⇒ 超出上界恒定 ≤5。
     """
-    global _WRITE_COUNT
+    global _WRITE_COUNT  # noqa: PLW0603 - process-wide pruning cadence
     _WRITE_COUNT += 1
     if _WRITE_COUNT % 5:
         return

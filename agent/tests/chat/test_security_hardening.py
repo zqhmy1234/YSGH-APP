@@ -208,7 +208,7 @@ def test_collection_search_uses_postgrest_wildcard(monkeypatch):
         def eq(self, *a, **k):
             return _Q()
 
-    monkeypatch.setattr(mt, "_get_client", lambda: type("C", (), {"table": lambda _s, _t: _T()})())
+    monkeypatch.setattr(mt, "_get_client", type("C", (), {"table": lambda _s, _t: _T()}))
     monkeypatch.setattr(mt, "_get_user_id", lambda: "u1")
     mt.search_knowledge_collections.invoke({"query": "灯", "limit": 99999})
     assert seen["pattern"] == "*灯*"

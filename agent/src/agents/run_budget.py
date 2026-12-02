@@ -15,6 +15,7 @@
 
 状态放在 ContextVar 里：一个请求一份预算，并发请求互不影响。
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -24,9 +25,9 @@ import time
 from dataclasses import dataclass, field
 
 # ── 默认值（都可用环境变量覆盖，便于灰度与压测）──────────────────────
-DEFAULT_DEADLINE_S = 60.0        # 单轮墙钟上限
-DEFAULT_MAX_TOOL_CALLS = 12      # 单轮工具调用总次数
-DEFAULT_MAX_REPEAT = 2           # 同签名（同名同参）允许次数；第 3 次即停
+DEFAULT_DEADLINE_S = 60.0  # 单轮墙钟上限
+DEFAULT_MAX_TOOL_CALLS = 12  # 单轮工具调用总次数
+DEFAULT_MAX_REPEAT = 2  # 同签名（同名同参）允许次数；第 3 次即停
 
 # 失败四类（H-07）：参数可纠正 / 瞬时重试 / 权限拒绝 / 需人工
 FAIL_ARG = "arg"
@@ -83,24 +84,19 @@ class RunBudget:
             return self.stop_reason
         if self.elapsed() > self.deadline_s:
             self.stop_reason = (
-                f"这一轮已经超过 {int(self.deadline_s)} 秒了。别再调工具，"
-                f"用已有信息把话说完；没做完就直说没做完。"
+                f"这一轮已经超过 {int(self.deadline_s)} 秒了。别再调工具，用已有信息把话说完；没做完就直说没做完。"
             )
-            if self.enforce:      # 影子模式不拦（否则 A 组连长任务都跑不完）
+            if self.enforce:  # 影子模式不拦（否则 A 组连长任务都跑不完）
                 return self.stop_reason
         # H-02：预留额度 —— 进入收尾区后不再开新动作，保证"能把话说完整"
         if self.reserve_ratio > 0:
             if self.elapsed() > self.deadline_s * (1 - self.reserve_ratio):
-                self.stop_reason = (
-                    "时间过去大半了。别开新的事，先把已经查到的说清楚；"
-                    "没做完就说没做完。"
-                )
+                self.stop_reason = "时间过去大半了。别开新的事，先把已经查到的说清楚；没做完就说没做完。"
                 if self.enforce:
                     return self.stop_reason
             if self.tool_calls >= max(1, int(self.max_tool_calls * (1 - self.reserve_ratio))):
                 self.stop_reason = (
-                    f"工具已经调了 {self.tool_calls} 次，到收尾的时候了。"
-                    f"用已有信息回答；不够就告诉他这次只做到哪一步。"
+                    f"工具已经调了 {self.tool_calls} 次，到收尾的时候了。用已有信息回答；不够就告诉他这次只做到哪一步。"
                 )
                 if self.enforce:
                     return self.stop_reason
@@ -113,14 +109,13 @@ class RunBudget:
                 return self.stop_reason
         if self.tool_calls >= self.max_tool_calls:
             self.stop_reason = (
-                f"这一轮工具已经调了 {self.tool_calls} 次。别再调，"
-                f"用已有信息回答；不够就告诉他这次只做到哪一步。"
+                f"这一轮工具已经调了 {self.tool_calls} 次。别再调，用已有信息回答；不够就告诉他这次只做到哪一步。"
             )
             if self.enforce:
                 return self.stop_reason
 
         sig = signature(tool, args)
-        with self._lock:                       # type: ignore[attr-defined]
+        with self._lock:  # type: ignore[attr-defined]
             if sig == self.last_signature:
                 self.repeat_streak += 1
             else:
@@ -129,21 +124,20 @@ class RunBudget:
             streak = self.repeat_streak
         if streak > self.max_repeat:
             self.stop_reason = (
-                f"你已经用同样的参数调过 {tool} {self.max_repeat} 次了，结果不会变。"
-                f"换个做法，或者直接告诉他这次没成。"
+                f"你已经用同样的参数调过 {tool} {self.max_repeat} 次了，结果不会变。换个做法，或者直接告诉他这次没成。"
             )
-            if self.enforce:      # 影子模式同样不拦（与其它分支一致）
+            if self.enforce:  # 影子模式同样不拦（与其它分支一致）
                 return self.stop_reason
         return ""
 
     def record(self, tool: str) -> None:
         """执行之后调用（无论成功失败）。"""
-        with self._lock:                       # type: ignore[attr-defined]
+        with self._lock:  # type: ignore[attr-defined]
             self.tool_calls += 1
             self.tool_dist[tool] = self.tool_dist.get(tool, 0) + 1
 
     def record_failure(self, kind: str) -> None:
-        with self._lock:                       # type: ignore[attr-defined]
+        with self._lock:  # type: ignore[attr-defined]
             self.failures[kind] = self.failures.get(kind, 0) + 1
 
     def summary(self) -> dict:
@@ -162,7 +156,7 @@ class RunBudget:
 def signature(tool: str, args: object) -> str:
     """同名同参的指纹。只取摘要，不落参数值（隐私纪律同 observability）。"""
     raw = f"{tool}|{args!r}"
-    return f"{tool}:{hashlib.sha1(raw.encode('utf-8', 'ignore')).hexdigest()[:12]}"
+    return f"{tool}:{hashlib.sha1(raw.encode('utf-8', 'ignore'), usedforsecurity=False).hexdigest()[:12]}"
 
 
 # ── 存放位置：挂在请求上下文上，而不是单独的 ContextVar ──────────────
@@ -171,8 +165,6 @@ def signature(tool: str, args: object) -> str:
 # ContextVar 被**复制**到子线程，子线程里的 `record()` 改的是副本，
 # 回不到主线程。改成"对象挂在 request_context.extra 上"：ContextVar 复制的是
 # **引用**，改对象字段处处可见。
-import threading
-
 _LOCAL = threading.local()
 
 
@@ -197,7 +189,6 @@ def _current_user() -> str:
 
 def start_run() -> RunBudget:
     """每轮开头重置。参数从环境变量读，便于按环境调。"""
-    global _FALLBACK
     from agents.rollout import variant_for
 
     v = variant_for(_current_user())
@@ -218,7 +209,7 @@ def start_run() -> RunBudget:
         if ctx is not None and isinstance(getattr(ctx, "extra", None), dict):
             ctx.extra["run_budget"] = b
             return b
-    except Exception:  # noqa: BLE001 —— 没有上下文时退回模块级实例（测试/脚本）
+    except Exception:  # noqa: BLE001, S110 - optional context lookup falls back to thread-local state
         pass
     _LOCAL.budget = b
     return b
@@ -232,7 +223,7 @@ def current() -> RunBudget | None:
         b = (getattr(ctx, "extra", None) or {}).get("run_budget") if ctx else None
         if isinstance(b, RunBudget):
             return b
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001, S110 - optional context lookup falls back to thread-local state
         pass
     return _fallback()
 
@@ -246,7 +237,7 @@ def reset() -> None:
         ctx = request_context.get()
         if ctx is not None and isinstance(getattr(ctx, "extra", None), dict):
             ctx.extra.pop("run_budget", None)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001, S110 - thread-local state has already been cleared
         pass
 
 

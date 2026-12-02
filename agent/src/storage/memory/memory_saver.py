@@ -281,8 +281,7 @@ class MemoryManager:
             with pool.connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(
-                        "SELECT thread_id FROM checkpoints "
-                        "WHERE thread_id = %s OR thread_id LIKE %s",
+                        "SELECT thread_id FROM checkpoints WHERE thread_id = %s OR thread_id LIKE %s",
                         (user_id, f"{user_id}:%"),
                     )
                     thread_ids = [str(row[0]) for row in cur.fetchall()]
@@ -340,7 +339,7 @@ _memory_manager: MemoryManager | None = None
 
 def get_memory_saver() -> BaseCheckpointSaver:
     """获取 checkpointer，优先使用 PostgresSaver，db_url 不可用或连接失败时退化为 MemorySaver"""
-    global _memory_manager
+    global _memory_manager  # noqa: PLW0603 - shared connection manager
     if _memory_manager is None:
         _memory_manager = MemoryManager()
     return _memory_manager.get_checkpointer()
@@ -366,6 +365,5 @@ def close_memory_pool() -> None:
 
     单连接时代没有这个问题（一条连接随对象回收），这正是池化后新增的义务。
     """
-    global _memory_manager
     if _memory_manager is not None:
         _memory_manager._discard_pool()

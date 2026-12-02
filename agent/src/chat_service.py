@@ -34,30 +34,38 @@ from langchain_core.messages import AIMessage
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 
-from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import (  # noqa: E402 - configure the agent environment before importing
+    FastAPI,
+    Header,
+    HTTPException,
+    Request,
+)
+from fastapi.responses import (  # noqa: E402 - configure the agent environment before importing
+    JSONResponse,
+    StreamingResponse,
+)
+from pydantic import BaseModel, ConfigDict, Field  # noqa: E402 - configure the agent environment before importing
 
-from agents.agent import run_agent, run_agent_stream
-from agents.skills import skill_catalog_payload
-from lingqu_chat_model import active_model_info
-from storage.memory.memory_saver import (
+from agents.agent import run_agent, run_agent_stream  # noqa: E402 - configure the agent environment before importing
+from agents.skills import skill_catalog_payload  # noqa: E402 - configure the agent environment before importing
+from lingqu_chat_model import active_model_info  # noqa: E402 - configure the agent environment before importing
+from storage.memory.memory_saver import (  # noqa: E402 - configure the agent environment before importing
     MemoryManager,
     close_memory_pool,
     current_checkpointer_kind,
 )
-from yishu import degradation
-from yishu.context import new_context, request_context
-from yishu.errors import classify_error
-from yishu.logging_setup import setup_logging
-from yishu.observability import (
+from yishu import degradation  # noqa: E402 - configure the agent environment before importing
+from yishu.context import new_context, request_context  # noqa: E402 - configure the agent environment before importing
+from yishu.errors import classify_error  # noqa: E402 - configure the agent environment before importing
+from yishu.logging_setup import setup_logging  # noqa: E402 - configure the agent environment before importing
+from yishu.observability import (  # noqa: E402 - configure the agent environment before importing
     bind_request_id,
     log_audit,
     log_event,
     new_request_id,
     reset_request_id,
 )
-from yishu.security import (
+from yishu.security import (  # noqa: E402 - configure the agent environment before importing
     RateLimiter,
     assert_production_token_config,
     backend_channel_token,
@@ -242,9 +250,7 @@ class EnvironmentInjection(BaseModel):
     local_date: str | None = Field(None, max_length=32, description="YYYY-MM-DD")
     timezone: str | None = Field(None, max_length=64, description="IANA 名，如 Asia/Shanghai")
     platform: str | None = Field(None, max_length=32)
-    capabilities: dict[str, bool] | None = Field(
-        None, description="browser/desktop/scheduled/remote → 有/无"
-    )
+    capabilities: dict[str, bool] | None = Field(None, description="browser/desktop/scheduled/remote → 有/无")
 
 
 class MemoryRecentInjection(BaseModel):
@@ -288,9 +294,7 @@ class ChatRequest(BaseModel):
     cadence_tier: str | None = Field(None, description="递减档位 normal/light/companion")
     # 2026-12-01：业务表里的历史（backend 传，旧调用方不发即为空）。
     # 只在**图状态为空**时用它做种子——checkpoint 丢了也不至于失忆。
-    history: list[dict] | None = Field(
-        None, description="本轮之前的历史消息 [{role, content}]，仅用于图状态为空时播种"
-    )
+    history: list[dict] | None = Field(None, description="本轮之前的历史消息 [{role, content}]，仅用于图状态为空时播种")
 
 
 def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
@@ -327,9 +331,9 @@ def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
         }
 
     audit = persona.audit_meta if persona is not None else None
-    role_id = (audit.role_id if audit and audit.role_id else (persona.role_id if persona else None))
-    version = (audit.version if audit and audit.version is not None else (persona.version if persona else None))
-    brief_id = (audit.brief_id if audit and audit.brief_id else (brief.brief_id if brief else None))
+    role_id = audit.role_id if audit and audit.role_id else (persona.role_id if persona else None)
+    version = audit.version if audit and audit.version is not None else (persona.version if persona else None)
+    brief_id = audit.brief_id if audit and audit.brief_id else (brief.brief_id if brief else None)
     message_id = brief.message_id if brief else None
     # role_id/version 落侧信道 + 审计日志（设计 v2 §5.4）；键名均通过 observability
     # 的敏感字段守卫（不含 token/password/content 等禁止片段）。
@@ -754,7 +758,7 @@ def chat(req: ChatRequest, x_agent_token: str | None = Header(default=None)) -> 
         try:
             from agents import metrics as _metrics
 
-            _budget = (diag.get("budget") or {})
+            _budget = diag.get("budget") or {}
             _metrics.observe_turn(
                 prompt_chars=int(_ctx_assembly_chars()),
                 history_msgs=int(_ctx_history_msgs(result)),
@@ -763,7 +767,7 @@ def chat(req: ChatRequest, x_agent_token: str | None = Header(default=None)) -> 
                 stop_reason=str(_budget.get("stopped") or ""),
                 variant=str(_budget.get("variant") or ""),
             )
-        except Exception:  # noqa: BLE001 —— 指标不能打断对话
+        except Exception:  # noqa: S110 - metrics are best effort
             pass
 
         meta = result.get("_meta") if isinstance(result, dict) else None

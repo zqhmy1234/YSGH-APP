@@ -6,14 +6,13 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import struct
 import sys
 import wave
-import zlib
 from pathlib import Path
+from tempfile import gettempdir
 
-OUT = Path("/tmp/e2e-data")
+OUT = Path(gettempdir()) / "e2e-data"
 OUT.mkdir(parents=True, exist_ok=True)
 
 
@@ -113,8 +112,8 @@ def _zip_bytes() -> bytes:
 
 
 FILES = {
-    "体检报告.txt": ("text/plain", lambda: "体检报告\n睡眠 6.2 小时，血压 118/76。\n".encode()),
-    "读书笔记.md": ("text/markdown", lambda: "# 读书笔记\n\n《被讨厌的勇气》——课题分离。\n".encode()),
+    "体检报告.txt": ("text/plain", "体检报告\n睡眠 6.2 小时，血压 118/76。\n".encode),
+    "读书笔记.md": ("text/markdown", "# 读书笔记\n\n《被讨厌的勇气》——课题分离。\n".encode),
     "睡眠记录.csv": ("text/csv", _csv_bytes),
     "体检报告.pdf": ("application/pdf", _pdf_bytes),
     "体检报告.docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", _docx_bytes),

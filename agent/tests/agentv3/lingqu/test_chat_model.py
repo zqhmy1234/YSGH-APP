@@ -165,9 +165,7 @@ def test_provider_receives_complete_system_prompt(monkeypatch, mode):
             [
                 AIMessage(
                     content="",
-                    tool_calls=[
-                        {"name": "search_memories", "args": {}, "id": "call_1", "type": "tool_call"}
-                    ],
+                    tool_calls=[{"name": "search_memories", "args": {}, "id": "call_1", "type": "tool_call"}],
                 ),
                 ToolMessage(content="十一点", tool_call_id="call_1"),
             ]

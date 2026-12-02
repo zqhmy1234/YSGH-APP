@@ -14,11 +14,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import make_router
+from app.api.agent_profile_dto import (
+    AgentMemoryWriteIn,
+    AgentMemoryWriteItem,
+    AgentMemoryWriteOut,
+    person_out,
+)
 from app.api.deps import agent_service_user
 from app.api.rules.echo import peek_today_echo
 from app.db.models import User, UserProfile
 from app.db.session import get_db
-from app.domain.memory.undo import entry_undo_payload
 from app.domain.memory.agent_write import (
     ENTRY_ID_RE,
     batch_hash_for,
@@ -28,6 +33,7 @@ from app.domain.memory.agent_write import (
     update_summaries,
     valid_evidence,
 )
+from app.domain.memory.undo import entry_undo_payload
 from app.domain.person import PersonRuleError
 from app.domain.trust.consent_gate import evaluate
 from app.infra.consent import get_consent_port
@@ -47,6 +53,7 @@ from app.schemas.agent_digest import (
     PersonAgentUpdate,
 )
 from app.schemas.common import ApiResponse
+
 logger = logging.getLogger(__name__)
 
 router = make_router(prefix="/api/v1", tags=["agent-internal"])
@@ -58,12 +65,7 @@ router = make_router(prefix="/api/v1", tags=["agent-internal"])
 # ``app.domain.memory.agent_write``；Pydantic 模型 2026-12-01 起搬到
 # ``api/agent_profile_dto``（路由文件 600 行是结构棘轮阈值），这里只留路由编排。
 # ---------------------------------------------------------------------------
-from app.api.agent_profile_dto import (
-    AgentMemoryWriteIn,
-    AgentMemoryWriteItem,
-    AgentMemoryWriteOut,
-    person_out,
-)
+
 
 
 @router.get(

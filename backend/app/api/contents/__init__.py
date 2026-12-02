@@ -719,6 +719,7 @@ def delete_content(
 # upload → "" → GET "" → GET/{content_id} → PATCH → DELETE → favorite×3 → waveform。
 # 四个 router 在此再导出（main.py 依赖 `from app.api.contents import ...` 三 router 与
 # `contents.router`；测试依赖 profile_sensitive_router）。
+# isort: off
 from app.api.contents.agent import (  # noqa: E402, F401 —— W1 记忆镜像端点
     create_content_for_agent,  # noqa: E402, F401
     delete_content_for_agent_by_cgid,  # noqa: E402, F401
@@ -738,3 +739,4 @@ from app.api.contents.favorites import favorites_router  # noqa: E402, F401
 from app.api.contents.profile_sensitive import profile_sensitive_router  # noqa: E402, F401
 from app.api.contents.trash import trash_router  # noqa: E402, F401
 from app.api.contents.waveform import get_content_waveform  # noqa: E402, F401
+# isort: on

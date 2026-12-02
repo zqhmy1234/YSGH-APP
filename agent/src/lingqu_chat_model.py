@@ -190,9 +190,7 @@ def split_messages(messages: Sequence[BaseMessage]) -> tuple[str, list[dict[str,
             # 参考实现：Qwen Code #3729 / Continue #12360 都是"给所有带 tool_calls 的
             # assistant 消息补 reasoning_content，没有就补空字符串"。
             if calls:
-                reasoning = (getattr(message, "additional_kwargs", None) or {}).get(
-                    "reasoning_content"
-                )
+                reasoning = (getattr(message, "additional_kwargs", None) or {}).get("reasoning_content")
                 item["reasoning_content"] = str(reasoning or "")
             if calls:
                 normalized: list[dict[str, Any]] = []
@@ -293,9 +291,7 @@ class LingquChatModel(BaseChatModel):
             tool_schemas=self.bound_tools,
             max_tokens=max_tokens if max_tokens is not None else _env_int("AGENT_LLM_MAX_TOKENS", DEFAULT_MAX_TOKENS),
             temperature=(
-                temperature
-                if temperature is not None
-                else _env_float("AGENT_LLM_TEMPERATURE", DEFAULT_TEMPERATURE)
+                temperature if temperature is not None else _env_float("AGENT_LLM_TEMPERATURE", DEFAULT_TEMPERATURE)
             ),
             extra_body=body,
         )
@@ -344,9 +340,7 @@ class LingquChatModel(BaseChatModel):
             content=reply.text,
             tool_calls=self._new_tool_calls(reply),
             additional_kwargs=(
-                {"reasoning_content": reply.reasoning_content}
-                if getattr(reply, "reasoning_content", "")
-                else {}
+                {"reasoning_content": reply.reasoning_content} if getattr(reply, "reasoning_content", "") else {}
             ),
             response_metadata={
                 "profile_id": getattr(reply, "profile_id", ""),

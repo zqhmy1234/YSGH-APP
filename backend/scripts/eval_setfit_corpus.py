@@ -28,8 +28,9 @@ import os
 import random
 import re
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
+from tempfile import gettempdir
 
 os.environ.setdefault("OMP_NUM_THREADS", "4")
 
@@ -38,9 +39,10 @@ OUT_DIR = BACKEND_DIR / "data" / "setfit_corpus"
 SEED = 20261129
 
 # 数据源（ModelScope 下载，见 docs/lessons.md 的取数方式）
-WEIBO = Path("/tmp/ds_weibo_sentiment/weibo_senti_100k.csv")
-CHNSENTI = Path("/tmp/ds_ChnSentiCorp/ChnSentiCorp_htl_all.csv")
-NEWS = Path("/tmp/ds_Chinese_News_Text_Headline_Classification/Train.txt")
+DATA_DIR = Path(gettempdir())
+WEIBO = DATA_DIR / "ds_weibo_sentiment" / "weibo_senti_100k.csv"
+CHNSENTI = DATA_DIR / "ds_ChnSentiCorp" / "ChnSentiCorp_htl_all.csv"
+NEWS = DATA_DIR / "ds_Chinese_News_Text_Headline_Classification" / "Train.txt"
 
 # 头条新闻的 domain 列取值
 NEWS_DOMAIN_FIN = "财经"
@@ -96,7 +98,7 @@ def _news_rows() -> list[tuple[str, str]]:
 
 
 def build(per_class: int) -> tuple[list[dict], list[dict]]:
-    rng = random.Random(SEED)
+    rng = random.Random(SEED)  # noqa: S311 - reproducible corpus sampling
     weibo, chn, news = _weibo_texts(), _chnsenti_texts(), _news_rows()
     fin = [t for d, t in news if d == NEWS_DOMAIN_FIN]
     sport = [t for d, t in news if d == NEWS_DOMAIN_SPORT]

@@ -48,7 +48,7 @@ def capture_mirror(monkeypatch):
     import clients.backend_client as bc
 
     monkeypatch.setenv("AGENT_MIRROR_TO_APP", "1")
-    monkeypatch.setattr(mt, "get_backend_client", lambda: bc.BackendClient(base_url="http://test", token="tok"))  # noqa: S105
+    monkeypatch.setattr(mt, "get_backend_client", lambda: bc.BackendClient(base_url="http://test", token="tok"))  # noqa: S106 - synthetic fixture
     from yishu.context import new_context, request_context
 
     request_context.set(new_context(method="test", user_id="mirror-user"))

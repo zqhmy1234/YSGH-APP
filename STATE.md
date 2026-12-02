@@ -20,7 +20,7 @@
 
 **2026-12-02 · Context 集成**：吸收远端 Harness 提交，并从本地 `codex/context-compaction@6116d7e0` 移植滚动摘要、召回去重、网页预览入库和定向回放测试。压缩与主 Agent 共用状态定义。摘要游标消失后清理旧摘要，以覆盖清空同一会话的路径。定向离线回归 249 项通过，2 项需隔离 PostgreSQL，2 项 live 与 1 项 Windows 权限断言未执行。Windows 权限断言在原始 develop 已复现。
 
-- **集成阻塞**：全仓 Ruff 在后端、研究与脚本目录的存量文件中命中 186 项。最近一次完整门禁的后端 pytest 与 API 冒烟有存量阻塞，测试库缺 `contents.mime`。Context 通过单一 PR 交付审阅，完整验收仍待全量门禁。
+- **集成验证**：PR #8 首轮的 Fast Gate 和 Full Gate 在全仓 Ruff 阶段中断，Agent Gate 在独立 Ruff 阶段中断。按 CI 命令修复后，全仓 Ruff、Agent Ruff、格式和语法检查在本地通过。GitHub Actions 上的测试与容器构建结果以 PR 检查页为准。本机后端全量验证仍需使用与 CI 同步的测试库。
 
 **2026-12-01：台账 25 条缺陷修完 23 条。**
 

@@ -267,7 +267,7 @@ def test_find_file_card_and_sensitive_search_e2e(monkeypatch) -> None:
     from app.main import app
     from fastapi.testclient import TestClient
 
-    agent_token = "e2e-agent-token-local"
+    agent_token = "e2e-agent-token-local"  # noqa: S105 - synthetic test credential
     monkeypatch.setattr(settings, "agent_service_token_inbound", agent_token)
 
     with TestClient(app) as client:
