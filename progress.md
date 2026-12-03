@@ -1106,3 +1106,9 @@ ShareSheet（须真机验"保存到相册"）。
 - 独立复审通过。隔离 PostgreSQL 复跑 Agent 套件，562 项通过、6 项跳过。完整人物 UUID、64/65 字符网页调用 ID、次轮保存 30,000 字网页全文、畸形回执续聊和两项 checkpoint 重开回放均通过。Agent Ruff lint、格式及语法检查通过。
 - 两个多轮离线样本的回执占会话消息估算 token 比例为 93.2% → 29.5%、95.3% → 25.7%。占完整请求估算 token 比例为 44.6% → 2.4%、54.2% → 2.0%。复跑见 `agent/tests/agentv3/test_tool_history.py` 和 `agent/tests/chat/test_tool_context_sizes.py` 的多轮测试。
 - `./init.ps1` 和 `python scripts/review_agent.py --full` 通过。后端 pytest 2,328 项通过、7 项跳过、22 项取消选择，覆盖率 83.87%。API 冒烟及研究验证通过。RAG 分组因缺 Hugging Face 缓存未纳入，客户端编译因缺 HBuilderX CLI 按门禁规则降级放行。
+
+## 2026-12-03 · C-07 三档输入预算
+
+- 快进集成 `71ee45d2` 和 `fb1a3328`。两条出站路径共用 warning、error、blocking 配置，保留当前轮、工具配对与 checkpoint 原文。
+- 独立复审复跑 Agent 572 项通过、6 项跳过，Ruff lint、格式和语法检查通过。开启调试日志的阻断回归通过。500 个合成请求的出站消息与 C-06 相同。流式校验重试被本地阻断，工具仅执行一次。
+- 集成后 `./init.ps1` 与 `python scripts/review_agent.py --full` 通过。后端 pytest 2,328 项通过、7 项跳过、22 项取消选择，覆盖率 83.87%。API 冒烟和研究验证通过。RAG 分组未纳入本地覆盖率，缺 HBuilderX CLI 时客户端编译按门禁规则降级放行。
