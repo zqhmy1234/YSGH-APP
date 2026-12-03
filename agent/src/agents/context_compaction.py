@@ -1,9 +1,10 @@
-"""Rolling summary of completed conversation turns in a LangGraph checkpoint."""
+"""Apply source projection, a history skeleton, and rolling summaries to the model view."""
 
 import json
 import logging
 import os
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import TypedDict
 
 from langchain.agents.middleware import AgentMiddleware
@@ -19,6 +20,8 @@ from yishu.turn_markers import history_summary_metadata, is_real_user_message
 
 DEFAULT_HISTORY_TOKENS = 12_000
 KEEP_TURNS = 6
+SKELETON_REPLY_CHARS = 240
+SKELETON_GAP = "…（历史回复中段省略）…"
 MAX_SUMMARY_CHARS = 3_600
 MAX_SOURCE_CHARS = 48_000
 SUMMARY_HEADER = "【早期对话摘要】仅供回顾；较新的用户原话优先。请只响应最新用户消息。"
@@ -62,6 +65,55 @@ def _model_history(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
     )
 
 
+@dataclass
+class _HistoryView:
+    messages: list[BaseMessage]
+    source_tokens: int
+    tokens: int
+    skeletonized_replies: int = 0
+
+
+def _history_view(history: Sequence[BaseMessage], budget: int, summary: str | None = None) -> _HistoryView:
+    projected = _model_history(history)
+    prefix = [_summary_message(summary)] if summary is not None else []
+    messages = [*prefix, *projected]
+    source_tokens = _history_tokens(messages)
+    view = _HistoryView(messages, source_tokens, source_tokens)
+    if budget <= 0 or source_tokens <= budget:
+        return view
+
+    turns = [index for index, message in enumerate(projected) if is_real_user_message(message)]
+    if len(turns) <= KEEP_TURNS:
+        return view
+
+    # Keep user text, near-field originals and all tool protocol fields. Only
+    # shorten old final assistant prose, on a copy outside the checkpoint.
+    excerpt_chars = SKELETON_REPLY_CHARS - len(SKELETON_GAP)
+    head_chars = excerpt_chars // 2
+    for index in range(turns[-KEEP_TURNS]):
+        message = projected[index]
+        if (
+            not isinstance(message, AIMessage)
+            or message.tool_calls
+            or message.invalid_tool_calls
+            or not isinstance(message.content, str)
+            or len(message.content) <= SKELETON_REPLY_CHARS
+        ):
+            continue
+        body = message.content
+        excerpt = body[:head_chars] + SKELETON_GAP + body[-(excerpt_chars - head_chars) :]
+        shortened = message.model_copy(update={"content": excerpt})
+        saved = _history_tokens([message]) - _history_tokens([shortened])
+        if saved <= 0:
+            continue
+        messages[len(prefix) + index] = shortened
+        view.skeletonized_replies += 1
+        view.tokens -= saved
+        if view.tokens <= budget:
+            break
+    return view
+
+
 def _summary_source(messages: Sequence[BaseMessage], boundaries: list[int]) -> tuple[int, list[dict[str, str]]]:
     """Pack whole turns; raw tool payloads and intermediate reasoning stay out of the summary call."""
     records: list[dict[str, str]] = []
@@ -103,18 +155,16 @@ class HistoryCompaction(AgentMiddleware):
         if self.model is None or self.budget <= 0:
             return None
 
-        messages = _model_history(history[start or 0 :])
+        messages = history[start or 0 :]
+        view = _history_view(messages, self.budget, summary["text"] if summary else None)
+        if view.tokens <= self.budget:
+            return None
         turns = [i for i, message in enumerate(messages) if is_real_user_message(message)]
         if len(turns) <= KEEP_TURNS:
             return None
 
-        history_tokens = _history_tokens(messages)
-        previous_tokens = _history_tokens([_summary_message(summary["text"])]) if summary else 0
-        before = history_tokens + previous_tokens
-        if before <= self.budget:
-            return None
-
         boundaries = [i for i in turns[: len(turns) - KEEP_TURNS + 1] if i > 0]
+        # The summary should see the original eligible transcript, never the skeleton.
         end, transcript = _summary_source(messages, boundaries)
         if not transcript or not messages[end].id:
             return None
@@ -137,35 +187,46 @@ class HistoryCompaction(AgentMiddleware):
             text = reply.text.strip()
             finish = reply.response_metadata.get("finish") or reply.response_metadata.get("finish_reason")
         except Exception as exc:
-            log_event("history_compaction_failed", level=logging.WARNING, exc_type=type(exc).__name__)
+            log_event("history_compaction_failed", level=logging.WARNING, exc_type=type(exc).__name__, summary_calls=1)
             return None
 
-        replacement = _summary_message(text)
-        removed = _history_tokens(messages[:end])
-        added = _history_tokens([replacement])
-        after = history_tokens - removed + added
-        if not text or len(text) > MAX_SUMMARY_CHARS or finish == "length" or after >= before:
-            log_event("history_compaction_rejected", summary_chars=len(text))
+        if not text or len(text) > MAX_SUMMARY_CHARS or finish == "length":
+            log_event("history_compaction_rejected", summary_chars=len(text), summary_calls=1)
+            return None
+        after = _history_view(messages[end:], self.budget, text).tokens
+        if after >= view.tokens:
+            log_event("history_compaction_rejected", summary_chars=len(text), summary_calls=1)
             return None
 
         log_event(
             "history_compacted",
             summarized_count=end,
+            summarized_turns=sum(index < end for index in turns),
             retained_count=len(messages) - end,
-            tokens_before=before,
+            tokens_before=view.tokens,
             tokens_after=after,
+            summary_calls=1,
         )
         return {"history_summary": HistorySummary(text=text, first_remaining_id=messages[end].id)}
 
     def wrap_model_call(self, request, handler):
         # Do not add the synthetic history to checkpoint messages or validator metadata.
-        summary = request.state.get("history_summary")
-        messages = request.messages
-        if self.budget > 0 and summary is not None:
-            start = _summary_start(messages, summary)
-            if start is not None:
-                messages = [_summary_message(summary["text"]), *messages[start:]]
-        return handler(request.override(messages=_model_history(messages)))
+        summary = request.state.get("history_summary") if self.budget > 0 else None
+        history = request.messages
+        start = _summary_start(history, summary)
+        text = summary["text"] if summary is not None and start is not None else None
+        view = _history_view(history[start or 0 :], self.budget, text)
+        layer = "summary" if start is not None else "skeleton" if view.skeletonized_replies else "source_projection"
+        log_event(
+            "history_compaction_view",
+            layer=layer,
+            tokens_before=_history_tokens(history),
+            tokens_after_source=view.source_tokens,
+            tokens_after=view.tokens,
+            summarized_turns=sum(is_real_user_message(message) for message in history[: start or 0]),
+            skeletonized_replies=view.skeletonized_replies,
+        )
+        return handler(request.override(messages=view.messages))
 
 
 def _summary_message(text: str) -> HumanMessage:

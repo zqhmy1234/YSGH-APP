@@ -15,7 +15,7 @@ from sqlalchemy.engine import make_url
 
 from adapters.lingqu.gateway import LingquGateway
 from agents import agent as agent_core, context_compaction
-from agents.context_compaction import KEEP_TURNS, SUMMARY_HEADER, SUMMARY_TASK
+from agents.context_compaction import KEEP_TURNS, SKELETON_GAP, SUMMARY_HEADER, SUMMARY_TASK
 from agents.tool_history import HISTORICAL_TOOL_PREFIX, MAX_HISTORICAL_LINE_CHARS
 from lingqu_chat_model import LingquChatModel
 from utils.output_validator import build_evidence_refs, stream_agent_with_validation
@@ -172,6 +172,55 @@ def test_failed_summary_keeps_original_history(harness, outcome):
     assert result.get("history_summary") is None
     assert "加班到十点" in harness.chat_calls[-1][0]["content"]
     assert harness.chat_calls[-1][-1]["content"] == "那天我几点下班？"
+
+
+def test_skeleton_only_shortens_eligible_old_replies_until_the_budget_fits(harness, monkeypatch):
+    history = _history()
+    first_reply = "较早回复开头。" + "展开的背景。" * 110 + "较早回复结尾。"
+    second_reply = "第二轮仍然完整。" * 40
+    recent_reply = "近场必须保留。" * 85
+    history[1] = AIMessage(id="first-reply", content=first_reply)
+    history[3] = AIMessage(content=second_reply)
+    history[-2] = AIMessage(content=recent_reply)
+    monkeypatch.setenv("AGENT_HISTORY_COMPACTION_TOKENS", str(context_compaction._history_tokens(history) - 100))
+    graph = agent_core.build_agent()
+    result = graph.invoke({"messages": history}, _config())
+    wire = harness.chat_calls[-1]
+
+    assert result.get("history_summary") is None
+    assert harness.summary_calls == []
+    assert wire[0]["content"] == history[0].content
+    assert SKELETON_GAP in wire[1]["content"]
+    assert wire[1]["content"].startswith("较早回复开头。")
+    assert wire[1]["content"].endswith("较早回复结尾。")
+    assert wire[2]["content"] == history[2].content
+    assert wire[3]["content"] == second_reply
+    assert wire[-2]["content"] == recent_reply
+    assert wire[5]["tool_calls"][0]["id"] == wire[6]["tool_call_id"] == "call_recent"
+    assert result["messages"][1].id == "first-reply"
+    assert result["messages"][1].content == first_reply
+
+    monkeypatch.setenv("AGENT_HISTORY_COMPACTION_TOKENS", "0")
+    monkeypatch.setattr(agent_core, "_AGENT_CACHE", None)
+    restored = agent_core.build_agent()
+    restored.invoke({"messages": [HumanMessage(content="再确认一次。")]}, _config())
+    assert SKELETON_GAP not in str(harness.chat_calls[-1])
+    assert harness.chat_calls[-1][1]["content"] == first_reply
+
+
+def test_summary_failure_uses_skeleton_but_summary_reads_unabridged_checkpoint(harness):
+    history = _history()
+    old_reply = "详细回复开头。" + "过去的答复细节。" * 100 + "详细回复结尾。"
+    history[1] = AIMessage(content=old_reply)
+    harness.outcome = "error"
+
+    result = agent_core.build_agent().invoke({"messages": history}, _config())
+    assert result.get("history_summary") is None
+    assert len(harness.summary_calls) == 1
+    assert {"role": "assistant", "text": old_reply} in harness.summary_calls[0]["older_turns"]
+    assert SKELETON_GAP in harness.chat_calls[-1][1]["content"]
+    assert result["messages"][1].content == old_reply
+    assert result["messages"][-1].content == "十一点。"
 
 
 def test_two_corrections_in_one_compaction_keep_the_latest_value(harness):

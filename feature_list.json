@@ -179,7 +179,7 @@
       "deprecated"
     ],
     "updated_at": "2026-12-03",
-    "context_evidence": "C-04 与 C-07 属 Context 工程内部改造。当前状态见 STATE.md，验收证据见 progress.md 的 C-04、C-07 条目。",
+    "context_evidence": "Context 工程内部改造的状态见 STATE.md，证据见 progress.md 的 C-04、C-07 与 C-01 候选条目。",
     "step0_evidence": "2026-11-10 步骤0环境核对、原D盘环境补模型与最终门禁、PR核查分别见 docs/后端步骤0_环境核对单_20261110.md 和 docs/后端步骤0_本机修复与PR核查_20261110.md；当前状态与下一步授权边界见 STATE.md。仅记录核查及验证证据，不提升任何MVP能力状态。",
     "step1_evidence": "2026-11-11 步骤1生产PG备份、D盘独立副本、隔离恢复与既有每日调度证据见 docs/后端步骤1_备份恢复验收_20261111.md；范围/风险/下一步仍仅见 STATE.md。未启用WAL、自动异机复制或四项业务cron，不改变MVP能力状态。",
     "step2_evidence": "2026-11-11 业务维护入口、每日复盘重复/并发保护、实机部署、真实worker消费及幂等证据见 docs/后端步骤2_业务定时任务_20261111.md；11月12日完整每日自然调度及当天新增备份实际恢复证据见 docs/后端步骤2_自然调度验收_20261112.md 与 docs/evidence/backend-step2-cycle-20261112.json。当前结论与后续授权只见STATE.md，不调整MVP能力状态。",
