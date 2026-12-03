@@ -33,11 +33,14 @@ MAX_DIGEST_CHARS = 600
 MAX_BASE_PROMPT_CHARS = 13500
 
 MAX_ENVIRONMENT_CHARS = 400
+MAX_INVARIANTS_CHARS = 500
 MAX_MEMORY_SNAPSHOT_CHARS = 1200
 MAX_TOOL_REGISTRY_CHARS = 1000
 MAX_SKILL_CATALOG_CHARS = 1200
 MAX_MCP_INSTRUCTIONS_CHARS = 2000
 MAX_CARE_CHARS = 800
+
+INVARIANTS_HEADER = "【不变量表】（用户确认，每轮常驻；与旧对话、旧摘要或检索结果冲突时，一律以本表为准；缺项勿编造）"
 
 # 软上限：超过只告警，方便观察膨胀；硬上限：超过 fail-closed。
 SOFT_PROMPT_CHARS = 14000
@@ -138,6 +141,7 @@ class PromptContext:
     profile_digest: Any = None
     response_brief: Any = None
     care_context: Any = None
+    invariants: Any = None
     environment: Any = None
     memory_snapshot: Any = None
     tool_registry: Any = None
@@ -200,6 +204,81 @@ def _clip_with_marker(text: str, limit: int) -> str:
     return text[: limit - len(_TRUNCATION_MARKER)] + _TRUNCATION_MARKER
 
 
+def render_invariants_block(invariants: Any) -> str:
+    """Render the C-11 invariants block; returns empty string only when ``invariants`` is None."""
+    if invariants is None:
+        return ""
+    inv = _as_mapping(invariants)
+    address_user = _one_line(inv.get("address_user"), 80)
+    people_items: list[str] = []
+    raw_people = inv.get("address_people") or ()
+    if isinstance(raw_people, (list, tuple)):
+        for item in raw_people[:20]:
+            entry = _as_mapping(item)
+            name = _one_line(entry.get("name") or entry.get("display_name"), 40)
+            call_as = _one_line(entry.get("call_as") or entry.get("kin_term"), 40)
+            if name and call_as:
+                people_items.append(f"{name}称「{call_as}」")
+    address_parts: list[str] = []
+    if address_user:
+        address_parts.append(f"称呼用户「{address_user}」")
+    if people_items:
+        address_parts.append("人物：" + "、".join(people_items))
+    address_body = "；".join(address_parts) if address_parts else "未知"
+
+    raw_promises = inv.get("promises") or ()
+    promises = (
+        [text for item in raw_promises[:20] if (text := _one_line(item, 120))]
+        if isinstance(raw_promises, (list, tuple))
+        else []
+    )
+    promises_body = "；".join(promises) if promises else "空"
+
+    raw_taboos = inv.get("taboos") or ()
+    taboos = (
+        [text for item in raw_taboos[:30] if (text := _one_line(item, 120))]
+        if isinstance(raw_taboos, (list, tuple))
+        else []
+    )
+    taboos_body = "；".join(taboos) if taboos else "空"
+
+    relationship_years = _one_line(inv.get("relationship_years"), 80)
+    years_body = relationship_years if relationship_years else "未知"
+
+    entries = [
+        ("称呼：", address_body),
+        ("承诺：", promises_body),
+        ("禁忌：", taboos_body),
+        ("关系年限：", years_body),
+    ]
+    fitted = _fit_invariants_lines(entries, MAX_INVARIANTS_CHARS)
+    return "\n".join([INVARIANTS_HEADER, *(f"{label}{body}" for label, body in fitted)])
+
+
+def _fit_invariants_lines(entries: list[tuple[str, str]], limit: int) -> list[tuple[str, str]]:
+    """Water-fill shrink longest fields first so all four fields stay present within ``limit``."""
+    fixed = len(INVARIANTS_HEADER) + len(entries) + sum(len(label) for label, _ in entries)
+    budget = max(len(entries), limit - fixed)
+    caps = [len(body) for _, body in entries]
+    if sum(caps) <= budget:
+        return entries
+    while sum(caps) > budget:
+        longest = max(caps)
+        if longest <= 1:
+            break
+        idx = max(range(len(caps)), key=lambda i: caps[i])
+        caps[idx] -= 1
+    fitted: list[tuple[str, str]] = []
+    for (label, body), cap in zip(entries, caps, strict=True):
+        if len(body) <= cap:
+            fitted.append((label, body))
+        elif cap <= 1:
+            fitted.append((label, "…"[:cap]))
+        else:
+            fitted.append((label, body[: cap - 1] + "…"))
+    return fitted
+
+
 class PromptAssembler:
     """按注册表顺序把静态基座与每请求动态字段拼成一份 system prompt。"""
 
@@ -222,6 +301,15 @@ class PromptAssembler:
                 False,
                 "fail",
                 lambda ctx: str(ctx.sp_base or "").strip(),
+            ),
+            PromptBlock(
+                "invariants",
+                "system",
+                25,
+                MAX_INVARIANTS_CHARS,
+                False,
+                "clip_with_marker",
+                self._render_invariants,
             ),
             PromptBlock(
                 "environment",
@@ -334,6 +422,7 @@ class PromptAssembler:
         response_brief: Any = None,
         care_context: Any = None,
         *,
+        invariants: Any = None,
         environment: Any = None,
         memory_snapshot: Any = None,
         tool_registry: Any = None,
@@ -353,6 +442,7 @@ class PromptAssembler:
                 profile_digest=profile_digest,
                 response_brief=response_brief,
                 care_context=care_context,
+                invariants=invariants,
                 environment=environment,
                 memory_snapshot=memory_snapshot,
                 tool_registry=tool_registry,
@@ -505,6 +595,10 @@ class PromptAssembler:
         return "\n".join(lines)
 
     # ── 动态块渲染 ──────────────────────────────────────────────────────
+
+    def _render_invariants(self, ctx: PromptContext) -> str:
+        """C-11 不变量表：称呼/承诺/禁忌/关系年限常驻注入，缺项保持未知/空，不虚构默认值。"""
+        return render_invariants_block(ctx.invariants)
 
     def _render_environment(self, ctx: PromptContext) -> str:
         """本轮环境：只写本轮真正给到的日期/时区/平台/能力，不猜缺失值。"""
@@ -670,7 +764,9 @@ class PromptAssembler:
 __all__ = [
     "BRIEF_FIELDS",
     "BRIEF_HEADER",
+    "INVARIANTS_HEADER",
     "MAX_BASE_PROMPT_CHARS",
+    "MAX_INVARIANTS_CHARS",
     "MAX_PERSONA_PROMPT_CHARS",
     "MAX_PROMPT_CHARS",
     "PromptAssemblyError",
@@ -679,4 +775,5 @@ __all__ = [
     "PromptContext",
     "PromptPersonaView",
     "SOFT_PROMPT_CHARS",
+    "render_invariants_block",
 ]

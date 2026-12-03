@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 
 from app.api import make_router
 from app.api.chat_care_helpers import _chat_actor, _guard_care_flags, _resolve_care_crisis_signal
-from app.api.chat_dynamic import environment_payload, memory_snapshot_payload
+from app.api.chat_dynamic import environment_payload, invariants_payload_safe, memory_snapshot_payload
 from app.api.chat_helpers import (
     _KEEPALIVE_INTERVAL_S,
     _SSE_INTERNAL_CODE,
@@ -69,9 +69,11 @@ from app.domain.human import build_response_brief
 # （2026-11-29：chat.py 触到 600 行棘轮，两个纯函数搬走）。
 from app.infra.crisis import DbCrisisAdapter, get_crisis_port
 from app.infra.guard import GUARD_PORT
+from app.infra.invariants import DbInvariantsAdapter, get_invariants_port
 from app.infra.memory import DbMemoryAdapter, get_memory_port
 from app.infra.persona import DbPersonaAdapter, get_persona_port
 from app.ports.crisis import CrisisPort
+from app.ports.invariants import InvariantsPort
 from app.ports.memory import MemoryPort
 from app.ports.persona import PersonaPort
 from app.schemas.chat import ChatMessageIn, ChatMessageOut, ChatReplyOut
@@ -97,6 +99,7 @@ def post_message(
     crisis: CrisisPort = Depends(get_crisis_port),
     persona_port: PersonaPort = Depends(get_persona_port),
     memory_port: MemoryPort = Depends(get_memory_port),
+    invariants_port: InvariantsPort = Depends(get_invariants_port),
 ):
     """发一条消息，返回智能体回复（非流式；失败不伪造）。"""
     started = time.monotonic()
@@ -116,13 +119,10 @@ def post_message(
     )
     db.add(user_row)
     db.commit()
-    # T29: 取数据库真正分配的 chat_messages.id 作 evidence 锚点。commit 后 refresh
-    # 确保 server_default=gen_random_uuid() 的值已回填；绝不交给 LLM 自报。
-    db.refresh(user_row)
+    db.refresh(user_row)  # T29: 取 DB 分配的真实 chat_messages.id 作 evidence 锚点
     message_id = str(user_row.id)
 
     # 1.5) B7-04: T2/T3 在 L3 短路 —— 固定话术、0 次 LLM、不拼角色卡。
-    # 先落用户消息再短路，保证"问了但没进模型"也可复盘；危机事件单独留痕。
     signal = _resolve_care_crisis_signal(req, crisis_rules.scan(req.content))
     if signal.level in ("t2", "t3"):
         reply_row = _crisis_reply(
@@ -137,12 +137,10 @@ def post_message(
             )
         )
 
-    # 2) 调 agent（**单次尝试**：见 services/external/agent.py 的幂等性说明，不套重试）
-    # D→A 契约（T29/T27）：persona.profile_digest = 600 字画像段；
-    # response_brief.message_id = 本轮真实 user 消息 id（evidence 锚点，非 LLM 自报）。
+    # 2) 调 agent（单次尝试不套重试）：注入 persona / invariants(C-11) / response_brief / 动态层
     persona = _persona_with_digest(db, str(user.id), _persona_payload(persona_port, str(user.id)))
+    invariants = invariants_payload_safe(invariants_port, str(user.id))
     response_brief = build_response_brief(req.content, message_id=message_id).model_dump()
-    # 动态层（2026-11-28）：环境是事实；记忆读不到时显式 unavailable，绝不让 agent 假装记得。
     environment = environment_payload()
     try:
         memory_snapshot = memory_snapshot_payload(memory_port.read(str(user.id)))
@@ -155,17 +153,14 @@ def post_message(
             message=req.content,
             conversation_id=conversation_id,
             persona=persona,
+            invariants=invariants,
             response_brief=response_brief,
             environment=environment,
             memory_snapshot=memory_snapshot,
             care_observation=req.care_observation,
             crisis_level=req.crisis_level,
             cadence_tier=req.cadence_tier,
-            # 单会话下这份历史通常用不到（checkpoint 里有）；只在图状态为空时播种，
-            # 作用是 checkpoint 丢了也不失忆（D-026 末段）
-            history=_recent_history(
-                db, str(user.id), conversation_id, exclude_id=message_id
-            ),
+            history=_recent_history(db, str(user.id), conversation_id, exclude_id=message_id),
         )
     except AgentServiceError as exc:
         code = ERR_CHAT_002 if exc.http_status == 504 else ERR_CHAT_001
@@ -367,6 +362,7 @@ def post_message_stream(
                 persona = _persona_with_digest(
                     session, user_id, _persona_payload(DbPersonaAdapter(session), user_id)
                 )
+                invariants = invariants_payload_safe(DbInvariantsAdapter(session), user_id)
                 response_brief = build_response_brief(
                     req.content, message_id=message_id
                 ).model_dump()
@@ -381,6 +377,7 @@ def post_message_stream(
                     message=req.content,
                     conversation_id=conversation_id,
                     persona=persona,
+                    invariants=invariants,
                     response_brief=response_brief,
                     environment=environment,
                     memory_snapshot=memory_snapshot,

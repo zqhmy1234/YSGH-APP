@@ -23,6 +23,7 @@ from app.db.models.echo_pref import EchoExclusion, EchoPreference
 from app.db.models.event import Event, EventEditLog, EventItem
 from app.db.models.finetune import FinetuneJob
 from app.db.models.geo import GeoCache
+from app.db.models.invariants import UserContextInvariants
 from app.db.models.memory import (
     MemoryBatch,
     MemoryChangeLog,
@@ -82,6 +83,7 @@ __all__ = [
     "OfflineQueue",
     "Person",
     "UserAIPersona",
+    "UserContextInvariants",
     "ProfileAnnotationPool",
     "ProfileDimensionHistory",
     "ProfileDimensionPending",

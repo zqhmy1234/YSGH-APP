@@ -272,6 +272,27 @@ class MemorySnapshotInjection(BaseModel):
     recent: list[MemoryRecentInjection] = Field(default_factory=list, max_length=10)
 
 
+class InvariantsPersonAddressInjection(BaseModel):
+    """用户确认的人物称呼：只含姓名与称呼，不含任何内部 ID。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = Field(..., min_length=1, max_length=80)
+    call_as: str = Field(..., min_length=1, max_length=80)
+
+
+class InvariantsInjection(BaseModel):
+    """C-11 不变量表（可选）：用户确认的称呼/承诺/禁忌/关系年限，不含侧信道字段。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    address_user: str | None = Field(None, max_length=80)
+    address_people: list[InvariantsPersonAddressInjection] = Field(default_factory=list, max_length=20)
+    promises: list[str] = Field(default_factory=list, max_length=20)
+    taboos: list[str] = Field(default_factory=list, max_length=30)
+    relationship_years: str | None = Field(None, max_length=80)
+
+
 class ChatRequest(BaseModel):
     """对话请求。
 
@@ -283,6 +304,7 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=8000)
     thread_id: str | None = Field(None, max_length=128, description="缺省=user_id（上游语义：按用户隔离上下文）")
     persona: PersonaInjection | None = Field(None, description="本轮角色卡快照；只追加注入，不重建角色卡")
+    invariants: InvariantsInjection | None = Field(None, description="C-11 用户确认不变量表；每轮常驻注入")
     response_brief: ResponseBriefInjection | None = Field(None, description="本轮回应说明；每请求独立")
     # 动态层（2026-11-28）：全部 optional；旧调用方不发 ⇒ 不渲染，行为逐字不变。
     environment: EnvironmentInjection | None = Field(None, description="本轮日期/时区/平台/能力")
@@ -350,6 +372,7 @@ def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
         user_id=user_id,
         run_id=thread_id,
         persona=persona_ctx,
+        invariants=req.invariants.model_dump() if req.invariants is not None else None,
         response_brief=brief.model_dump() if brief else None,
         role_id=role_id,
         version=version,

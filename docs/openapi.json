@@ -4949,6 +4949,123 @@
         ]
       }
     },
+    "/api/v1/persona/invariants": {
+      "get": {
+        "tags": [
+          "persona"
+        ],
+        "summary": "Get Persona Invariants",
+        "description": "Read merged user-confirmed context invariants; missing row returns empty snapshot.",
+        "operationId": "get_persona_invariants_api_v1_persona_invariants_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_InvariantsOut_"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "persona"
+        ],
+        "summary": "Put Persona Invariants",
+        "description": "Replace user-confirmed addressing, promises, taboos, and relationship years.",
+        "operationId": "put_persona_invariants_api_v1_persona_invariants_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvariantsUpdateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_InvariantsOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "persona"
+        ],
+        "summary": "Patch Persona Invariants",
+        "description": "Partially update supplied user-confirmed invariant fields (e.g. addressing only).",
+        "operationId": "patch_persona_invariants_api_v1_persona_invariants_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvariantsPatchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_InvariantsOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -5864,6 +5981,37 @@
         },
         "type": "object",
         "title": "ApiResponse[InterviewResult]"
+      },
+      "ApiResponse_InvariantsOut_": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InvariantsOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[InvariantsOut]"
       },
       "ApiResponse_LogoutOut_": {
         "properties": {
@@ -10433,6 +10581,219 @@
         ],
         "title": "InterviewResult"
       },
+      "InvariantsOut": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "address_user": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address User"
+          },
+          "address_people": {
+            "items": {
+              "$ref": "#/components/schemas/PersonAddressItem"
+            },
+            "type": "array",
+            "title": "Address People",
+            "default": []
+          },
+          "promises": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Promises",
+            "default": []
+          },
+          "taboos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Taboos",
+            "default": []
+          },
+          "relationship_years": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relationship Years"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version",
+            "default": 0
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "user_id",
+          "source"
+        ],
+        "title": "InvariantsOut"
+      },
+      "InvariantsPatchIn": {
+        "properties": {
+          "address_user": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address User"
+          },
+          "address_people": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PersonAddressItem"
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address People"
+          },
+          "promises": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promises"
+          },
+          "taboos": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 30
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Taboos"
+          },
+          "relationship_years": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relationship Years"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "InvariantsPatchIn"
+      },
+      "InvariantsUpdateIn": {
+        "properties": {
+          "address_user": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address User"
+          },
+          "address_people": {
+            "items": {
+              "$ref": "#/components/schemas/PersonAddressItem"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Address People"
+          },
+          "promises": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Promises"
+          },
+          "taboos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Taboos"
+          },
+          "relationship_years": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relationship Years"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "InvariantsUpdateIn"
+      },
       "LogoutOut": {
         "properties": {
           "ok": {
@@ -10658,6 +11019,29 @@
           "items"
         ],
         "title": "Page[MessageOut]"
+      },
+      "PersonAddressItem": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "call_as": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Call As"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "call_as"
+        ],
+        "title": "PersonAddressItem"
       },
       "PersonaChoiceQuestionOut": {
         "properties": {

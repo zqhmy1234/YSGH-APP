@@ -108,6 +108,15 @@ def _rewrite_reply_only(user_text: str, reply_text: str, issue: str) -> str | No
     """
     from langchain_core.messages import HumanMessage, SystemMessage
 
+    from agents.prompt_layers import render_invariants_block
+    from yishu.context import request_context
+
+    system_text = _REWRITE_SYSTEM
+    ctx = request_context.get()
+    inv_block = render_invariants_block(ctx.get("invariants")) if ctx else ""
+    if inv_block:
+        system_text = f"{_REWRITE_SYSTEM}\n\n{inv_block}"
+
     prompt = (
         f"对方刚才说的是：{user_text[:600]}\n\n"
         f"你原本的回复：{reply_text[:600]}\n\n"
@@ -116,7 +125,7 @@ def _rewrite_reply_only(user_text: str, reply_text: str, issue: str) -> str | No
         '不要给建议清单，不要评判，不要说"记好了/已保存"。只输出改写后的正文。'
     )
     text = _invoke_with_budget(
-        [SystemMessage(content=_REWRITE_SYSTEM), HumanMessage(content=prompt)],
+        [SystemMessage(content=system_text), HumanMessage(content=prompt)],
         _EMPATHY_REWRITE_BUDGET_S,
     )
     return text[:_EMPATHY_REWRITE_CHARS] if text else None

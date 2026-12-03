@@ -343,6 +343,7 @@ def _assemble_prompt(
     response_brief: Any,
     care_context: Any = None,
     *,
+    invariants: Any = None,
     environment: Any = None,
     memory_snapshot: Any = None,
     tool_registry: Any = None,
@@ -354,8 +355,8 @@ def _assemble_prompt(
 
     第 6 项：`care_context` 来自 `ctx.extra` 的 care_observation/crisis_level/
     cadence_tier（chat_service._chat_context 写入），走装配器第 4.3 位渲染。
-    动态层：environment / memory_snapshot / tool_registry / skill_catalog /
-    mcp_instructions 都从本轮 ctx 取；缺省不渲染，旧调用方输出不变。
+    动态层：invariants / environment / memory_snapshot / tool_registry /
+    skill_catalog / mcp_instructions 都从本轮 ctx 取；缺省不渲染，旧调用方输出不变。
     """
     view = PromptPersonaView.from_mapping(persona)
     return _ASSEMBLER.assemble(
@@ -365,6 +366,7 @@ def _assemble_prompt(
         persona.get("profile_digest") if isinstance(persona, dict) else None,
         response_brief,
         care_context,
+        invariants=invariants,
         environment=environment,
         memory_snapshot=memory_snapshot,
         tool_registry=tool_registry,
@@ -376,7 +378,7 @@ def _assemble_prompt(
 
 @dynamic_prompt
 def inject_turn_context(request) -> str:
-    """按 §1 层序装配：在场的人 → 界线/行为/知识 → 画像 → 关系 → 七段 → 声明。
+    """按 §1 层序装配：在场的人 → 界线/行为/知识 → 不变量表 → 画像 → 关系 → 七段 → 声明。
 
     设计 v2 M3：这里不再做 `f"{base}{injection}"` 纯追加，而是把人格片放在
     **第 1 段整块**；role_id/version/message_id 没有入参，装配后 fail-closed 断言。
@@ -388,6 +390,7 @@ def inject_turn_context(request) -> str:
         ctx.get("persona") if ctx else None,
         ctx.get("response_brief") if ctx else None,
         _care_context_from_ctx(ctx),
+        invariants=ctx.get("invariants") if ctx else None,
         environment=ctx.get("environment") if ctx else None,
         memory_snapshot=ctx.get("memory_snapshot") if ctx else None,
         tool_registry=ctx.get("tool_registry") if ctx else None,

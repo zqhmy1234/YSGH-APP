@@ -52,6 +52,7 @@ def test_registry_order_and_authority() -> None:
     assert names == [
         "persona",
         "base",
+        "invariants",
         "environment",
         "memory_snapshot",
         "tool_registry",
@@ -66,6 +67,7 @@ def test_registry_order_and_authority() -> None:
     assert [block.priority for block in blocks] == sorted(block.priority for block in blocks)
     authority = {block.name: block.authority for block in blocks}
     assert authority["base"] == "system"
+    assert authority["invariants"] == "system"
     assert authority["memory_snapshot"] == "data"
     assert authority["mcp_instructions"] == "procedure"
     assert authority["history_notice"] == "system"
