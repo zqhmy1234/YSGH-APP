@@ -234,12 +234,80 @@ def merge_taboos(
     return normalize_string_list([*(confirmed_taboos or ()), *(sensitive_topics or ())], max_items=MAX_TABOO_ITEMS)
 
 
+def _project_legacy_within_budget(
+    *,
+    address_user: str | None,
+    explicit_people: tuple[PersonAddress, ...],
+    promises: tuple[str, ...],
+    explicit_taboos: tuple[str, ...],
+    relationship_years: str | None,
+    person_kin_terms: Iterable[tuple[str, str]],
+    sensitive_topics: Iterable[str],
+    budget_chars: int = MAX_INVARIANTS_RENDER_CHARS,
+) -> tuple[tuple[PersonAddress, ...], tuple[str, ...]]:
+    """Preserve all explicit invariants first, then fill remaining outbound budget from legacy sources."""
+    people = list(explicit_people)
+    taboos = list(explicit_taboos)
+
+    if (
+        rendered_invariants_length(
+            address_user=address_user,
+            address_people=people,
+            promises=promises,
+            taboos=taboos,
+            relationship_years=relationship_years,
+        )
+        >= budget_chars
+    ):
+        return tuple(people), tuple(taboos)
+
+    extra_people = list(merge_person_addresses(explicit_people, person_kin_terms))[len(explicit_people) :]
+    extra_taboos = list(merge_taboos(explicit_taboos, sensitive_topics))[len(explicit_taboos) :]
+
+    t_idx = 0
+    p_idx = 0
+    while t_idx < len(extra_taboos) or p_idx < len(extra_people):
+        if t_idx < len(extra_taboos):
+            candidate_taboo = extra_taboos[t_idx]
+            t_idx += 1
+            if (
+                len(taboos) < MAX_TABOO_ITEMS
+                and rendered_invariants_length(
+                    address_user=address_user,
+                    address_people=people,
+                    promises=promises,
+                    taboos=(*taboos, candidate_taboo),
+                    relationship_years=relationship_years,
+                )
+                <= budget_chars
+            ):
+                taboos.append(candidate_taboo)
+        if p_idx < len(extra_people):
+            candidate_person = extra_people[p_idx]
+            p_idx += 1
+            if (
+                len(people) < MAX_PEOPLE_ITEMS
+                and rendered_invariants_length(
+                    address_user=address_user,
+                    address_people=(*people, candidate_person),
+                    promises=promises,
+                    taboos=taboos,
+                    relationship_years=relationship_years,
+                )
+                <= budget_chars
+            ):
+                people.append(candidate_person)
+
+    return tuple(people), tuple(taboos)
+
+
 def invariants_snapshot_from_sources(
     user_id: str,
     row: Any | None,
     *,
     person_kin_terms: Iterable[tuple[str, str]] = (),
     sensitive_topics: Iterable[str] = (),
+    budget_chars: int = MAX_INVARIANTS_RENDER_CHARS,
 ) -> InvariantsSnapshot:
     address_user = _clean_text(getattr(row, "address_user", None), MAX_ADDRESS_LEN) if row is not None else None
     raw_people = getattr(row, "address_people", None) if row is not None else ()
@@ -251,9 +319,19 @@ def invariants_snapshot_from_sources(
         else None
     )
 
-    address_people = merge_person_addresses(raw_people or (), person_kin_terms)
+    explicit_people = normalize_person_addresses(raw_people or ())
     promises = normalize_string_list(raw_promises or (), max_items=MAX_PROMISE_ITEMS)
-    taboos = merge_taboos(raw_taboos or (), sensitive_topics)
+    explicit_taboos = normalize_string_list(raw_taboos or (), max_items=MAX_TABOO_ITEMS)
+    address_people, taboos = _project_legacy_within_budget(
+        address_user=address_user,
+        explicit_people=explicit_people,
+        promises=promises,
+        explicit_taboos=explicit_taboos,
+        relationship_years=relationship_years,
+        person_kin_terms=person_kin_terms,
+        sensitive_topics=sensitive_topics,
+        budget_chars=budget_chars,
+    )
     has_any = any((address_user, address_people, promises, taboos, relationship_years))
     source: InvariantsSource = "user" if (row is not None or has_any) else "empty"
     return InvariantsSnapshot(

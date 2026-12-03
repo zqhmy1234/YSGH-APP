@@ -136,18 +136,15 @@ class DbInvariantsAdapter:
             sensitive_topics = self._sensitive_taboos(user_id, personalization_granted=allowed)
 
             apply_invariants_update(row, patch, fields_set=fields_set)
-            merged = invariants_snapshot_from_sources(
-                user_id,
-                row,
-                person_kin_terms=person_kin_terms,
-                sensitive_topics=sensitive_topics,
-            )
+            # 写入预算只约束用户显式确认字段：旧画像（persons/profile_sensitive）增长不得阻断
+            # 用户更新称呼等显式字段；出站投影时由 invariants_snapshot_from_sources 优先保显式、
+            # 再用剩余预算纳入旧来源，保证合并块始终 <= 500 字且不挤掉显式条目。
             validate_invariants_budget(
-                address_user=merged.address_user,
-                address_people=merged.address_people,
-                promises=merged.promises,
-                taboos=merged.taboos,
-                relationship_years=merged.relationship_years,
+                address_user=row.address_user,
+                address_people=row.address_people or (),
+                promises=row.promises or (),
+                taboos=row.taboos,
+                relationship_years=row.relationship_years,
             )
             self._db.commit()
             self._db.refresh(row)

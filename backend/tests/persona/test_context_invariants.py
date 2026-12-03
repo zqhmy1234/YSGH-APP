@@ -575,3 +575,120 @@ def test_concurrent_first_and_existing_patches_are_atomic(auth_headers, cleanup_
     finally:
         cleanup_user(db, uid)
         db.close()
+
+
+def test_legacy_growth_does_not_block_address_patch_or_evict_explicit_taboos(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.db.session import SessionLocal
+    from app.domain.persona.invariants import (
+        MAX_INVARIANTS_RENDER_CHARS,
+        merge_person_addresses,
+        merge_taboos,
+        rendered_invariants_length,
+    )
+    from app.infra.person import DbPersonAdapter
+
+    uid, headers = auth_headers("c11_legacy_growth")
+    chat_payloads: list[dict] = []
+
+    def _fake_sync(user_id: str, message: str, conversation_id: str, **kw) -> AgentChatResult:
+        chat_payloads.append(kw.get("invariants") or {})
+        return AgentChatResult(text="收到。", latency_ms=5, raw={"reply": "收到。"})
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", _fake_sync)
+
+    db = SessionLocal()
+    try:
+        _grant_personalization(db, uid)
+
+        # 1) 用户先成功保存显式不变量（含两条完整显式禁忌）
+        explicit_taboo_1 = "显式确认禁忌一：绝对不要主动提起二零一九年老厂改制下岗那段烦心事"
+        explicit_taboo_2 = "显式确认禁忌二：不要拿别人家孩子结婚生子的节奏来催促或比较"
+        init_resp = client.put(
+            "/api/v1/persona/invariants",
+            json={
+                "address_user": "旧称呼老李",
+                "address_people": [{"name": "王秀兰", "call_as": "我妈"}],
+                "promises": ["每周日提醒给妈妈打电话问血压"],
+                "taboos": [explicit_taboo_1, explicit_taboo_2],
+                "relationship_years": "认识三年",
+            },
+            headers=headers,
+        )
+        assert init_resp.status_code == 200, init_resp.text
+        assert init_resp.json()["data"]["version"] == 1
+
+        # 2) 随后旧来源（persons.kin_term + profile_sensitive）大幅增长，未限流合并块 > 1,100 字
+        person_port = DbPersonAdapter(db)
+        legacy_people: list[tuple[str, str]] = []
+        for i in range(1, 16):
+            name = f"旧联系人{i:02d}号长姓名"
+            kin = f"旧称呼关系描述第{i:02d}号亲友"
+            person_port.create(
+                uid,
+                display_name=name,
+                idempotency_key=f"lg-{i}-{uuid.uuid4().hex[:8]}",
+                relation="family",
+                kin_term=kin,
+            )
+            legacy_people.append((name, kin))
+        db.commit()
+
+        legacy_topics: list[str] = []
+        for i in range(1, 16):
+            topic = f"旧画像敏感话题第{i:02d}条不要主动提起当年旧事与家庭矛盾细节"
+            assert (
+                client.post(
+                    "/api/v1/profile/sensitive",
+                    json={"topic": topic, "disposition": "forbid", "locked": True},
+                    headers=headers,
+                ).status_code
+                == 200
+            )
+            legacy_topics.append(topic)
+
+        unbounded_len = rendered_invariants_length(
+            address_user="新称呼陈叔",
+            address_people=merge_person_addresses([{"name": "王秀兰", "call_as": "我妈"}], legacy_people),
+            promises=["每周日提醒给妈妈打电话问血压"],
+            taboos=merge_taboos([explicit_taboo_1, explicit_taboo_2], legacy_topics),
+            relationship_years="认识三年",
+        )
+        assert unbounded_len > 1000, f"前置构造未达到旧来源大幅膨胀条件：{unbounded_len}"
+
+        # 3) 仅更新称呼的 PATCH 必须返回 200（不得被旧来源增长拦截为 422）
+        patch_resp = client.patch(
+            "/api/v1/persona/invariants",
+            json={"address_user": "新称呼陈叔"},
+            headers=headers,
+        )
+        assert patch_resp.status_code == 200, patch_resp.text
+        patched = patch_resp.json()["data"]
+        assert patched["version"] == 2
+        assert patched["address_user"] == "新称呼陈叔"
+
+        # 4) 合并快照与实际聊天出站载荷：总渲染严格 <= 500 字，显式字段 100% 完整保留，剩余预算纳入旧来源
+        chat_resp = client.post("/api/v1/chat/messages", json={"content": "还记得我的禁忌吗"}, headers=headers)
+        assert chat_resp.status_code == 200
+        outbound = chat_payloads[-1]
+        for view in (patched, outbound):
+            assert view["address_user"] == "新称呼陈叔"
+            assert {"name": "王秀兰", "call_as": "我妈"} in view["address_people"]
+            assert view["promises"] == ["每周日提醒给妈妈打电话问血压"]
+            assert explicit_taboo_1 in view["taboos"]
+            assert explicit_taboo_2 in view["taboos"]
+            assert view["relationship_years"] == "认识三年"
+            # 剩余预算继续纳入部分旧来源（非全丢）
+            assert len(view["taboos"]) > 2 or len(view["address_people"]) > 1
+            actual_len = rendered_invariants_length(
+                address_user=view["address_user"],
+                address_people=view["address_people"],
+                promises=view["promises"],
+                taboos=view["taboos"],
+                relationship_years=view["relationship_years"],
+            )
+            assert actual_len <= MAX_INVARIANTS_RENDER_CHARS, f"出站渲染超 500 字上限：{actual_len}"
+    finally:
+        cleanup_user(db, uid)
+        db.close()
