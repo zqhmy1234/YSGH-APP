@@ -19,9 +19,9 @@ import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.domain.person.name_norm import normalize_name
 
@@ -31,10 +31,19 @@ MAX_ITEM_LEN = 120
 MAX_PEOPLE_ITEMS = 20
 MAX_PROMISE_ITEMS = 20
 MAX_TABOO_ITEMS = 30
+# 与 agent/src/agents/prompt_layers.py 的 MAX_INVARIANTS_CHARS / INVARIANTS_HEADER 逐字对齐，
+# 保证写入通过的任意组合在 500 字出站预算内完整呈现、不静默丢项。
+MAX_INVARIANTS_RENDER_CHARS = 500
+INVARIANTS_HEADER = "【不变量表】（用户确认，每轮常驻；与旧对话、旧摘要或检索结果冲突时，一律以本表为准；缺项勿编造）"
 
 SENSITIVE_TABOO_DISPOSITIONS: frozenset[str] = frozenset({"forbid", "caution", "review"})
 
 InvariantsSource = Literal["user", "empty"]
+InvariantItemStr = Annotated[str, StringConstraints(max_length=MAX_ITEM_LEN)]
+
+
+class InvariantsBudgetError(ValueError):
+    """Raised when normalized invariants exceed the 500-char outbound prompt budget."""
 
 
 def _clean_text(value: Any, limit: int) -> str | None:
@@ -50,6 +59,69 @@ def _norm_key(value: str) -> str:
     return unicodedata.normalize("NFKC", value).strip().casefold()
 
 
+def rendered_invariants_length(
+    *,
+    address_user: str | None = None,
+    address_people: Iterable[Any] = (),
+    promises: Iterable[Any] = (),
+    taboos: Iterable[Any] = (),
+    relationship_years: str | None = None,
+) -> int:
+    """Compute exact outbound rendered chars (rules block + blank line + 4 data lines)."""
+    clean_user = _clean_text(address_user, MAX_ADDRESS_LEN)
+    clean_people = normalize_person_addresses(address_people)
+    clean_promises = normalize_string_list(promises, max_items=MAX_PROMISE_ITEMS)
+    clean_taboos = normalize_string_list(taboos, max_items=MAX_TABOO_ITEMS)
+    clean_years = _clean_text(relationship_years, MAX_RELATIONSHIP_YEARS_LEN)
+
+    address_parts: list[str] = []
+    if clean_user:
+        address_parts.append(f"称呼用户「{clean_user}」")
+    if clean_people:
+        address_parts.append(
+            "人物：" + "、".join(f"{item.name}称「{item.call_as}」" for item in clean_people)
+        )
+    address_body = "；".join(address_parts) if address_parts else "未知"
+    promises_body = "；".join(clean_promises) if clean_promises else "空"
+    taboos_body = "；".join(clean_taboos) if clean_taboos else "空"
+    years_body = clean_years if clean_years else "未知"
+
+    data_block = "\n".join(
+        (
+            f"称呼：{address_body}",
+            f"承诺：{promises_body}",
+            f"禁忌：{taboos_body}",
+            f"关系年限：{years_body}",
+        )
+    )
+    # PromptAssembler joins the system rules block and data block with "\n\n" (2 chars).
+    return len(INVARIANTS_HEADER) + 2 + len(data_block)
+
+
+def validate_invariants_budget(
+    *,
+    address_user: str | None = None,
+    address_people: Iterable[Any] = (),
+    promises: Iterable[Any] = (),
+    taboos: Iterable[Any] = (),
+    relationship_years: str | None = None,
+    limit: int = MAX_INVARIANTS_RENDER_CHARS,
+) -> int:
+    """Ensure the rendered invariants block fits within ``limit`` chars without truncation."""
+    total = rendered_invariants_length(
+        address_user=address_user,
+        address_people=address_people,
+        promises=promises,
+        taboos=taboos,
+        relationship_years=relationship_years,
+    )
+    if total > limit:
+        raise InvariantsBudgetError(
+            f"不变量表出站渲染需 {total} 字，超过 {limit} 字上限，请精简条目后保存"
+        )
+    return total
+
+
 class PersonAddress(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -62,9 +134,20 @@ class InvariantsUpdate(BaseModel):
 
     address_user: str | None = Field(default=None, max_length=MAX_ADDRESS_LEN)
     address_people: tuple[PersonAddress, ...] = Field(default=(), max_length=MAX_PEOPLE_ITEMS)
-    promises: tuple[str, ...] = Field(default=(), max_length=MAX_PROMISE_ITEMS)
-    taboos: tuple[str, ...] = Field(default=(), max_length=MAX_TABOO_ITEMS)
+    promises: tuple[InvariantItemStr, ...] = Field(default=(), max_length=MAX_PROMISE_ITEMS)
+    taboos: tuple[InvariantItemStr, ...] = Field(default=(), max_length=MAX_TABOO_ITEMS)
     relationship_years: str | None = Field(default=None, max_length=MAX_RELATIONSHIP_YEARS_LEN)
+
+    @model_validator(mode="after")
+    def _check_render_budget(self) -> InvariantsUpdate:
+        validate_invariants_budget(
+            address_user=self.address_user,
+            address_people=self.address_people,
+            promises=self.promises,
+            taboos=self.taboos,
+            relationship_years=self.relationship_years,
+        )
+        return self
 
 
 @dataclass(frozen=True)
@@ -212,10 +295,14 @@ def apply_invariants_update(
 
 
 __all__ = [
+    "INVARIANTS_HEADER",
+    "InvariantItemStr",
+    "InvariantsBudgetError",
     "InvariantsSnapshot",
     "InvariantsSource",
     "InvariantsUpdate",
     "MAX_ADDRESS_LEN",
+    "MAX_INVARIANTS_RENDER_CHARS",
     "MAX_ITEM_LEN",
     "MAX_PEOPLE_ITEMS",
     "MAX_PROMISE_ITEMS",
@@ -229,4 +316,6 @@ __all__ = [
     "merge_taboos",
     "normalize_person_addresses",
     "normalize_string_list",
+    "rendered_invariants_length",
+    "validate_invariants_budget",
 ]

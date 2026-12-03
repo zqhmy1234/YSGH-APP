@@ -260,3 +260,318 @@ def test_chat_sync_and_stream_inject_fresh_invariants_and_isolate_users(
         cleanup_user(db, uid_a)
         cleanup_user(db, uid_b)
         db.close()
+
+
+def test_revoking_personalization_stops_profile_sensitive_injection_and_decryption(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.db.models import ProfileSensitive
+    from app.db.session import SessionLocal
+    from app.infra.consent import DbConsentAdapter
+
+    uid, headers = auth_headers("c11_revoke")
+    sync_calls: list[dict] = []
+    stream_calls: list[dict] = []
+
+    def _fake_sync(user_id: str, message: str, conversation_id: str, **kw) -> AgentChatResult:
+        sync_calls.append(kw.get("invariants") or {})
+        return AgentChatResult(text="收到。", latency_ms=5, raw={"reply": "收到。"})
+
+    def _fake_stream(user_id: str, message: str, conversation_id: str, **kw):
+        stream_calls.append(kw.get("invariants") or {})
+        yield ("delta", "收到。")
+        yield ("done", {"reply": "收到。", "latency_ms": 5, "meta": {}})
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", _fake_sync)
+    monkeypatch.setattr("app.api.chat.stream_agent_chat", _fake_stream)
+
+    db = SessionLocal()
+    try:
+        _grant_personalization(db, uid)
+        assert (
+            client.post(
+                "/api/v1/profile/sensitive",
+                json={"topic": "旧画像敏感话题", "disposition": "forbid", "locked": True},
+                headers=headers,
+            ).status_code
+            == 200
+        )
+        assert (
+            client.put(
+                "/api/v1/persona/invariants",
+                json={"address_user": "陈叔", "taboos": ["显式禁忌"]},
+                headers=headers,
+            ).status_code
+            == 200
+        )
+
+        # 授权生效时：旧画像敏感话题与显式禁忌均进入聊天载荷
+        assert client.post("/api/v1/chat/messages", json={"content": "你好"}, headers=headers).status_code == 200
+        assert "旧画像敏感话题" in sync_calls[-1]["taboos"]
+        assert "显式禁忌" in sync_calls[-1]["taboos"]
+
+        # 撤回 personalization 授权后：不得再解密或向聊天载荷注入 profile_sensitive
+        DbConsentAdapter(db).set(uid, "personalization", False)
+        decrypted_called = []
+        orig_topic_prop = ProfileSensitive.topic.fget
+
+        def _spy_topic(self):
+            decrypted_called.append(self.id)
+            return orig_topic_prop(self)
+
+        monkeypatch.setattr(ProfileSensitive, "topic", property(_spy_topic))
+
+        get_after = client.get("/api/v1/persona/invariants", headers=headers).json()["data"]
+        assert "旧画像敏感话题" not in get_after["taboos"]
+        assert get_after["taboos"] == ["显式禁忌"]
+
+        assert client.post("/api/v1/chat/messages", json={"content": "再聊一句"}, headers=headers).status_code == 200
+        assert "旧画像敏感话题" not in sync_calls[-1]["taboos"]
+        assert sync_calls[-1]["taboos"] == ["显式禁忌"]
+
+        with client.stream(
+            "POST",
+            "/api/v1/chat/messages/stream",
+            json={"content": "流式再聊一句"},
+            headers=headers,
+        ) as resp_stream:
+            assert resp_stream.status_code == 200
+            _ = "".join(resp_stream.iter_text())
+        assert "旧画像敏感话题" not in stream_calls[-1]["taboos"]
+        assert stream_calls[-1]["taboos"] == ["显式禁忌"]
+        assert decrypted_called == [], "撤回个性化授权后不应解密 profile_sensitive 敏感话题"
+    finally:
+        cleanup_user(db, uid)
+        db.close()
+
+
+def test_invariants_taboos_encrypted_at_rest_and_covered_by_export_and_purge(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from datetime import UTC, datetime, timedelta
+
+    from app.api import export as export_api
+    from app.db.models import User
+    from app.db.session import SessionLocal
+    from app.domain.memory import purge as purge_mod
+    from app.domain.memory.purge import purge_due_account
+    from sqlalchemy import text as sa_text
+
+    export_api._EXPORT_BUCKETS.clear()
+    uid, headers = auth_headers("c11_lifecycle")
+    db = SessionLocal()
+    try:
+        # 1) 新接口写入的禁忌在库内为 AES-GCM 密文，不存在明文 taboos 列
+        put_resp = client.put(
+            "/api/v1/persona/invariants",
+            json={
+                "address_user": "陈叔",
+                "address_people": [{"name": "王秀兰", "call_as": "我妈"}],
+                "promises": ["每周日提醒打电话"],
+                "taboos": ["不要提离婚细节", "不要提旧病历"],
+                "relationship_years": "认识三年",
+            },
+            headers=headers,
+        )
+        assert put_resp.status_code == 200, put_resp.text
+
+        cols = set(
+            db.execute(
+                sa_text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'user_context_invariants'"
+                )
+            ).scalars()
+        )
+        assert "taboos_enc" in cols
+        assert "taboos" not in cols, "不得保留明文 taboos 列"
+
+        raw_enc = db.execute(
+            sa_text("SELECT taboos_enc::text FROM user_context_invariants WHERE user_id = :uid"),
+            {"uid": uid},
+        ).scalar_one()
+        assert "v1:" in raw_enc
+        assert "不要提离婚细节" not in raw_enc
+        assert "不要提旧病历" not in raw_enc
+
+        # 2) 标准全量导出包含不变量表（禁忌按导出备份口径解密为明文，不含原始 user_id）
+        exp_resp = client.get("/api/v1/export", headers=headers)
+        assert exp_resp.status_code == 200, exp_resp.text
+        exported = exp_resp.json()
+        inv_exp = exported["profile"]["invariants"]
+        assert inv_exp is not None
+        assert inv_exp["address_user"] == "陈叔"
+        assert inv_exp["address_people"] == [{"name": "王秀兰", "call_as": "我妈"}]
+        assert inv_exp["promises"] == ["每周日提醒打电话"]
+        assert inv_exp["taboos"] == ["不要提离婚细节", "不要提旧病历"]
+        assert inv_exp["relationship_years"] == "认识三年"
+        assert "user_id" not in inv_exp
+
+        # 3) 账号注销满 30 天后，清理回执 done 且 user_context_invariants 物理清除
+        del_resp = client.request("DELETE", "/api/v1/users/me", headers=headers, json={"confirm": "delete"})
+        assert del_resp.status_code == 200, del_resp.text
+        user = db.get(User, uid)
+        assert user is not None
+        user.deleted_at = datetime.now(UTC) - timedelta(days=31)
+        db.commit()
+
+        class _OkResp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        monkeypatch.setattr(purge_mod, "urlopen", lambda req, timeout=None: _OkResp())
+        receipt = purge_due_account(db, uid, now=datetime.now(UTC))
+        assert receipt.status == "done", receipt.warnings
+        assert receipt.counts.get("user_context_invariants") == 1
+        remaining = db.execute(
+            sa_text("SELECT count(*) FROM user_context_invariants WHERE user_id = :uid"),
+            {"uid": uid},
+        ).scalar_one()
+        assert remaining == 0
+    finally:
+        cleanup_user(db, uid)
+        db.close()
+
+
+def test_invariants_write_capacity_matches_500_char_outbound_budget(client, auth_headers, cleanup_user):
+    from app.db.session import SessionLocal
+    from app.domain.persona.invariants import MAX_INVARIANTS_RENDER_CHARS, rendered_invariants_length
+
+    uid, headers = auth_headers("c11_budget")
+    db = SessionLocal()
+    try:
+        # 1) 42 字人物称呼在 500 字总预算内可正常写入并原样返回
+        alias_42 = "一二三四五六七八九十" * 4 + "甲乙"
+        ok_alias = client.put(
+            "/api/v1/persona/invariants",
+            json={
+                "address_user": "陈叔",
+                "address_people": [{"name": "王秀兰", "call_as": alias_42}],
+            },
+            headers=headers,
+        )
+        assert ok_alias.status_code == 200, ok_alias.text
+        assert ok_alias.json()["data"]["address_people"][0]["call_as"] == alias_42
+
+        # 2) 超出 500 字出站预算的较长禁忌列表在写入即返回 422，不再静默接纳后出站丢项
+        too_many_taboos = [f"第{i:02d}条不要主动提及旧年往事和敏感回忆细节内容" for i in range(1, 25)]
+        bad_put = client.put(
+            "/api/v1/persona/invariants",
+            json={"address_user": "陈叔", "taboos": too_many_taboos},
+            headers=headers,
+        )
+        assert bad_put.status_code == 422
+
+        # 3) 贴近 500 字边界的禁忌列表可正常保存，随后再 PATCH 累加超限内容时返回 422 且不破坏原值
+        fitting_taboos = [f"第{i:02d}条禁忌不要主动提及旧事细节" for i in range(1, 24)]
+        assert (
+            rendered_invariants_length(address_user="陈叔", taboos=fitting_taboos, relationship_years="认识三年")
+            <= MAX_INVARIANTS_RENDER_CHARS
+        )
+        ok_fit = client.put(
+            "/api/v1/persona/invariants",
+            json={"address_user": "陈叔", "taboos": fitting_taboos, "relationship_years": "认识三年"},
+            headers=headers,
+        )
+        assert ok_fit.status_code == 200, ok_fit.text
+        assert ok_fit.json()["data"]["taboos"][-1] == fitting_taboos[-1]
+
+        bad_patch = client.patch(
+            "/api/v1/persona/invariants",
+            json={"promises": ["这条追加的承诺会让整张不变量表渲染长度突破五百字出站预算限制所以必须拒绝"]},
+            headers=headers,
+        )
+        assert bad_patch.status_code == 422
+        still_intact = client.get("/api/v1/persona/invariants", headers=headers).json()["data"]
+        assert still_intact["taboos"][-1] == fitting_taboos[-1]
+    finally:
+        cleanup_user(db, uid)
+        db.close()
+
+
+def test_concurrent_first_and_existing_patches_are_atomic(auth_headers, cleanup_user):
+    import threading
+
+    from app.db.session import SessionLocal
+    from app.domain.persona.invariants import InvariantsUpdate
+    from app.infra.invariants import DbInvariantsAdapter
+
+    uid, _ = auth_headers("c11_conc")
+    db = SessionLocal()
+    try:
+        # 1) 两笔首次并发 PATCH：无主键冲突、双字段保留、version == 2
+        barrier1 = threading.Barrier(2)
+        errors1: list[BaseException] = []
+
+        def _first_worker(patch: InvariantsUpdate, fields: frozenset[str]) -> None:
+            s = SessionLocal()
+            try:
+                barrier1.wait(timeout=5)
+                DbInvariantsAdapter(s).update(uid, patch, fields_set=fields)
+            except BaseException as exc:  # noqa: BLE001
+                errors1.append(exc)
+            finally:
+                s.close()
+
+        t1 = threading.Thread(
+            target=_first_worker,
+            args=(InvariantsUpdate(address_user="陈叔"), frozenset({"address_user"})),
+        )
+        t2 = threading.Thread(
+            target=_first_worker,
+            args=(InvariantsUpdate(relationship_years="认识三年"), frozenset({"relationship_years"})),
+        )
+        t1.start()
+        t2.start()
+        t1.join(timeout=15)
+        t2.join(timeout=15)
+        assert errors1 == [], f"首次并发 PATCH 异常：{errors1}"
+
+        snap1 = DbInvariantsAdapter(db).snapshot(uid)
+        assert snap1.address_user == "陈叔"
+        assert snap1.relationship_years == "认识三年"
+        assert snap1.version == 2
+
+        # 2) 已有行上的两笔并发 PATCH：双方成功且 version 累加 2（2 -> 4）
+        barrier2 = threading.Barrier(2)
+        errors2: list[BaseException] = []
+
+        def _second_worker(patch: InvariantsUpdate, fields: frozenset[str]) -> None:
+            s = SessionLocal()
+            try:
+                barrier2.wait(timeout=5)
+                DbInvariantsAdapter(s).update(uid, patch, fields_set=fields)
+            except BaseException as exc:  # noqa: BLE001
+                errors2.append(exc)
+            finally:
+                s.close()
+
+        t3 = threading.Thread(
+            target=_second_worker,
+            args=(InvariantsUpdate(promises=("每周日提醒打电话",)), frozenset({"promises"})),
+        )
+        t4 = threading.Thread(
+            target=_second_worker,
+            args=(InvariantsUpdate(taboos=("不提催婚",)), frozenset({"taboos"})),
+        )
+        t3.start()
+        t4.start()
+        t3.join(timeout=15)
+        t4.join(timeout=15)
+        assert errors2 == [], f"已有行并发 PATCH 异常：{errors2}"
+
+        db.expire_all()
+        snap2 = DbInvariantsAdapter(db).snapshot(uid)
+        assert snap2.address_user == "陈叔"
+        assert snap2.relationship_years == "认识三年"
+        assert snap2.promises == ("每周日提醒打电话",)
+        assert snap2.taboos == ("不提催婚",)
+        assert snap2.version == 4
+    finally:
+        cleanup_user(db, uid)
+        db.close()

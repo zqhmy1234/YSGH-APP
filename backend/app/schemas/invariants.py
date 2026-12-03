@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic_core import PydanticCustomError
 
 from app.domain.persona.invariants import (
     MAX_ADDRESS_LEN,
@@ -13,6 +14,9 @@ from app.domain.persona.invariants import (
     MAX_PROMISE_ITEMS,
     MAX_RELATIONSHIP_YEARS_LEN,
     MAX_TABOO_ITEMS,
+    InvariantItemStr,
+    InvariantsBudgetError,
+    validate_invariants_budget,
 )
 
 
@@ -28,9 +32,23 @@ class InvariantsUpdateIn(BaseModel):
 
     address_user: str | None = Field(default=None, max_length=MAX_ADDRESS_LEN)
     address_people: list[PersonAddressItem] = Field(default_factory=list, max_length=MAX_PEOPLE_ITEMS)
-    promises: list[str] = Field(default_factory=list, max_length=MAX_PROMISE_ITEMS)
-    taboos: list[str] = Field(default_factory=list, max_length=MAX_TABOO_ITEMS)
+    promises: list[InvariantItemStr] = Field(default_factory=list, max_length=MAX_PROMISE_ITEMS)
+    taboos: list[InvariantItemStr] = Field(default_factory=list, max_length=MAX_TABOO_ITEMS)
     relationship_years: str | None = Field(default=None, max_length=MAX_RELATIONSHIP_YEARS_LEN)
+
+    @model_validator(mode="after")
+    def _check_render_budget(self) -> InvariantsUpdateIn:
+        try:
+            validate_invariants_budget(
+                address_user=self.address_user,
+                address_people=self.address_people,
+                promises=self.promises,
+                taboos=self.taboos,
+                relationship_years=self.relationship_years,
+            )
+        except InvariantsBudgetError as exc:
+            raise PydanticCustomError("invariants_budget_exceeded", "{msg}", {"msg": str(exc)}) from None
+        return self
 
 
 class InvariantsPatchIn(BaseModel):
@@ -38,9 +56,23 @@ class InvariantsPatchIn(BaseModel):
 
     address_user: str | None = Field(default=None, max_length=MAX_ADDRESS_LEN)
     address_people: list[PersonAddressItem] | None = Field(default=None, max_length=MAX_PEOPLE_ITEMS)
-    promises: list[str] | None = Field(default=None, max_length=MAX_PROMISE_ITEMS)
-    taboos: list[str] | None = Field(default=None, max_length=MAX_TABOO_ITEMS)
+    promises: list[InvariantItemStr] | None = Field(default=None, max_length=MAX_PROMISE_ITEMS)
+    taboos: list[InvariantItemStr] | None = Field(default=None, max_length=MAX_TABOO_ITEMS)
     relationship_years: str | None = Field(default=None, max_length=MAX_RELATIONSHIP_YEARS_LEN)
+
+    @model_validator(mode="after")
+    def _check_render_budget(self) -> InvariantsPatchIn:
+        try:
+            validate_invariants_budget(
+                address_user=self.address_user,
+                address_people=self.address_people or (),
+                promises=self.promises or (),
+                taboos=self.taboos or (),
+                relationship_years=self.relationship_years,
+            )
+        except InvariantsBudgetError as exc:
+            raise PydanticCustomError("invariants_budget_exceeded", "{msg}", {"msg": str(exc)}) from None
+        return self
 
 
 class InvariantsOut(BaseModel):

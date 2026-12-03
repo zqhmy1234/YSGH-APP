@@ -6,6 +6,7 @@ import logging
 
 from fastapi import Depends
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.db.models import Person, ProfileSensitive, UserContextInvariants
@@ -16,6 +17,7 @@ from app.domain.persona.invariants import (
     InvariantsUpdate,
     apply_invariants_update,
     invariants_snapshot_from_sources,
+    validate_invariants_budget,
 )
 from app.domain.trust.consent_gate import evaluate
 from app.infra.consent import DbConsentAdapter
@@ -31,7 +33,20 @@ class DbInvariantsAdapter:
     def __init__(self, db: Session) -> None:
         self._db = db
 
-    def _sensitive_taboos(self, user_id: str) -> list[str]:
+    def _personalization_granted(self, user_id: str) -> bool:
+        decision = evaluate(DbConsentAdapter(self._db), user_id, "personalization")
+        return not (decision.enforced and not decision.granted)
+
+    def _sensitive_taboos(
+        self, user_id: str, *, personalization_granted: bool | None = None
+    ) -> list[str]:
+        allowed = (
+            self._personalization_granted(user_id)
+            if personalization_granted is None
+            else personalization_granted
+        )
+        if not allowed:
+            return []
         rows = (
             self._db.execute(
                 select(ProfileSensitive)
@@ -55,9 +70,15 @@ class DbInvariantsAdapter:
                 topics.append(topic)
         return topics
 
-    def _person_kin_terms(self, user_id: str) -> list[tuple[str, str]]:
-        decision = evaluate(DbConsentAdapter(self._db), user_id, "personalization")
-        if decision.enforced and not decision.granted:
+    def _person_kin_terms(
+        self, user_id: str, *, personalization_granted: bool | None = None
+    ) -> list[tuple[str, str]]:
+        allowed = (
+            self._personalization_granted(user_id)
+            if personalization_granted is None
+            else personalization_granted
+        )
+        if not allowed:
             return []
         rows = self._db.execute(
             select(Person.display_name, Person.kin_term)
@@ -75,11 +96,12 @@ class DbInvariantsAdapter:
         row = self._db.execute(
             select(UserContextInvariants).where(UserContextInvariants.user_id == user_id)
         ).scalar_one_or_none()
+        allowed = self._personalization_granted(user_id)
         return invariants_snapshot_from_sources(
             user_id,
             row,
-            person_kin_terms=self._person_kin_terms(user_id),
-            sensitive_topics=self._sensitive_taboos(user_id),
+            person_kin_terms=self._person_kin_terms(user_id, personalization_granted=allowed),
+            sensitive_topics=self._sensitive_taboos(user_id, personalization_granted=allowed),
         )
 
     def update(
@@ -89,14 +111,55 @@ class DbInvariantsAdapter:
         *,
         fields_set: frozenset[str] | None = None,
     ) -> InvariantsSnapshot:
-        row = self._db.get(UserContextInvariants, user_id)
-        if row is None:
-            row = UserContextInvariants(user_id=user_id)
-            self._db.add(row)
-        apply_invariants_update(row, patch, fields_set=fields_set)
-        self._db.commit()
-        self._db.refresh(row)
-        return self.snapshot(user_id)
+        try:
+            # 原子建行 + 行级锁：并发首次 PATCH 不撞主键，并发更新串行递增 version。
+            row: UserContextInvariants | None = None
+            for _ in range(2):
+                self._db.execute(
+                    pg_insert(UserContextInvariants)
+                    .values(user_id=user_id)
+                    .on_conflict_do_nothing(index_elements=[UserContextInvariants.user_id])
+                )
+                row = self._db.execute(
+                    select(UserContextInvariants)
+                    .where(UserContextInvariants.user_id == user_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                ).scalar_one_or_none()
+                if row is not None:
+                    break
+            if row is None:
+                raise RuntimeError(f"failed to lock user_context_invariants row for user={user_id}")
+
+            allowed = self._personalization_granted(user_id)
+            person_kin_terms = self._person_kin_terms(user_id, personalization_granted=allowed)
+            sensitive_topics = self._sensitive_taboos(user_id, personalization_granted=allowed)
+
+            apply_invariants_update(row, patch, fields_set=fields_set)
+            merged = invariants_snapshot_from_sources(
+                user_id,
+                row,
+                person_kin_terms=person_kin_terms,
+                sensitive_topics=sensitive_topics,
+            )
+            validate_invariants_budget(
+                address_user=merged.address_user,
+                address_people=merged.address_people,
+                promises=merged.promises,
+                taboos=merged.taboos,
+                relationship_years=merged.relationship_years,
+            )
+            self._db.commit()
+            self._db.refresh(row)
+        except Exception:
+            self._db.rollback()
+            raise
+        return invariants_snapshot_from_sources(
+            user_id,
+            row,
+            person_kin_terms=person_kin_terms,
+            sensitive_topics=sensitive_topics,
+        )
 
 
 def get_invariants_port(db: Session = Depends(get_db)) -> InvariantsPort:

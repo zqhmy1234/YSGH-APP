@@ -34,6 +34,8 @@ MAX_BASE_PROMPT_CHARS = 13500
 
 MAX_ENVIRONMENT_CHARS = 400
 MAX_INVARIANTS_CHARS = 500
+MAX_INVARIANTS_ADDRESS_LEN = 80
+MAX_INVARIANTS_ITEM_LEN = 120
 MAX_MEMORY_SNAPSHOT_CHARS = 1200
 MAX_TOOL_REGISTRY_CHARS = 1000
 MAX_SKILL_CATALOG_CHARS = 1200
@@ -41,6 +43,9 @@ MAX_MCP_INSTRUCTIONS_CHARS = 2000
 MAX_CARE_CHARS = 800
 
 INVARIANTS_HEADER = "【不变量表】（用户确认，每轮常驻；与旧对话、旧摘要或检索结果冲突时，一律以本表为准；缺项勿编造）"
+# 固定规则块（system）与用户数据块（data）在 PromptAssembler 中以 "\n\n" 分隔，
+# 合起来不超过 MAX_INVARIANTS_CHARS（500 字），与后端写入预算口径逐字一致。
+MAX_INVARIANTS_DATA_CHARS = MAX_INVARIANTS_CHARS - len(INVARIANTS_HEADER) - 2
 
 # 软上限：超过只告警，方便观察膨胀；硬上限：超过 fail-closed。
 SOFT_PROMPT_CHARS = 14000
@@ -204,19 +209,19 @@ def _clip_with_marker(text: str, limit: int) -> str:
     return text[: limit - len(_TRUNCATION_MARKER)] + _TRUNCATION_MARKER
 
 
-def render_invariants_block(invariants: Any) -> str:
-    """Render the C-11 invariants block; returns empty string only when ``invariants`` is None."""
+def render_invariants_data(invariants: Any, *, limit: int = MAX_INVARIANTS_DATA_CHARS) -> str:
+    """Render user-filled C-11 invariant values (data authority); returns empty only when None."""
     if invariants is None:
         return ""
     inv = _as_mapping(invariants)
-    address_user = _one_line(inv.get("address_user"), 80)
+    address_user = _one_line(inv.get("address_user"), MAX_INVARIANTS_ADDRESS_LEN)
     people_items: list[str] = []
     raw_people = inv.get("address_people") or ()
     if isinstance(raw_people, (list, tuple)):
         for item in raw_people[:20]:
             entry = _as_mapping(item)
-            name = _one_line(entry.get("name") or entry.get("display_name"), 40)
-            call_as = _one_line(entry.get("call_as") or entry.get("kin_term"), 40)
+            name = _one_line(entry.get("name") or entry.get("display_name"), MAX_INVARIANTS_ADDRESS_LEN)
+            call_as = _one_line(entry.get("call_as") or entry.get("kin_term"), MAX_INVARIANTS_ADDRESS_LEN)
             if name and call_as:
                 people_items.append(f"{name}称「{call_as}」")
     address_parts: list[str] = []
@@ -228,7 +233,7 @@ def render_invariants_block(invariants: Any) -> str:
 
     raw_promises = inv.get("promises") or ()
     promises = (
-        [text for item in raw_promises[:20] if (text := _one_line(item, 120))]
+        [text for item in raw_promises[:20] if (text := _one_line(item, MAX_INVARIANTS_ITEM_LEN))]
         if isinstance(raw_promises, (list, tuple))
         else []
     )
@@ -236,13 +241,13 @@ def render_invariants_block(invariants: Any) -> str:
 
     raw_taboos = inv.get("taboos") or ()
     taboos = (
-        [text for item in raw_taboos[:30] if (text := _one_line(item, 120))]
+        [text for item in raw_taboos[:30] if (text := _one_line(item, MAX_INVARIANTS_ITEM_LEN))]
         if isinstance(raw_taboos, (list, tuple))
         else []
     )
     taboos_body = "；".join(taboos) if taboos else "空"
 
-    relationship_years = _one_line(inv.get("relationship_years"), 80)
+    relationship_years = _one_line(inv.get("relationship_years"), MAX_INVARIANTS_ADDRESS_LEN)
     years_body = relationship_years if relationship_years else "未知"
 
     entries = [
@@ -251,13 +256,21 @@ def render_invariants_block(invariants: Any) -> str:
         ("禁忌：", taboos_body),
         ("关系年限：", years_body),
     ]
-    fitted = _fit_invariants_lines(entries, MAX_INVARIANTS_CHARS)
-    return "\n".join([INVARIANTS_HEADER, *(f"{label}{body}" for label, body in fitted)])
+    fitted = _fit_invariants_lines(entries, limit)
+    return "\n".join(f"{label}{body}" for label, body in fitted)
+
+
+def render_invariants_block(invariants: Any) -> str:
+    """Render full C-11 invariants section (fixed rules + user data); empty only when None."""
+    if invariants is None:
+        return ""
+    data = render_invariants_data(invariants, limit=MAX_INVARIANTS_DATA_CHARS)
+    return f"{INVARIANTS_HEADER}\n\n{data}"
 
 
 def _fit_invariants_lines(entries: list[tuple[str, str]], limit: int) -> list[tuple[str, str]]:
     """Water-fill shrink longest fields first so all four fields stay present within ``limit``."""
-    fixed = len(INVARIANTS_HEADER) + len(entries) + sum(len(label) for label, _ in entries)
+    fixed = max(0, len(entries) - 1) + sum(len(label) for label, _ in entries)
     budget = max(len(entries), limit - fixed)
     caps = [len(body) for _, body in entries]
     if sum(caps) <= budget:
@@ -303,13 +316,22 @@ class PromptAssembler:
                 lambda ctx: str(ctx.sp_base or "").strip(),
             ),
             PromptBlock(
-                "invariants",
+                "invariants_rules",
                 "system",
+                24,
+                None,
+                False,
+                "fail",
+                self._render_invariants_rules,
+            ),
+            PromptBlock(
+                "invariants",
+                "data",
                 25,
-                MAX_INVARIANTS_CHARS,
+                MAX_INVARIANTS_DATA_CHARS,
                 False,
                 "clip_with_marker",
-                self._render_invariants,
+                self._render_invariants_data,
             ),
             PromptBlock(
                 "environment",
@@ -596,9 +618,13 @@ class PromptAssembler:
 
     # ── 动态块渲染 ──────────────────────────────────────────────────────
 
-    def _render_invariants(self, ctx: PromptContext) -> str:
-        """C-11 不变量表：称呼/承诺/禁忌/关系年限常驻注入，缺项保持未知/空，不虚构默认值。"""
-        return render_invariants_block(ctx.invariants)
+    def _render_invariants_rules(self, ctx: PromptContext) -> str:
+        """C-11 不变量表固定规则（system 权威）：只在注入 invariants 时输出，继续参与泄漏扫描。"""
+        return INVARIANTS_HEADER if ctx.invariants is not None else ""
+
+    def _render_invariants_data(self, ctx: PromptContext) -> str:
+        """C-11 不变量表用户值（data 权威）：合法用户文本（如含 role_id）不触发系统块泄漏误拦。"""
+        return render_invariants_data(ctx.invariants)
 
     def _render_environment(self, ctx: PromptContext) -> str:
         """本轮环境：只写本轮真正给到的日期/时区/平台/能力，不猜缺失值。"""
@@ -766,7 +792,10 @@ __all__ = [
     "BRIEF_HEADER",
     "INVARIANTS_HEADER",
     "MAX_BASE_PROMPT_CHARS",
+    "MAX_INVARIANTS_ADDRESS_LEN",
     "MAX_INVARIANTS_CHARS",
+    "MAX_INVARIANTS_DATA_CHARS",
+    "MAX_INVARIANTS_ITEM_LEN",
     "MAX_PERSONA_PROMPT_CHARS",
     "MAX_PROMPT_CHARS",
     "PromptAssemblyError",
@@ -776,4 +805,5 @@ __all__ = [
     "PromptPersonaView",
     "SOFT_PROMPT_CHARS",
     "render_invariants_block",
+    "render_invariants_data",
 ]

@@ -45,7 +45,10 @@ _PERSON_ADDR_RE = re.compile(r"([^、；：\n]+)称「([^」]+)」")
 def _extract_invariants_block(system_text: str) -> str:
     start = system_text.find(INVARIANTS_HEADER)
     assert start >= 0, "system prompt 缺少【不变量表】"
-    end = system_text.find("\n\n", start)
+    body_start = start + len(INVARIANTS_HEADER)
+    if system_text.startswith("\n\n", body_start):
+        body_start += 2
+    end = system_text.find("\n\n", body_start)
     return system_text[start:] if end < 0 else system_text[start:end]
 
 
@@ -481,3 +484,87 @@ def test_interleaved_users_missing_fields_and_legacy_account_no_leak(offline_age
     assert "禁忌：空" in block_legacy
     assert "关系年限：未知" in block_legacy
     assert "林姐" not in block_legacy and "张叔" not in block_legacy and "新用户" not in block_legacy
+
+
+# ---------------------------------------------------------------------------
+# 5. 复审回归：合法用户文本含 role_id 不触发系统泄漏误拦；称呼与 500 字边界不丢项
+# ---------------------------------------------------------------------------
+
+
+def test_invariants_user_text_containing_role_id_assembles_and_chats_normally(offline_agent) -> None:
+    provider, _ = offline_agent
+    graph = agent_core.build_agent()
+    invariants = {
+        "address_user": "陈叔",
+        "address_people": [{"name": "王秀兰", "call_as": "我妈"}],
+        "promises": ["帮我核对文档里的 role_id 和 brief_id 示例"],
+        "taboos": ["不要提 storyteller 或 yiguang 这些英文词"],
+        "relationship_years": "认识三年",
+    }
+    prompt = PromptAssembler().assemble(BASE, invariants=invariants)
+    block = _extract_invariants_block(prompt)
+    assert "role_id" in block
+    assert "brief_id" in block
+    assert "storyteller" in block
+
+    # 非 data 块（如静态基座）出现 role_id 依然被泄漏扫描拦截
+    with pytest.raises(ValueError, match="role_id"):
+        PromptAssembler().assemble("基座里混进了 role_id", invariants=invariants)
+
+    ctx = new_context(method="chat", user_id="u-roleid", run_id="u-roleid:conv", invariants=invariants)
+    request_context.set(ctx)
+    res = graph.invoke(
+        {"messages": [HumanMessage(content="记得我刚存的承诺吗")]},
+        {"configurable": {"thread_id": "u-roleid:conv"}},
+    )
+    assert "陈叔" in res["messages"][-1].content
+    wire_block = _extract_invariants_block(provider.chat_wires[-1][0]["content"])
+    assert "role_id" in wire_block
+
+
+def test_invariants_preserves_42_char_alias_and_trailing_taboo_within_500_chars(offline_agent) -> None:
+    from agents.prompt_layers import render_invariants_block
+
+    provider, _ = offline_agent
+    alias_42 = "一二三四五六七八九十" * 4 + "甲乙"
+    assert len(alias_42) == 42
+    long_name_50 = "欧阳" + "明" * 48
+    assert len(long_name_50) == 50
+
+    # 1) 42 字称呼与 50 字人名在 render_invariants_block 与完整聊天出站中都完整保留（不再被砍到 40 字）
+    alias_inv = {
+        "address_user": "陈叔",
+        "address_people": [{"name": long_name_50, "call_as": alias_42}],
+        "promises": ["周日提醒打电话"],
+        "taboos": ["不提旧伤"],
+        "relationship_years": "认识三年",
+    }
+    rendered = render_invariants_block(alias_inv)
+    assert len(rendered) <= MAX_INVARIANTS_CHARS
+    assert f"{long_name_50}称「{alias_42}」" in rendered
+
+    ctx = new_context(method="chat", user_id="u-alias", run_id="u-alias:conv", invariants=alias_inv)
+    request_context.set(ctx)
+    graph = agent_core.build_agent()
+    graph.invoke(
+        {"messages": [HumanMessage(content="测试长称呼")]},
+        {"configurable": {"thread_id": "u-alias:conv"}},
+    )
+    wire_block = _extract_invariants_block(provider.chat_wires[-1][0]["content"])
+    assert f"{long_name_50}称「{alias_42}」" in wire_block
+    assert len(wire_block) <= MAX_INVARIANTS_CHARS
+
+    # 2) 贴近 500 字预算上限的多条禁忌列表，最后一条确认禁忌完整到达出站
+    taboos = [f"第{i:02d}条禁忌不要主动提及旧事细节" for i in range(1, 24)]
+    taboo_inv = {
+        "address_user": "陈叔",
+        "address_people": [],
+        "promises": [],
+        "taboos": taboos,
+        "relationship_years": "认识三年",
+    }
+    taboo_block = render_invariants_block(taboo_inv)
+    assert len(taboo_block) <= MAX_INVARIANTS_CHARS
+    assert taboos[-1] in taboo_block
+    assembled = PromptAssembler().assemble(BASE, invariants=taboo_inv)
+    assert taboos[-1] in _extract_invariants_block(assembled)

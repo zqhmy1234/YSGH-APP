@@ -10696,7 +10696,8 @@
             "anyOf": [
               {
                 "items": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 120
                 },
                 "type": "array",
                 "maxItems": 20
@@ -10711,7 +10712,8 @@
             "anyOf": [
               {
                 "items": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 120
                 },
                 "type": "array",
                 "maxItems": 30
@@ -10763,7 +10765,8 @@
           },
           "promises": {
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 120
             },
             "type": "array",
             "maxItems": 20,
@@ -10771,7 +10774,8 @@
           },
           "taboos": {
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 120
             },
             "type": "array",
             "maxItems": 30,

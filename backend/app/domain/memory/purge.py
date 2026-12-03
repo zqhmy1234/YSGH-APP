@@ -38,6 +38,7 @@ from app.db.models import (
     Person,
     ProfileSensitive,
     User,
+    UserContextInvariants,
     VaultEntry,
 )
 from app.db.models.memory import (
@@ -188,6 +189,7 @@ def purge_memory_layers(db: Session, user_id: str) -> dict[str, int]:
         ("messages", Message),
         ("care_signals", CareSignal),
         ("care_fallback_cooldown", CareFallbackCooldown),
+        ("user_context_invariants", UserContextInvariants),
         ("audit_log", AuditLog),
     ):
         result = db.execute(delete(model).where(model.user_id == user_id))

@@ -22,7 +22,12 @@ from app.domain.persona import (
     PersonaSnapshot,
     PersonaUpdate,
 )
-from app.domain.persona.invariants import InvariantsSnapshot, InvariantsUpdate, PersonAddress
+from app.domain.persona.invariants import (
+    InvariantsBudgetError,
+    InvariantsSnapshot,
+    InvariantsUpdate,
+    PersonAddress,
+)
 from app.infra.invariants import get_invariants_port
 from app.infra.persona import get_persona_port
 from app.ports.invariants import InvariantsPort
@@ -165,16 +170,20 @@ def put_persona_invariants(
     user: User = Depends(get_current_user),
 ):
     """Replace user-confirmed addressing, promises, taboos, and relationship years."""
-    update = InvariantsUpdate(
-        address_user=payload.address_user,
-        address_people=tuple(
-            PersonAddress(name=item.name, call_as=item.call_as) for item in payload.address_people
-        ),
-        promises=tuple(payload.promises),
-        taboos=tuple(payload.taboos),
-        relationship_years=payload.relationship_years,
-    )
-    return ApiResponse(data=_invariants_out(port.update(str(user.id), update)))
+    try:
+        update = InvariantsUpdate(
+            address_user=payload.address_user,
+            address_people=tuple(
+                PersonAddress(name=item.name, call_as=item.call_as) for item in payload.address_people
+            ),
+            promises=tuple(payload.promises),
+            taboos=tuple(payload.taboos),
+            relationship_years=payload.relationship_years,
+        )
+        snapshot = port.update(str(user.id), update)
+    except InvariantsBudgetError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return ApiResponse(data=_invariants_out(snapshot))
 
 
 @router.patch("/invariants", response_model=ApiResponse[InvariantsOut])
@@ -185,17 +194,20 @@ def patch_persona_invariants(
 ):
     """Partially update supplied user-confirmed invariant fields (e.g. addressing only)."""
     fields_set = frozenset(payload.model_fields_set)
-    update = InvariantsUpdate(
-        address_user=payload.address_user,
-        address_people=tuple(
-            PersonAddress(name=item.name, call_as=item.call_as)
-            for item in (payload.address_people or ())
-        ),
-        promises=tuple(payload.promises or ()),
-        taboos=tuple(payload.taboos or ()),
-        relationship_years=payload.relationship_years,
-    )
-    snapshot = port.update(str(user.id), update, fields_set=fields_set)
+    try:
+        update = InvariantsUpdate(
+            address_user=payload.address_user,
+            address_people=tuple(
+                PersonAddress(name=item.name, call_as=item.call_as)
+                for item in (payload.address_people or ())
+            ),
+            promises=tuple(payload.promises or ()),
+            taboos=tuple(payload.taboos or ()),
+            relationship_years=payload.relationship_years,
+        )
+        snapshot = port.update(str(user.id), update, fields_set=fields_set)
+    except InvariantsBudgetError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return ApiResponse(data=_invariants_out(snapshot))
 
 
