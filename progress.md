@@ -1120,4 +1120,12 @@ ShareSheet（须真机验"保存到相册"）。
 - 20 轮离线对照的 21 次工具、关键模拟写入与原始网页回执逐轮一致。离线 provider 按预设序列选择工具。真实模型行为验收等待隔离测试环境和 Infisical dev 连接。
 - 回放脚本为 `agent/scripts/replay_context_compaction.py`。用 Agent Python 从仓库根目录执行脚本，`PYTHONPATH` 指向待测检出的 `agent/src`。子命令 `volume --mode raw` 测量原文，`volume` 和 `behavior` 分别在起始提交与候选上运行。
 - 执行侧在隔离 PostgreSQL 上跑完 Agent 全量套件，574 项通过、6 项跳过。Ruff lint、格式、语法及 `./init.ps1` 检查通过。
+
+## 2026-12-03 · C-08 摘要自检候选
+
+- 从 C-01 候选 `fc964f47` 开发。通过基本体量检查的新摘要可以在入 checkpoint 前核对旧约束、承诺和否定决策。原文与证据引句须分别出现在被替换的材料和压缩后的可见对话中。
+- 自检出错或发现缺失时保留上一份已存摘要及其游标。校验调用隐藏于流式输出，运行日志记录判定状态。阶段一和阶段二沿用 C-01。
+- `AGENT_HISTORY_SUMMARY_CHECK=0` 为默认值。真实模型与人工抽检的一致性仍待隔离环境实测。
+- 隔离 PostgreSQL 的 Agent 套件 584 项通过、6 项跳过，其中 10 项为自检回归。Ruff lint、格式、Python 语法及 `./init.ps1` 通过。Lingqu 和直连均通过离线出站核对，关闭开关时 C-01 的 120 轮及 20 轮回放结果一致。
+- 新工作树接入本地 BGE-M3 缓存后，3 个初次失败的后端用例均通过定向复验。重新运行 `python scripts/review_agent.py --full` 通过，后端 2,328 项通过、7 项跳过、22 项取消选择，覆盖率 83.86%，API 冒烟与研究验证通过。客户端编译因缺 HBuilderX CLI 降级放行。
 - C-04 两个历史回执回归样本仍为 29.5% 和 25.7%。仓库全量门禁通过。后端 pytest 2,328 项通过、7 项跳过、22 项取消选择，覆盖率 83.87%。API 冒烟和研究验证通过，RAG 分组未纳入本地覆盖率，客户端编译因缺 HBuilderX CLI 降级放行。

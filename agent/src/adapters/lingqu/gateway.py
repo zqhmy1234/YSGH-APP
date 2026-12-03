@@ -18,6 +18,7 @@ import time
 from collections.abc import Mapping
 
 from yishu.context_budget import ContextBudgetBlockedError
+from yishu.observability import model_body_logs_suppressed
 
 from .catalog import Catalog, CatalogError, load_catalog
 from .contracts import Health, HealthState, LLMRequest, LLMResponse, ModelProfile, ModelReply, ModelRequest, ToolCall
@@ -141,7 +142,7 @@ class LingquGateway:
                 )
                 if isinstance(exc, ContextBudgetBlockedError):
                     raise
-                if os.getenv("AGENT_DEBUG_LLM_BODY") == "1":
+                if os.getenv("AGENT_DEBUG_LLM_BODY") == "1" and not model_body_logs_suppressed():
                     # 保留报文结构供排查，避免记录 system prompt 中的用户上下文。
                     debug_messages = [
                         {"role": "system", "content": "[redacted]"} if msg.get("role") == "system" else msg

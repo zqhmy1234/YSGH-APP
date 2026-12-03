@@ -16,6 +16,7 @@ from sqlalchemy.engine import make_url
 from adapters.lingqu.gateway import LingquGateway
 from agents import agent as agent_core, context_compaction
 from agents.context_compaction import KEEP_TURNS, SKELETON_GAP, SUMMARY_HEADER, SUMMARY_TASK
+from agents.history_summary_check import SUMMARY_CHECK_TASK
 from agents.tool_history import HISTORICAL_TOOL_PREFIX, MAX_HISTORICAL_LINE_CHARS
 from lingqu_chat_model import LingquChatModel
 from utils.output_validator import build_evidence_refs, stream_agent_with_validation
@@ -35,6 +36,9 @@ class RecordingProvider:
         self.chat_calls = []
         self.summary_calls = []
         self.summary_wire_bytes = 0
+        self.summary_checks = []
+        self.check_reply = '{"verdict":"no_constraints","checks":[]}'
+        self.check_finish = "stop"
         self.tool_runs = []
         self.tool_result = TOOL_RESULT
         self.outcome = "ok"
@@ -42,6 +46,12 @@ class RecordingProvider:
     def complete(self, **kwargs):
         wire = kwargs["messages"]
         last = wire[-1]
+        if wire[0].get("content") == SUMMARY_CHECK_TASK:
+            assert not kwargs.get("tools")
+            self.summary_checks.append(json.loads(last["content"]))
+            if self.check_finish == "timeout":
+                raise TimeoutError("offline summary-check timeout")
+            return self._reply(self.check_reply, finish=self.check_finish)
         if last["content"].startswith(SUMMARY_TASK):
             assert not kwargs.get("tools")
             self.summary_wire_bytes += _wire_bytes(wire)
@@ -101,6 +111,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(agent_core, "build_model", lambda: LingquChatModel(gateway=gateway))
     monkeypatch.setattr(agent_core, "_TOOL_LIST", lambda: [search_memories])
     monkeypatch.setenv("AGENT_HISTORY_COMPACTION_TOKENS", "200")
+    monkeypatch.delenv("AGENT_HISTORY_SUMMARY_CHECK", raising=False)
     return provider
 
 
@@ -282,6 +293,104 @@ def test_failed_refresh_keeps_last_good_summary_and_recent_history(harness):
     assert any(item["content"].startswith("最近第一个问题") for item in wire)
     assert wire[-1]["content"] == SECOND_CORRECTION
     assert after_error["messages"][-1].content == "十二点。"
+
+
+def test_summary_check_accepts_evidence_and_stays_out_of_stream(harness, monkeypatch):
+    monkeypatch.setenv("AGENT_HISTORY_SUMMARY_CHECK", "1")
+    harness.check_reply = json.dumps(
+        {
+            "verdict": "preserved",
+            "checks": [{"source": "更正，那天其实加班到十一点。", "evidence": CORRECTION}],
+        },
+        ensure_ascii=False,
+    )
+    graph = agent_core.build_agent()
+    config = _config()
+    chunks = list(graph.stream({"messages": _history()}, config, stream_mode="messages"))
+
+    assert [message.content for message, _ in chunks if message.content] == ["十一点。"]
+    assert len(harness.summary_calls) == len(harness.summary_checks) == 1
+    check = harness.summary_checks[0]
+    assert check["older_turns"] == harness.summary_calls[0]["older_turns"]
+    assert check["candidate_summary"] == CORRECTION
+    assert any(item["text"].startswith("最近第一个问题") for item in check["retained_turns"])
+    assert "近期工具结果" not in str(check)
+    state = graph.get_state(config).values
+    assert state["history_summary"]["text"] == CORRECTION
+    assert "更正，那天其实加班到十一点。" in [message.content for message in state["messages"]]
+    assert _sent_summaries(harness.chat_calls[-1]) == [CORRECTION]
+
+
+@pytest.mark.parametrize(
+    ("check_reply", "finish", "outcome"),
+    [
+        ('{"verdict":"missing","checks":[]}', "stop", "missing"),
+        ("ordinary text", "stop", "invalid_response"),
+        ('{"verdict":"preserved","checks":[]}', "stop", "invalid_response"),
+        ('{"verdict":"no_constraints","checks":[]}', "length", "invalid_response"),
+        (
+            '{"verdict":"preserved","checks":[{"source":"更正","evidence":"编造出来的证据"}]}',
+            "stop",
+            "invalid_evidence",
+        ),
+        (
+            '{"verdict":"preserved","checks":[{"source":"编造出来的原文","evidence":"十一点"}]}',
+            "stop",
+            "invalid_evidence",
+        ),
+        ("", "timeout", "unavailable"),
+    ],
+)
+def test_summary_check_rejects_unverified_candidate(harness, monkeypatch, caplog, check_reply, finish, outcome):
+    monkeypatch.setenv("AGENT_HISTORY_SUMMARY_CHECK", "1")
+    monkeypatch.setenv("AGENT_DEBUG_LLM_BODY", "1")
+    harness.check_reply = check_reply
+    harness.check_finish = finish
+    history = _history()
+    marker = "已排除自动删除，要求每次先由我确认。"
+    history[0] = HumanMessage(content=history[0].content + marker)
+
+    result = agent_core.build_agent().invoke({"messages": history}, _config())
+
+    assert len(harness.summary_calls) == len(harness.summary_checks) == 1
+    assert result.get("history_summary") is None
+    assert _sent_summaries(harness.chat_calls[-1]) == []
+    assert result["messages"][0].content.endswith(marker)
+    assert harness.chat_calls[-1][0]["content"].endswith(marker)
+    assert "history_summary_check" in caplog.text
+    assert f"outcome={outcome}" in caplog.text
+    assert marker not in caplog.text
+
+
+def test_summary_check_rejected_refresh_retains_last_verified_cursor(harness, monkeypatch):
+    monkeypatch.setenv("AGENT_HISTORY_SUMMARY_CHECK", "1")
+    graph = agent_core.build_agent()
+    config = _config()
+    first = graph.invoke({"messages": _history()}, config)
+    harness.check_reply = '{"verdict":"missing","checks":[]}'
+    result = graph.invoke({"messages": [HumanMessage(content=SECOND_CORRECTION)]}, config)
+
+    assert len(harness.summary_calls) == len(harness.summary_checks) == 2
+    assert harness.summary_checks[-1]["previous_summary"] == CORRECTION
+    assert result["history_summary"] == first["history_summary"]
+    assert _sent_summaries(harness.chat_calls[-1]) == [CORRECTION]
+    assert result["messages"][-1].content == "十二点。"
+
+
+def test_summary_check_runs_only_when_summary_candidate_reaches_commit(harness, monkeypatch):
+    graph = agent_core.build_agent()
+    graph.invoke({"messages": _history()}, _config("default-off"))
+    assert len(harness.summary_calls) == 1
+    assert harness.summary_checks == []
+
+    monkeypatch.setenv("AGENT_HISTORY_SUMMARY_CHECK", "1")
+    monkeypatch.setattr(agent_core, "_AGENT_CACHE", None)
+    graph = agent_core.build_agent()
+    graph.invoke({"messages": [HumanMessage(content="短对话")]}, _config("no-summary"))
+    harness.outcome = "length"
+    graph.invoke({"messages": _history()}, _config("incomplete-summary"))
+    assert len(harness.summary_calls) == 2
+    assert harness.summary_checks == []
 
 
 def test_short_history_and_other_threads_have_no_summary(harness):

@@ -12,6 +12,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from langchain_core.messages.utils import count_tokens_approximately
 from langgraph.constants import TAG_NOSTREAM
 
+from agents.history_summary_check import verify_summary
 from agents.recall_context import project_recall_history
 from agents.tool_history import project_tool_history
 from tools.web_context import project_web_result
@@ -114,17 +115,21 @@ def _history_view(history: Sequence[BaseMessage], budget: int, summary: str | No
     return view
 
 
+def _transcript(messages: Sequence[BaseMessage]) -> list[dict[str, str]]:
+    return [
+        {"role": "user" if is_real_user_message(msg) else "assistant", "text": msg.text.strip()}
+        for msg in messages
+        if (is_real_user_message(msg) or isinstance(msg, AIMessage) and not msg.tool_calls) and msg.text.strip()
+    ]
+
+
 def _summary_source(messages: Sequence[BaseMessage], boundaries: list[int]) -> tuple[int, list[dict[str, str]]]:
     """Pack whole turns; raw tool payloads and intermediate reasoning stay out of the summary call."""
     records: list[dict[str, str]] = []
     size = 0
     end = 0
     for start, stop in zip([0, *boundaries[:-1]], boundaries, strict=True):
-        turn = [
-            {"role": "user" if is_real_user_message(msg) else "assistant", "text": msg.text.strip()}
-            for msg in messages[start:stop]
-            if (is_real_user_message(msg) or isinstance(msg, AIMessage) and not msg.tool_calls) and msg.text.strip()
-        ]
+        turn = _transcript(messages[start:stop])
         size += len(json.dumps(turn, ensure_ascii=False)) + 1
         if size > MAX_SOURCE_CHARS:
             break
@@ -143,6 +148,7 @@ class HistoryCompaction(AgentMiddleware):
     def __init__(self, model=None, *, budget: int | None = None) -> None:
         self.model = model
         self.budget = _configured_budget() if budget is None else budget
+        self.check_summary = os.getenv("AGENT_HISTORY_SUMMARY_CHECK", "0") == "1"
 
     def before_agent(self, state, runtime):
         """Update the summary and cursor together; checkpoint messages are left intact."""
@@ -173,10 +179,8 @@ class HistoryCompaction(AgentMiddleware):
         if old_calls & new_results or new_calls & old_results:
             return None
 
-        source = json.dumps(
-            {"previous_summary": summary["text"] if summary else "", "older_turns": transcript},
-            ensure_ascii=False,
-        )
+        previous_text = summary["text"] if summary else ""
+        source = json.dumps({"previous_summary": previous_text, "older_turns": transcript}, ensure_ascii=False)
         try:
             reply = self.model.invoke(
                 [HumanMessage(content=SUMMARY_TASK + source)],
@@ -193,9 +197,17 @@ class HistoryCompaction(AgentMiddleware):
         if not text or len(text) > MAX_SUMMARY_CHARS or finish == "length":
             log_event("history_compaction_rejected", summary_chars=len(text), summary_calls=1)
             return None
-        after = _history_view(messages[end:], self.budget, text).tokens
-        if after >= view.tokens:
+        candidate_view = _history_view(messages[end:], self.budget, text)
+        if candidate_view.tokens >= view.tokens:
             log_event("history_compaction_rejected", summary_chars=len(text), summary_calls=1)
+            return None
+        if self.check_summary and not verify_summary(
+            self.model,
+            previous_summary=previous_text,
+            older_turns=transcript,
+            candidate=text,
+            retained_turns=_transcript(candidate_view.messages),
+        ):
             return None
 
         log_event(
@@ -204,7 +216,7 @@ class HistoryCompaction(AgentMiddleware):
             summarized_turns=sum(index < end for index in turns),
             retained_count=len(messages) - end,
             tokens_before=view.tokens,
-            tokens_after=after,
+            tokens_after=candidate_view.tokens,
             summary_calls=1,
         )
         return {"history_summary": HistorySummary(text=text, first_remaining_id=messages[end].id)}
