@@ -4716,6 +4716,81 @@
         }
       }
     },
+    "/api/v1/chat/state": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Get Primary State Pointer",
+        "description": "取当前用户主会话的状态指针（C-12；新账号/旧账号缺状态返回 source=empty，不编造默认值）。",
+        "operationId": "get_primary_state_pointer_api_v1_chat_state_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ChatStatePointerOut_"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/chat/conversations/{conversation_id}/state": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Get Conversation State Pointer",
+        "description": "取指定会话的状态指针（C-12；归属校验同历史读取，他人/畸形会话 ID 返回 404）。",
+        "operationId": "get_conversation_state_pointer_api_v1_chat_conversations__conversation_id__state_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ChatStatePointerOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/chat/conversations": {
       "get": {
         "tags": [
@@ -5516,6 +5591,37 @@
         },
         "type": "object",
         "title": "ApiResponse[ChatReplyOut]"
+      },
+      "ApiResponse_ChatStatePointerOut_": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatStatePointerOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[ChatStatePointerOut]"
       },
       "ApiResponse_ClassifyJobOut_": {
         "properties": {
@@ -8373,6 +8479,17 @@
             "title": "Preview",
             "description": "该会话第一条用户消息的前 40 字",
             "default": ""
+          },
+          "state_pointer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatStatePointerOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本会话当前状态指针（C-12）"
           }
         },
         "type": "object",
@@ -8480,6 +8597,17 @@
             "title": "Has More",
             "description": "true = 本次窗口之外还有更早的消息",
             "default": false
+          },
+          "state_pointer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatStatePointerOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本会话当前状态指针（C-12；缺状态时返回 source=empty）"
           }
         },
         "type": "object",
@@ -8576,6 +8704,17 @@
             "type": "integer",
             "title": "Latency Ms",
             "description": "本后端观测到的端到端耗时（含 agent 单轮）"
+          },
+          "state_pointer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatStatePointerOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本轮完成后最新的会话状态指针（C-12）"
           }
         },
         "type": "object",
@@ -8640,6 +8779,103 @@
         ],
         "title": "ChatReplyOut",
         "description": "一条回复（POST 内联返回，亦可由 GET /replies/:id 取回）。"
+      },
+      "ChatStatePointerOut": {
+        "properties": {
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id",
+            "description": "所属会话 ID；无会话时为 null"
+          },
+          "current_topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Topic",
+            "description": "当前话题；缺依据时为 null（未知）"
+          },
+          "emotional_tone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emotional Tone",
+            "description": "情绪基调；无明确用户证据时为 null（不推定）"
+          },
+          "unanswered_items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unanswered Items",
+            "description": "尚未回应的事项列表"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "conversation",
+              "empty"
+            ],
+            "title": "Source",
+            "description": "conversation=已有有效对话更新；empty=新账号或旧账号尚无状态",
+            "default": "empty"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version",
+            "description": "状态指针单调版本号",
+            "default": 0
+          },
+          "last_turn_seq": {
+            "type": "integer",
+            "title": "Last Turn Seq",
+            "description": "最后一次生效轮次序号（并发防回退水位）",
+            "default": 0
+          },
+          "last_turn_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Turn At",
+            "description": "最后一次生效对话时间（ISO-8601）"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At",
+            "description": "状态指针更新时间（ISO-8601）"
+          }
+        },
+        "type": "object",
+        "title": "ChatStatePointerOut",
+        "description": "C-12 会话状态指针：当前话题 / 情绪基调 / 尚未回应的事项（缺依据时保留 null/空）。"
       },
       "ClassScore": {
         "properties": {

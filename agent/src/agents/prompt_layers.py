@@ -36,6 +36,10 @@ MAX_ENVIRONMENT_CHARS = 400
 MAX_INVARIANTS_CHARS = 500
 MAX_INVARIANTS_ADDRESS_LEN = 80
 MAX_INVARIANTS_ITEM_LEN = 120
+MAX_STATE_POINTER_CHARS = 360
+MAX_STATE_POINTER_TOPIC_LEN = 120
+MAX_STATE_POINTER_TONE_LEN = 64
+MAX_STATE_POINTER_ITEM_LEN = 80
 MAX_MEMORY_SNAPSHOT_CHARS = 1200
 MAX_TOOL_REGISTRY_CHARS = 1000
 MAX_SKILL_CATALOG_CHARS = 1200
@@ -46,6 +50,9 @@ INVARIANTS_HEADER = "【不变量表】（用户确认，每轮常驻；与旧�
 # 固定规则块（system）与用户数据块（data）在 PromptAssembler 中以 "\n\n" 分隔，
 # 合起来不超过 MAX_INVARIANTS_CHARS（500 字），与后端写入预算口径逐字一致。
 MAX_INVARIANTS_DATA_CHARS = MAX_INVARIANTS_CHARS - len(INVARIANTS_HEADER) - 2
+
+STATE_POINTER_HEADER = "【当前会话状态指针】（此刻状态，与旧对话或旧摘要冲突时以本指针为准；标注未知的项勿自行推定）"
+MAX_STATE_POINTER_DATA_CHARS = MAX_STATE_POINTER_CHARS - len(STATE_POINTER_HEADER) - 2
 
 # 软上限：超过只告警，方便观察膨胀；硬上限：超过 fail-closed。
 SOFT_PROMPT_CHARS = 14000
@@ -147,6 +154,7 @@ class PromptContext:
     response_brief: Any = None
     care_context: Any = None
     invariants: Any = None
+    state_pointer: Any = None
     environment: Any = None
     memory_snapshot: Any = None
     tool_registry: Any = None
@@ -268,6 +276,36 @@ def render_invariants_block(invariants: Any) -> str:
     return f"{INVARIANTS_HEADER}\n\n{data}"
 
 
+def render_state_pointer_data(state_pointer: Any, *, limit: int = MAX_STATE_POINTER_DATA_CHARS) -> str:
+    """Render C-12 state pointer values (data authority); returns empty only when None."""
+    if state_pointer is None:
+        return ""
+    sp = _as_mapping(state_pointer)
+    topic = _one_line(sp.get("current_topic"), MAX_STATE_POINTER_TOPIC_LEN)
+    tone = _one_line(sp.get("emotional_tone"), MAX_STATE_POINTER_TONE_LEN)
+    raw_items = sp.get("unanswered_items") or ()
+    items = (
+        [text for item in raw_items[:5] if (text := _one_line(item, MAX_STATE_POINTER_ITEM_LEN))]
+        if isinstance(raw_items, (list, tuple))
+        else []
+    )
+    entries = [
+        ("当前话题：", topic if topic else "未知"),
+        ("情绪基调：", tone if tone else "未知"),
+        ("尚未回应：", "；".join(items) if items else "无"),
+    ]
+    fitted = _fit_invariants_lines(entries, limit)
+    return "\n".join(f"{label}{body}" for label, body in fitted)
+
+
+def render_state_pointer_block(state_pointer: Any) -> str:
+    """Render full C-12 state pointer section (fixed rules + data); empty only when None."""
+    if state_pointer is None:
+        return ""
+    data = render_state_pointer_data(state_pointer, limit=MAX_STATE_POINTER_DATA_CHARS)
+    return f"{STATE_POINTER_HEADER}\n\n{data}"
+
+
 def _fit_invariants_lines(entries: list[tuple[str, str]], limit: int) -> list[tuple[str, str]]:
     """Water-fill shrink longest fields first so all four fields stay present within ``limit``."""
     fixed = max(0, len(entries) - 1) + sum(len(label) for label, _ in entries)
@@ -332,6 +370,24 @@ class PromptAssembler:
                 False,
                 "clip_with_marker",
                 self._render_invariants_data,
+            ),
+            PromptBlock(
+                "state_pointer_rules",
+                "system",
+                26,
+                None,
+                False,
+                "fail",
+                self._render_state_pointer_rules,
+            ),
+            PromptBlock(
+                "state_pointer",
+                "data",
+                27,
+                MAX_STATE_POINTER_DATA_CHARS,
+                False,
+                "clip_with_marker",
+                self._render_state_pointer_data,
             ),
             PromptBlock(
                 "environment",
@@ -445,6 +501,7 @@ class PromptAssembler:
         care_context: Any = None,
         *,
         invariants: Any = None,
+        state_pointer: Any = None,
         environment: Any = None,
         memory_snapshot: Any = None,
         tool_registry: Any = None,
@@ -465,6 +522,7 @@ class PromptAssembler:
                 response_brief=response_brief,
                 care_context=care_context,
                 invariants=invariants,
+                state_pointer=state_pointer,
                 environment=environment,
                 memory_snapshot=memory_snapshot,
                 tool_registry=tool_registry,
@@ -625,6 +683,14 @@ class PromptAssembler:
     def _render_invariants_data(self, ctx: PromptContext) -> str:
         """C-11 不变量表用户值（data 权威）：合法用户文本（如含 role_id）不触发系统块泄漏误拦。"""
         return render_invariants_data(ctx.invariants)
+
+    def _render_state_pointer_rules(self, ctx: PromptContext) -> str:
+        """C-12 会话状态指针固定规则（system 权威）：只在注入 state_pointer 时输出。"""
+        return STATE_POINTER_HEADER if ctx.state_pointer is not None else ""
+
+    def _render_state_pointer_data(self, ctx: PromptContext) -> str:
+        """C-12 会话状态指针数据值（data 权威）：用户话题原文不触发系统块泄漏误拦。"""
+        return render_state_pointer_data(ctx.state_pointer)
 
     def _render_environment(self, ctx: PromptContext) -> str:
         """本轮环境：只写本轮真正给到的日期/时区/平台/能力，不猜缺失值。"""
@@ -798,6 +864,11 @@ __all__ = [
     "MAX_INVARIANTS_ITEM_LEN",
     "MAX_PERSONA_PROMPT_CHARS",
     "MAX_PROMPT_CHARS",
+    "MAX_STATE_POINTER_CHARS",
+    "MAX_STATE_POINTER_DATA_CHARS",
+    "STATE_POINTER_HEADER",
+    "render_state_pointer_block",
+    "render_state_pointer_data",
     "PromptAssemblyError",
     "PromptAssembler",
     "PromptBlock",

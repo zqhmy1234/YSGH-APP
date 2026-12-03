@@ -293,6 +293,16 @@ class InvariantsInjection(BaseModel):
     relationship_years: str | None = Field(None, max_length=80)
 
 
+class StatePointerInjection(BaseModel):
+    """C-12 会话状态指针（可选）：当前话题 / 情绪基调 / 尚未回应的事项，不含内部 ID。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    current_topic: str | None = Field(None, max_length=120)
+    emotional_tone: str | None = Field(None, max_length=64)
+    unanswered_items: list[str] = Field(default_factory=list, max_length=10)
+
+
 class ChatRequest(BaseModel):
     """对话请求。
 
@@ -305,6 +315,7 @@ class ChatRequest(BaseModel):
     thread_id: str | None = Field(None, max_length=128, description="缺省=user_id（上游语义：按用户隔离上下文）")
     persona: PersonaInjection | None = Field(None, description="本轮角色卡快照；只追加注入，不重建角色卡")
     invariants: InvariantsInjection | None = Field(None, description="C-11 用户确认不变量表；每轮常驻注入")
+    state_pointer: StatePointerInjection | None = Field(None, description="C-12 会话状态指针；每轮按需覆盖注入")
     response_brief: ResponseBriefInjection | None = Field(None, description="本轮回应说明；每请求独立")
     # 动态层（2026-11-28）：全部 optional；旧调用方不发 ⇒ 不渲染，行为逐字不变。
     environment: EnvironmentInjection | None = Field(None, description="本轮日期/时区/平台/能力")
@@ -373,6 +384,7 @@ def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
         run_id=thread_id,
         persona=persona_ctx,
         invariants=req.invariants.model_dump() if req.invariants is not None else None,
+        state_pointer=req.state_pointer.model_dump() if req.state_pointer is not None else None,
         response_brief=brief.model_dump() if brief else None,
         role_id=role_id,
         version=version,

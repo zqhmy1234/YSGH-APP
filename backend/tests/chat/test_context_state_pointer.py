@@ -1,0 +1,548 @@
+"""C-12 会话状态指针后端验收与回归测试。
+
+覆盖全部四条核心验收：
+  1. 话题从 A 切到 B 后指针反映 B；已回应事项从当前状态消失；缺少明确证据时不推定用户情绪；
+  2. 隔天/重启后从实际聊天入口恢复同一会话，用户看到的状态、模型收到的状态与最后一次有效对话一致；
+     护栏拦截/agent 失败/hidden 系统消息不得污染用户可见状态；
+  3. 同步（POST /messages）与流式（POST /messages/stream）路径结果一致；
+     并发/重试时较早发起的请求不能把指针退回旧状态；覆盖旧账号、缺状态和两用户交错隔离；
+  4. 账号注销 purge 清理 chat_state_pointers。
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from app.domain.chat.state_pointer import (
+    StatePointerTurnInput,
+    compute_next_state_pointer,
+    empty_state_pointer,
+    extract_explicit_emotional_tone,
+)
+from app.services.external.agent import AgentChatResult, AgentServiceError
+from sqlalchemy import text
+
+
+def _parse_sse(raw: str) -> list[tuple[str, dict]]:
+    out: list[tuple[str, dict]] = []
+    for frame in raw.split("\n\n"):
+        lines = [ln for ln in frame.splitlines() if ln.strip()]
+        if not lines or lines[0].startswith(":"):
+            continue
+        ev, data = "", ""
+        for ln in lines:
+            if ln.startswith("event: "):
+                ev = ln[len("event: ") :]
+            elif ln.startswith("data: "):
+                data = ln[len("data: ") :]
+        out.append((ev, json.loads(data) if data else {}))
+    return out
+
+
+# ── 1. L1 Domain 规则单测（纯逻辑，零 DB 依赖）─────────────────────────────
+
+
+def test_domain_topic_switch_resolved_items_and_no_inferred_emotion():
+    uid, cid = "u1", "c1"
+    now = datetime.now(UTC)
+
+    # Neutral factual turn: no emotion evidence -> emotional_tone MUST be None
+    s1 = compute_next_state_pointer(
+        None,
+        StatePointerTurnInput(
+            user_text="最近一直在纠结要不要换工作，顺便帮我查一下下周三体检要带什么？",
+            reply_text="换工作确实值得好好权衡。你现在最在意的是薪资还是工作节奏？",
+            turn_seq=1,
+            turn_at=now,
+        ),
+        user_id=uid,
+        conversation_id=cid,
+    )
+    assert s1.source == "conversation"
+    assert s1.current_topic and "换工作" in s1.current_topic
+    assert s1.emotional_tone is None, "中性表述不得推定用户情绪"
+    assert any("体检" in item for item in s1.unanswered_items)
+    assert any("薪资" in item or "工作节奏" in item for item in s1.unanswered_items)
+
+    # Explicit emotion + resolving both unanswered items
+    s2 = compute_next_state_pointer(
+        s1,
+        StatePointerTurnInput(
+            user_text="我最在意工作节奏，天天加班好焦虑。那下周三体检要带什么呢？",
+            reply_text="明白，节奏稳一点更重要。下周三体检记得空腹，带身份证和医保卡。",
+            turn_seq=2,
+            turn_at=now + timedelta(minutes=1),
+        ),
+        user_id=uid,
+        conversation_id=cid,
+    )
+    assert s2.emotional_tone == "焦虑"
+    assert s2.unanswered_items == (), f"已回应事项应全部消失，实际：{s2.unanswered_items}"
+
+    # Switch topic A -> B with neutral factual message: topic reflects B, emotion resets to None
+    s3 = compute_next_state_pointer(
+        s2,
+        StatePointerTurnInput(
+            user_text="换个话题，周末想带妈妈去杭州西湖散步，高铁买哪一班合适？",
+            reply_text="周末去杭州可以坐上午九点的高铁到杭州东站，出站换地铁很顺。",
+            turn_seq=3,
+            turn_at=now + timedelta(minutes=2),
+        ),
+        user_id=uid,
+        conversation_id=cid,
+    )
+    assert s3.current_topic and "杭州" in s3.current_topic
+    assert "换工作" not in s3.current_topic
+    assert s3.emotional_tone is None, "切到中性新话题后不得延续旧情绪或推定情绪"
+    assert s3.unanswered_items == ()
+
+
+def test_domain_emotion_negation_and_pure_greeting_stay_unknown():
+    tone, cleared = extract_explicit_emotional_tone("现在不焦虑了，也没生气")
+    assert tone is None and cleared is True
+
+    tone2, _ = extract_explicit_emotional_tone("明天下午三点去医院拿报告")
+    assert tone2 is None
+
+    s = compute_next_state_pointer(
+        empty_state_pointer("u1", "c1"),
+        StatePointerTurnInput(
+            user_text="你好",
+            reply_text="你好呀，今天过得怎么样？",
+            turn_seq=1,
+            turn_at=datetime.now(UTC),
+        ),
+        user_id="u1",
+        conversation_id="c1",
+    )
+    assert s.current_topic is None
+    assert s.emotional_tone is None
+    assert s.unanswered_items == ()
+
+
+# ── 2. 鉴权 / 旧账号 / 缺状态 / 隔离 ────────────────────────────────────────
+
+
+def test_state_endpoints_require_auth(client):
+    assert client.get("/api/v1/chat/state").status_code == 401
+    assert client.get(f"/api/v1/chat/conversations/{uuid.uuid4()}/state").status_code == 401
+
+
+def test_new_and_legacy_account_missing_state_returns_honest_empty(client, auth_headers, cleanup_user):
+    from app.db.models import ChatMessage
+    from app.db.session import SessionLocal
+
+    uid, headers = auth_headers("c12_legacy")
+    db = SessionLocal()
+    try:
+        # 1) 全新账号：无消息无状态 -> 返回 200 + source=empty（不编造默认值）
+        r0 = client.get("/api/v1/chat/state", headers=headers)
+        assert r0.status_code == 200, r0.text
+        d0 = r0.json()["data"]
+        assert d0["source"] == "empty"
+        assert d0["conversation_id"] is None
+        assert d0["current_topic"] is None
+        assert d0["emotional_tone"] is None
+        assert d0["unanswered_items"] == []
+        assert d0["version"] == 0
+
+        # 2) 旧账号：迁移前已有 chat_messages，但无 chat_state_pointers 行
+        legacy_conv = str(uuid.uuid4())
+        db.add(
+            ChatMessage(
+                user_id=uid,
+                conversation_id=legacy_conv,
+                role="user",
+                content="旧版本留下的一句对话",
+                kind="user",
+            )
+        )
+        db.commit()
+
+        r1 = client.get("/api/v1/chat/state", headers=headers)
+        assert r1.status_code == 200, r1.text
+        d1 = r1.json()["data"]
+        assert d1["conversation_id"] == legacy_conv
+        assert d1["source"] == "empty"
+        assert d1["current_topic"] is None
+        assert d1["emotional_tone"] is None
+        assert d1["unanswered_items"] == []
+
+        r2 = client.get(f"/api/v1/chat/conversations/{legacy_conv}/state", headers=headers)
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["data"] == d1
+
+        r3 = client.get(f"/api/v1/chat/conversations/{legacy_conv}/messages", headers=headers)
+        assert r3.status_code == 200, r3.text
+        assert r3.json()["data"]["state_pointer"] == d1
+    finally:
+        db.rollback()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()
+
+
+# ── 3. 隔天/重启恢复 + 用户看到的状态、模型收到的状态、最后有效对话一致 ───────
+
+
+def test_cross_day_and_restart_recovery_consistency_and_failed_turn_guard(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.db.session import SessionLocal
+    from app.main import app
+    from fastapi.testclient import TestClient
+
+    uid, headers = auth_headers("c12_recover")
+    injected_states: list[dict | None] = []
+    replies = iter(
+        [
+            "换工作确实纠结，你现在更看重薪资还是工作节奏？",
+            "明白，工作节奏更重要。已经记住了。",
+            "周末带妈妈去医院复查记得带好既往检查单和医保卡。",
+            "这条回复将被护栏拦截。",
+            "好的，复查前的安排我都记着。",
+        ]
+    )
+
+    def _fake_sync(user_id: str, message: str, conversation_id: str, **kw) -> AgentChatResult:
+        injected_states.append(kw.get("state_pointer"))
+        text_reply = next(replies)
+        return AgentChatResult(text=text_reply, latency_ms=100, raw={"reply": text_reply})
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", _fake_sync)
+    db = SessionLocal()
+    try:
+        # Turn 1: Topic A + anxiety + AI open question
+        r1 = client.post(
+            "/api/v1/chat/messages",
+            json={"content": "最近换工作好焦虑，不知道怎么选"},
+            headers=headers,
+        )
+        assert r1.status_code == 200, r1.text
+        conv_id = r1.json()["data"]["conversation_id"]
+        sp1 = r1.json()["data"]["state_pointer"]
+        assert "换工作" in sp1["current_topic"]
+        assert sp1["emotional_tone"] == "焦虑"
+        assert len(sp1["unanswered_items"]) == 1
+
+        # Turn 2: Resolve unanswered item
+        r2 = client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "我更看重工作节奏，不想加班"},
+            headers=headers,
+        )
+        assert r2.status_code == 200, r2.text
+        assert injected_states[-1] == {
+            "current_topic": sp1["current_topic"],
+            "emotional_tone": "焦虑",
+            "unanswered_items": sp1["unanswered_items"],
+        }
+        assert r2.json()["data"]["state_pointer"]["unanswered_items"] == []
+
+        # Turn 3: Switch to Topic B (neutral factual -> emotional_tone MUST be None)
+        r3 = client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "换个话题，周末带妈妈去医院复查要准备什么？"},
+            headers=headers,
+        )
+        assert r3.status_code == 200, r3.text
+        sp3 = r3.json()["data"]["state_pointer"]
+        assert "医院复查" in sp3["current_topic"]
+        assert "换工作" not in sp3["current_topic"]
+        assert sp3["emotional_tone"] is None
+        assert sp3["unanswered_items"] == []
+
+        # Turn 3.5: Agent failure MUST NOT corrupt state pointer
+        def _fake_fail(*_a, **_kw):
+            raise AgentServiceError("agent down", "unavailable", 502)
+
+        monkeypatch.setattr("app.api.chat.call_agent_chat", _fake_fail)
+        r_fail = client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "换个话题，随便聊聊天气"},
+            headers=headers,
+        )
+        assert r_fail.status_code == 502
+        monkeypatch.setattr("app.api.chat.call_agent_chat", _fake_sync)
+
+        # Turn 3.6: Guardrail rejection (422) MUST NOT corrupt state pointer
+        monkeypatch.setattr(
+            "app.api.chat.screen_generated",
+            lambda _text, deep=True: {"pass": False, "detector": "rule"},
+        )
+        r_guard = client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "换个话题，聊聊违规测试内容"},
+            headers=headers,
+        )
+        assert r_guard.status_code == 422
+        monkeypatch.setattr(
+            "app.api.chat.screen_generated",
+            lambda _text, deep=True: {"pass": True, "detector": "rule"},
+        )
+
+        # Simulate next-day (+2 days elapsed) + fresh TestClient (restart)
+        two_days_ago = datetime.now(UTC) - timedelta(days=2)
+        db.execute(
+            text("UPDATE chat_messages SET created_at = :ts WHERE user_id = :u"),
+            {"ts": two_days_ago, "u": uid},
+        )
+        db.execute(
+            text("UPDATE chat_state_pointers SET last_turn_at = :ts, updated_at = :ts WHERE user_id = :u"),
+            {"ts": two_days_ago, "u": uid},
+        )
+        db.commit()
+
+        fresh_client = TestClient(app)
+        # Normal product recovery entries: /chat/state, /conversations/{id}/state, /messages, /conversations
+        st_primary = fresh_client.get("/api/v1/chat/state", headers=headers).json()["data"]
+        st_conv = fresh_client.get(f"/api/v1/chat/conversations/{conv_id}/state", headers=headers).json()["data"]
+        hist = fresh_client.get(f"/api/v1/chat/conversations/{conv_id}/messages", headers=headers).json()["data"]
+        convs = fresh_client.get("/api/v1/chat/conversations", headers=headers).json()["data"]["conversations"]
+
+        assert st_primary["conversation_id"] == conv_id
+        assert st_primary == st_conv == hist["state_pointer"] == convs[0]["state_pointer"]
+        assert st_primary["current_topic"] == sp3["current_topic"]
+        assert st_primary["emotional_tone"] is None
+        assert st_primary["unanswered_items"] == []
+
+        # Next day turn: model receives EXACT state pointer user saw
+        r4 = fresh_client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "好的谢谢"},
+            headers=headers,
+        )
+        assert r4.status_code == 200, r4.text
+        assert injected_states[-1] == {
+            "current_topic": st_primary["current_topic"],
+            "emotional_tone": st_primary["emotional_tone"],
+            "unanswered_items": st_primary["unanswered_items"],
+        }
+    finally:
+        db.rollback()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()
+
+
+# ── 4. 同步与流式路径完全一致 ───────────────────────────────────────────────
+
+
+def test_sync_and_stream_paths_produce_identical_state_pointers(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.db.session import SessionLocal
+
+    uid_sync, h_sync = auth_headers("c12_sync")
+    uid_stream, h_stream = auth_headers("c12_stream")
+    sync_injected: list[dict | None] = []
+    stream_injected: list[dict | None] = []
+
+    turns = [
+        ("最近换工作好纠结，帮我查一下下周三体检带什么？", "换工作确实纠结，你现在更在意薪资还是工作节奏？"),
+        ("我更在意工作节奏，体检带什么呢？", "工作节奏很重要。体检记得空腹，带身份证和医保卡。"),
+        ("换个话题，明天去杭州东站坐高铁", "好的，明天杭州东站的高铁行程我记下了。"),
+    ]
+    sync_replies = iter(r for _, r in turns)
+    stream_replies = iter(r for _, r in turns)
+
+    def _fake_sync(user_id: str, message: str, conversation_id: str, **kw) -> AgentChatResult:
+        sync_injected.append(kw.get("state_pointer"))
+        reply = next(sync_replies)
+        return AgentChatResult(text=reply, latency_ms=50, raw={"reply": reply})
+
+    def _fake_stream(user_id: str, message: str, conversation_id: str, **kw):
+        stream_injected.append(kw.get("state_pointer"))
+        reply = next(stream_replies)
+        yield ("status", {"stage": "accepted"})
+        yield ("delta", reply)
+        yield ("done", {"reply": reply, "latency_ms": 50})
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", _fake_sync)
+    monkeypatch.setattr("app.api.chat.stream_agent_chat", _fake_stream)
+
+    db = SessionLocal()
+    try:
+        conv_sync = None
+        conv_stream = None
+        for user_msg, _ in turns:
+            body_sync = {"content": user_msg}
+            if conv_sync:
+                body_sync["conversation_id"] = conv_sync
+            rs = client.post("/api/v1/chat/messages", json=body_sync, headers=h_sync)
+            assert rs.status_code == 200, rs.text
+            conv_sync = rs.json()["data"]["conversation_id"]
+            sp_sync = rs.json()["data"]["state_pointer"]
+
+            body_stream = {"content": user_msg}
+            if conv_stream:
+                body_stream["conversation_id"] = conv_stream
+            rt = client.post("/api/v1/chat/messages/stream", json=body_stream, headers=h_stream)
+            assert rt.status_code == 200, rt.text
+            done = [p for ev, p in _parse_sse(rt.text) if ev == "done"][0]
+            conv_stream = done["conversation_id"]
+            sp_stream = done["state_pointer"]
+
+            for key in ("current_topic", "emotional_tone", "unanswered_items", "source", "version"):
+                assert sp_sync[key] == sp_stream[key], f"sync vs stream mismatch on {key}"
+
+        assert sync_injected == stream_injected
+
+        final_sync = client.get("/api/v1/chat/state", headers=h_sync).json()["data"]
+        final_stream = client.get("/api/v1/chat/state", headers=h_stream).json()["data"]
+        for key in ("current_topic", "emotional_tone", "unanswered_items", "source", "version"):
+            assert final_sync[key] == final_stream[key]
+    finally:
+        cleanup_user(db, uid_sync)
+        cleanup_user(db, uid_stream)
+        db.commit()
+        db.close()
+
+
+# ── 5. 并发与重试单调性（较早发起/晚完成请求不能把指针退回旧状态）─────────────
+
+
+def test_concurrent_out_of_order_and_retry_never_regress_pointer(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.db.session import SessionLocal
+    from app.infra.chat_state import DbChatStateAdapter
+    from app.main import app
+    from fastapi.testclient import TestClient
+
+    uid, headers = auth_headers("c12_conc")
+    req1_entered = threading.Event()
+    release_req1 = threading.Event()
+
+    def _fake_sync(user_id: str, message: str, conversation_id: str, **kw) -> AgentChatResult:
+        if "话题甲" in message:
+            req1_entered.set()
+            assert release_req1.wait(timeout=10.0), "timed out waiting for release_req1"
+            return AgentChatResult(text="话题甲的延迟回复", latency_ms=200, raw={"reply": "话题甲的延迟回复"})
+        return AgentChatResult(text="话题乙的快速回复", latency_ms=20, raw={"reply": "话题乙的快速回复"})
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", _fake_sync)
+
+    db = SessionLocal()
+    try:
+        # Establish conversation first so both concurrent turns target the same conversation
+        seed = client.post("/api/v1/chat/messages", json={"content": "先聊聊初始话题装修预算"}, headers=headers)
+        assert seed.status_code == 200, seed.text
+        conv_id = seed.json()["data"]["conversation_id"]
+
+        results: dict[str, dict] = {}
+
+        def _run_slow_req1():
+            c1 = TestClient(app)
+            r = c1.post(
+                "/api/v1/chat/messages",
+                json={"conversation_id": conv_id, "content": "换个话题，聊聊话题甲老房子维修，好焦虑"},
+                headers=headers,
+            )
+            results["req1"] = {"status": r.status_code, "body": r.json()}
+
+        t1 = threading.Thread(target=_run_slow_req1)
+        t1.start()
+        assert req1_entered.wait(timeout=5.0), "req1 did not reach agent call"
+
+        # Req 2 starts AFTER Req 1's user_row & turn_seq are allocated, and finishes FIRST!
+        r2 = client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "换个话题，聊聊话题乙周末去海边"},
+            headers=headers,
+        )
+        assert r2.status_code == 200, r2.text
+        sp2 = r2.json()["data"]["state_pointer"]
+        assert "海边" in sp2["current_topic"]
+        assert sp2["emotional_tone"] is None
+        seq2 = sp2["last_turn_seq"]
+
+        # Now let slow Req 1 complete AFTER Req 2 already committed Topic B!
+        release_req1.set()
+        t1.join(timeout=10.0)
+        assert results["req1"]["status"] == 200
+
+        # Pointer MUST remain on Topic B (NOT regressed to Topic A / 焦虑)!
+        stored = client.get(f"/api/v1/chat/conversations/{conv_id}/state", headers=headers).json()["data"]
+        assert "海边" in stored["current_topic"]
+        assert "老房子" not in stored["current_topic"]
+        assert stored["emotional_tone"] is None
+        assert stored["last_turn_seq"] == seq2
+
+        # Direct stale retry with an older turn_seq also cannot regress pointer
+        adapter = DbChatStateAdapter(db)
+        retried = adapter.record_turn(
+            uid,
+            conv_id,
+            StatePointerTurnInput(
+                user_text="换个话题，旧重试内容好生气",
+                reply_text="旧重试回复",
+                turn_seq=seq2 - 1,
+                turn_at=datetime.now(UTC),
+            ),
+        )
+        assert retried.current_topic == stored["current_topic"]
+        assert retried.emotional_tone is None
+        assert retried.last_turn_seq == seq2
+    finally:
+        db.rollback()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()
+
+
+# ── 6. 两用户交错隔离 + 跨用户 404 + 注销清理 ─────────────────────────────────
+
+
+def test_two_users_interleaved_isolation_and_account_purge(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.db.session import SessionLocal
+    from app.domain.memory.purge import purge_memory_layers
+
+    uid_a, h_a = auth_headers("c12_ua")
+    uid_b, h_b = auth_headers("c12_ub")
+    seen_by_user: dict[str, list[dict | None]] = {uid_a: [], uid_b: []}
+
+    def _fake_sync(user_id: str, message: str, conversation_id: str, **kw) -> AgentChatResult:
+        seen_by_user[user_id].append(kw.get("state_pointer"))
+        return AgentChatResult(text="收到，我听着。", latency_ms=20, raw={"reply": "收到，我听着。"})
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", _fake_sync)
+
+    db = SessionLocal()
+    try:
+        ra1 = client.post("/api/v1/chat/messages", json={"content": "最近在忙搬家打包，好疲惫"}, headers=h_a)
+        rb1 = client.post("/api/v1/chat/messages", json={"content": "周末想给爸爸买茶叶"}, headers=h_b)
+        assert ra1.status_code == 200 and rb1.status_code == 200
+        conv_a = ra1.json()["data"]["conversation_id"]
+        conv_b = rb1.json()["data"]["conversation_id"]
+
+        # IDOR protection: User A cannot read User B's conversation state (404)
+        assert client.get(f"/api/v1/chat/conversations/{conv_b}/state", headers=h_a).status_code == 404
+        assert client.get(f"/api/v1/chat/conversations/{conv_a}/state", headers=h_b).status_code == 404
+
+        # Interleaved second turns: each user's model receives ONLY their own pointer
+        ra2 = client.post("/api/v1/chat/messages", json={"conversation_id": conv_a, "content": "嗯好的"}, headers=h_a)
+        rb2 = client.post("/api/v1/chat/messages", json={"conversation_id": conv_b, "content": "嗯好的"}, headers=h_b)
+        assert ra2.status_code == 200 and rb2.status_code == 200
+
+        assert "搬家" in (seen_by_user[uid_a][-1]["current_topic"] or "")
+        assert seen_by_user[uid_a][-1]["emotional_tone"] == "疲惫"
+        assert "茶叶" in (seen_by_user[uid_b][-1]["current_topic"] or "")
+        assert seen_by_user[uid_b][-1]["emotional_tone"] is None
+
+        # Account purge cleans up chat_state_pointers for uid_a without touching uid_b
+        counts = purge_memory_layers(db, uid_a)
+        db.commit()
+        assert counts["chat_state_pointers"] == 1
+        assert client.get("/api/v1/chat/state", headers=h_a).json()["data"]["source"] == "empty"
+        assert "茶叶" in (client.get("/api/v1/chat/state", headers=h_b).json()["data"]["current_topic"] or "")
+    finally:
+        cleanup_user(db, uid_a)
+        cleanup_user(db, uid_b)
+        db.commit()
+        db.close()

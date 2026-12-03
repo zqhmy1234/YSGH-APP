@@ -12,16 +12,20 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api import make_router
+from app.api.chat_dynamic import state_pointer_out
 from app.api.chat_helpers import _assert_owns_conversation
 from app.api.deps import get_current_user
 from app.core.errors import ERR_CHAT_005, ApiError
 from app.db.models import ChatMessage, User
 from app.db.session import get_db
+from app.infra.chat_state import get_chat_state_port
+from app.ports.chat_state import ChatStatePort
 from app.schemas.chat import (
     ChatConversationListOut,
     ChatConversationOut,
     ChatHistoryItemOut,
     ChatHistoryOut,
+    ChatStatePointerOut,
 )
 from app.schemas.common import ApiResponse
 from app.services.pagination import decode_ts_cursor, encode_ts_cursor
@@ -30,11 +34,36 @@ router = make_router(prefix="/api/v1/chat", tags=["chat"])
 _HISTORY_DEFAULT_LIMIT = 20
 
 
+@router.get("/state", response_model=ApiResponse[ChatStatePointerOut])
+def get_primary_state_pointer(
+    user: User = Depends(get_current_user),
+    chat_state_port: ChatStatePort = Depends(get_chat_state_port),
+):
+    """取当前用户主会话的状态指针（C-12；新账号/旧账号缺状态返回 source=empty，不编造默认值）。"""
+    return ApiResponse(data=state_pointer_out(chat_state_port.get_primary(str(user.id))))
+
+
+@router.get(
+    "/conversations/{conversation_id}/state",
+    response_model=ApiResponse[ChatStatePointerOut],
+)
+def get_conversation_state_pointer(
+    conversation_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    chat_state_port: ChatStatePort = Depends(get_chat_state_port),
+):
+    """取指定会话的状态指针（C-12；归属校验同历史读取，他人/畸形会话 ID 返回 404）。"""
+    normalized = _assert_owns_conversation(db, str(user.id), conversation_id)
+    return ApiResponse(data=state_pointer_out(chat_state_port.get(str(user.id), normalized)))
+
+
 @router.get("/conversations", response_model=ApiResponse[ChatConversationListOut])
 def list_conversations(
     limit: int = Query(20, ge=1, le=100, description="最多返回多少个会话（按最后活动倒序）"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    chat_state_port: ChatStatePort = Depends(get_chat_state_port),
 ):
     """列出我的会话（按最后一条消息倒序）。
 
@@ -80,6 +109,7 @@ def list_conversations(
                 last_message_at=when,
                 message_count=int(count),
                 preview=(preview or "")[:40],
+                state_pointer=state_pointer_out(chat_state_port.get(uid, str(conv_id))),
             )
         )
     return ApiResponse(data=ChatConversationListOut(conversations=out))
@@ -100,6 +130,7 @@ def get_history(
     ),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    chat_state_port: ChatStatePort = Depends(get_chat_state_port),
 ):
     """取本会话历史（时间正序）——客户端进入会话时回填，供“问 AI 带上下文”。
 
@@ -175,6 +206,7 @@ def get_history(
             cursor=next_cursor,
             limit=effective_limit,
             has_more=has_more,
+            state_pointer=state_pointer_out(chat_state_port.get(str(user.id), normalized)),
         )
     )
 

@@ -11,12 +11,29 @@ Privacy boundaries:
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
 
+from app.api.chat_helpers import (
+    _kind_for,
+    _persona_payload,
+    _persona_with_digest,
+    _recent_history,
+    _reply_payload,
+)
 from app.core.timeutil import app_local_tz_name, local_now
+from app.db.models import ChatMessage
+from app.domain.chat.state_pointer import (
+    ChatStatePointerSnapshot,
+    StatePointerTurnInput,
+)
+from app.domain.human import build_response_brief
 from app.domain.persona.invariants import InvariantsSnapshot
+from app.ports.chat_state import ChatStatePort
 from app.ports.invariants import InvariantsPort
-from app.ports.memory import MemorySnapshot
+from app.ports.memory import MemoryPort, MemorySnapshot
+from app.ports.persona import PersonaPort
+from app.schemas.chat import ChatStatePointerOut
 
 logger = logging.getLogger("yishu.api.chat_dynamic")
 
@@ -91,9 +108,220 @@ def invariants_payload_safe(port: InvariantsPort, user_id: str) -> dict[str, Any
         return invariants_payload(None)
 
 
+def state_pointer_payload(snapshot: ChatStatePointerSnapshot | None) -> dict[str, Any]:
+    """Project C-12 state pointer into model-visible shape (no user_id / conversation_id / internal meta)."""
+    if snapshot is None or snapshot.source == "empty":
+        return {
+            "current_topic": None,
+            "emotional_tone": None,
+            "unanswered_items": [],
+        }
+    return {
+        "current_topic": snapshot.current_topic,
+        "emotional_tone": snapshot.emotional_tone,
+        "unanswered_items": list(snapshot.unanswered_items),
+    }
+
+
+def state_pointer_out(snapshot: ChatStatePointerSnapshot) -> ChatStatePointerOut:
+    """Convert domain snapshot to public API response DTO."""
+    return ChatStatePointerOut(
+        conversation_id=snapshot.conversation_id,
+        current_topic=snapshot.current_topic,
+        emotional_tone=snapshot.emotional_tone,
+        unanswered_items=list(snapshot.unanswered_items),
+        source=snapshot.source,
+        version=snapshot.version,
+        last_turn_seq=snapshot.last_turn_seq,
+        last_turn_at=snapshot.last_turn_at.isoformat() if snapshot.last_turn_at else None,
+        updated_at=snapshot.updated_at.isoformat() if snapshot.updated_at else None,
+    )
+
+
+def state_pointer_payload_safe(
+    port: ChatStatePort,
+    user_id: str,
+    conversation_id: str,
+) -> dict[str, Any]:
+    """Read conversation state pointer for chat prompt injection; errors degrade to empty without fabricating."""
+    try:
+        return state_pointer_payload(port.get(user_id, conversation_id))
+    except Exception:  # noqa: BLE001 —— 读取异常不阻断对话、不编造默认值
+        logger.exception("状态指针读取失败 user=%s conv=%s", user_id, conversation_id)
+        return state_pointer_payload(None)
+
+
+def allocate_turn_seq_safe(port: ChatStatePort) -> int:
+    """Allocate a monotonically increasing turn sequence at request ingress."""
+    try:
+        return port.next_turn_seq()
+    except Exception:  # noqa: BLE001 —— 序列异常时回落 0（record_turn 内部兜底）
+        logger.exception("状态指针轮次序列分配失败")
+        return 0
+
+
+def record_turn_state_safe(
+    port: ChatStatePort,
+    *,
+    user_id: str,
+    conversation_id: str,
+    user_message_id: str,
+    reply_message_id: str,
+    user_text: str,
+    reply_text: str,
+    turn_seq: int,
+    turn_at: datetime | None,
+    hidden: bool = False,
+    care_observation: bool = False,
+) -> ChatStatePointerOut | None:
+    """Update C-12 state pointer after a valid user-visible turn commits.
+
+    Hidden system messages / care observations never overwrite the user's
+    visible conversation state pointer; persistence errors are logged and never
+    erase the already-committed chat reply.
+    """
+    try:
+        if hidden or care_observation:
+            return state_pointer_out(port.get(user_id, conversation_id))
+        snapshot = port.record_turn(
+            user_id,
+            conversation_id,
+            StatePointerTurnInput(
+                user_text=user_text,
+                reply_text=reply_text,
+                user_message_id=user_message_id,
+                reply_message_id=reply_message_id,
+                turn_seq=turn_seq,
+                turn_at=turn_at,
+            ),
+        )
+        return state_pointer_out(snapshot)
+    except Exception:  # noqa: BLE001 —— 状态指针写失败不丢已落库回复
+        logger.exception("状态指针更新失败 user=%s conv=%s", user_id, conversation_id)
+        return None
+
+
+def record_chat_reply_state(
+    port: ChatStatePort,
+    *,
+    user_id: str,
+    conversation_id: str,
+    user_message_id: str,
+    user_text: str,
+    reply_row: Any,
+    turn_seq: int,
+    turn_at: datetime | None,
+    hidden: bool = False,
+    care_observation: bool = False,
+) -> ChatStatePointerOut | None:
+    """Thin wrapper shared by sync and stream chat endpoints after reply_row commits."""
+    return record_turn_state_safe(
+        port,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        user_message_id=user_message_id,
+        reply_message_id=str(reply_row.id),
+        user_text=user_text,
+        reply_text=str(reply_row.content or ""),
+        turn_seq=turn_seq,
+        turn_at=turn_at,
+        hidden=hidden,
+        care_observation=care_observation,
+    )
+
+
+def build_turn_context(
+    db: Any,
+    *,
+    user_id: str,
+    conversation_id: str,
+    message_id: str,
+    content: str,
+    persona_port: PersonaPort,
+    memory_port: MemoryPort,
+    invariants_port: InvariantsPort,
+    chat_state_port: ChatStatePort,
+) -> dict[str, Any]:
+    """Assemble shared per-turn agent kwargs for both sync and stream chat paths."""
+    persona = _persona_with_digest(db, user_id, _persona_payload(persona_port, user_id))
+    invariants = invariants_payload_safe(invariants_port, user_id)
+    state_pointer = state_pointer_payload_safe(chat_state_port, user_id, conversation_id)
+    response_brief = build_response_brief(content, message_id=message_id).model_dump()
+    environment = environment_payload()
+    try:
+        memory_snapshot = memory_snapshot_payload(memory_port.read(user_id))
+    except Exception:  # noqa: BLE001 —— 记忆读失败不能打断对话
+        logger.exception("记忆快照读取失败 user=%s conv=%s", user_id, conversation_id)
+        memory_snapshot = {"status": "unavailable", "note": "store_unavailable", "recent": []}
+    return {
+        "persona": persona,
+        "invariants": invariants,
+        "state_pointer": state_pointer,
+        "response_brief": response_brief,
+        "environment": environment,
+        "memory_snapshot": memory_snapshot,
+        "history": _recent_history(db, user_id, conversation_id, exclude_id=message_id),
+    }
+
+
+def persist_assistant_reply_with_state(
+    db: Any,
+    chat_state_port: ChatStatePort,
+    *,
+    user_id: str,
+    conversation_id: str,
+    user_message_id: str,
+    user_text: str,
+    reply_text: str,
+    meta: dict | None,
+    agent_latency_ms: int | None,
+    turn_seq: int,
+    turn_at: datetime | None,
+    hidden: bool = False,
+    care_observation: bool = False,
+) -> tuple[ChatMessage, ChatStatePointerOut | None]:
+    """Commit assistant ChatMessage and update C-12 state pointer on one shared path."""
+    reply_payload = _reply_payload(meta)
+    cards = (reply_payload or {}).get("cards") or []
+    chips = (reply_payload or {}).get("chips") or []
+    reply_row = ChatMessage(
+        user_id=user_id,
+        conversation_id=conversation_id,
+        role="assistant",
+        content=reply_text,
+        kind=_kind_for(reply_text, cards, chips),
+        payload=reply_payload,
+        agent_latency_ms=agent_latency_ms,
+    )
+    db.add(reply_row)
+    db.commit()
+    db.refresh(reply_row)
+    state_out = record_chat_reply_state(
+        chat_state_port,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        user_message_id=user_message_id,
+        user_text=user_text,
+        reply_row=reply_row,
+        turn_seq=turn_seq,
+        turn_at=turn_at,
+        hidden=hidden,
+        care_observation=care_observation,
+    )
+    return reply_row, state_out
+
+
 __all__ = [
+    "allocate_turn_seq_safe",
+    "build_turn_context",
     "environment_payload",
     "invariants_payload",
     "invariants_payload_safe",
     "memory_snapshot_payload",
+    "persist_assistant_reply_with_state",
+    "record_chat_reply_state",
+    "record_turn_state_safe",
+    "state_pointer_out",
+    "state_pointer_payload",
+    "state_pointer_payload_safe",
 ]

@@ -1,0 +1,104 @@
+/**
+ * C-12 会话状态指针客户端封装：当前话题 / 情绪基调 / 尚未回应的事项。
+ *
+ * 契约对齐 docs/openapi.json：
+ *   GET /api/v1/chat/state
+ *   GET /api/v1/chat/conversations/{id}/state
+ *
+ * 约定同 utils/chat_api.uts：resolve-only（失败 resolve(null)，不伪造默认状态）；
+ * 响应状态通过模块级 ref 暴露给 ChatStateStrip 组件，登出时由 session_reset 清空。
+ */
+import { ref } from 'vue'
+import { get, dataObj } from './api'
+import { PATH_CHAT_STATE, PATH_CHAT_CONVERSATION_STATE } from './contract'
+
+/** C-12 状态指针视图对象（缺依据字段保持空串/空数组，UI 展示「未知」/「无」）。 */
+export class ChatStatePointer {
+	conversationId: string
+	currentTopic: string
+	emotionalTone: string
+	unansweredItems: Array<string>
+	source: string
+	version: number
+	updatedAt: string
+
+	constructor(
+		conversationId: string,
+		currentTopic: string,
+		emotionalTone: string,
+		unansweredItems: Array<string>,
+		source: string,
+		version: number,
+		updatedAt: string
+	) {
+		this.conversationId = conversationId
+		this.currentTopic = currentTopic
+		this.emotionalTone = emotionalTone
+		this.unansweredItems = unansweredItems
+		this.source = source
+		this.version = version
+		this.updatedAt = updatedAt
+	}
+}
+
+/** 当前会话状态指针（模块级响应式状态；TabAi 刷新、ChatStateStrip 渲染）。 */
+export let chatStatePointer = ref<ChatStatePointer | null>(null)
+
+function parseItems(arr: Array<any> | null): Array<string> {
+	const out: Array<string> = []
+	if (arr == null) {
+		return out
+	}
+	for (let i = 0; i < arr.length; i++) {
+		const v = arr[i]
+		if (typeof v == 'string') {
+			const s = (v as string).trim()
+			if (s != '') {
+				out.push(s)
+			}
+		}
+	}
+	return out
+}
+
+function parseStatePointer(d: UTSJSONObject | null): ChatStatePointer | null {
+	if (d == null) {
+		return null
+	}
+	const verNum = d.getNumber('version')
+	const version = verNum != null ? verNum.toInt() : 0
+	return new ChatStatePointer(
+		d.getString('conversation_id') ?? '',
+		d.getString('current_topic') ?? '',
+		d.getString('emotional_tone') ?? '',
+		parseItems(d.getArray('unanswered_items')),
+		d.getString('source') ?? 'empty',
+		version,
+		d.getString('updated_at') ?? ''
+	)
+}
+
+/** 拉取当前会话状态指针；空 conversationId 时回落主会话端点 GET /api/v1/chat/state。 */
+export function fetchChatState(conversationId: string): Promise<ChatStatePointer | null> {
+	const path = conversationId != ''
+		? PATH_CHAT_CONVERSATION_STATE.replace('{id}', conversationId)
+		: PATH_CHAT_STATE
+	return new Promise<ChatStatePointer | null>((resolve) => {
+		get(path).then((body: UTSJSONObject | null) => {
+			if (body == null) {
+				resolve(null)
+				return
+			}
+			const parsed = parseStatePointer(dataObj(body))
+			if (parsed != null) {
+				chatStatePointer.value = parsed
+			}
+			resolve(parsed)
+		})
+	})
+}
+
+/** 清理内存态状态指针（登出 / 切换账号时由 session_reset 调用，防跨账号残留）。 */
+export function clearChatState(): void {
+	chatStatePointer.value = null
+}

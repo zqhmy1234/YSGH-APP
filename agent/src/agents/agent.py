@@ -344,6 +344,7 @@ def _assemble_prompt(
     care_context: Any = None,
     *,
     invariants: Any = None,
+    state_pointer: Any = None,
     environment: Any = None,
     memory_snapshot: Any = None,
     tool_registry: Any = None,
@@ -355,7 +356,7 @@ def _assemble_prompt(
 
     第 6 项：`care_context` 来自 `ctx.extra` 的 care_observation/crisis_level/
     cadence_tier（chat_service._chat_context 写入），走装配器第 4.3 位渲染。
-    动态层：invariants / environment / memory_snapshot / tool_registry /
+    动态层：invariants / state_pointer / environment / memory_snapshot / tool_registry /
     skill_catalog / mcp_instructions 都从本轮 ctx 取；缺省不渲染，旧调用方输出不变。
     """
     view = PromptPersonaView.from_mapping(persona)
@@ -367,6 +368,7 @@ def _assemble_prompt(
         response_brief,
         care_context,
         invariants=invariants,
+        state_pointer=state_pointer,
         environment=environment,
         memory_snapshot=memory_snapshot,
         tool_registry=tool_registry,
@@ -391,6 +393,7 @@ def inject_turn_context(request) -> str:
         ctx.get("response_brief") if ctx else None,
         _care_context_from_ctx(ctx),
         invariants=ctx.get("invariants") if ctx else None,
+        state_pointer=ctx.get("state_pointer") if ctx else None,
         environment=ctx.get("environment") if ctx else None,
         memory_snapshot=ctx.get("memory_snapshot") if ctx else None,
         tool_registry=ctx.get("tool_registry") if ctx else None,

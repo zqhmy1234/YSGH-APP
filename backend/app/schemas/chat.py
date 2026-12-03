@@ -56,12 +56,31 @@ class ChatReplyOut(BaseModel):
     created_at: str
 
 
+class ChatStatePointerOut(BaseModel):
+    """C-12 会话状态指针：当前话题 / 情绪基调 / 尚未回应的事项（缺依据时保留 null/空）。"""
+
+    conversation_id: str | None = Field(None, description="所属会话 ID；无会话时为 null")
+    current_topic: str | None = Field(None, description="当前话题；缺依据时为 null（未知）")
+    emotional_tone: str | None = Field(None, description="情绪基调；无明确用户证据时为 null（不推定）")
+    unanswered_items: list[str] = Field(default_factory=list, description="尚未回应的事项列表")
+    source: Literal["conversation", "empty"] = Field(
+        "empty", description="conversation=已有有效对话更新；empty=新账号或旧账号尚无状态"
+    )
+    version: int = Field(0, description="状态指针单调版本号")
+    last_turn_seq: int = Field(0, description="最后一次生效轮次序号（并发防回退水位）")
+    last_turn_at: str | None = Field(None, description="最后一次生效对话时间（ISO-8601）")
+    updated_at: str | None = Field(None, description="状态指针更新时间（ISO-8601）")
+
+
 class ChatMessageOut(BaseModel):
     """POST /chat/messages 响应。"""
 
     conversation_id: str
     reply: ChatReplyOut
     latency_ms: int = Field(..., description="本后端观测到的端到端耗时（含 agent 单轮）")
+    state_pointer: ChatStatePointerOut | None = Field(
+        None, description="本轮完成后最新的会话状态指针（C-12）"
+    )
 
 
 class ChatHistoryItemOut(BaseModel):
@@ -99,6 +118,9 @@ class ChatHistoryOut(BaseModel):
     )
     limit: int | None = Field(None, description="本次生效的页长；null = 全量模式")
     has_more: bool = Field(False, description="true = 本次窗口之外还有更早的消息")
+    state_pointer: ChatStatePointerOut | None = Field(
+        None, description="本会话当前状态指针（C-12；缺状态时返回 source=empty）"
+    )
 
 
 class ChatConversationOut(BaseModel):
@@ -112,6 +134,9 @@ class ChatConversationOut(BaseModel):
     last_message_at: datetime
     message_count: int
     preview: str = Field("", description="该会话第一条用户消息的前 40 字")
+    state_pointer: ChatStatePointerOut | None = Field(
+        None, description="本会话当前状态指针（C-12）"
+    )
 
 
 class ChatConversationListOut(BaseModel):

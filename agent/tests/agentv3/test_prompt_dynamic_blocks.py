@@ -54,6 +54,8 @@ def test_registry_order_and_authority() -> None:
         "base",
         "invariants_rules",
         "invariants",
+        "state_pointer_rules",
+        "state_pointer",
         "environment",
         "memory_snapshot",
         "tool_registry",
@@ -70,6 +72,8 @@ def test_registry_order_and_authority() -> None:
     assert authority["base"] == "system"
     assert authority["invariants_rules"] == "system"
     assert authority["invariants"] == "data"
+    assert authority["state_pointer_rules"] == "system"
+    assert authority["state_pointer"] == "data"
     assert authority["memory_snapshot"] == "data"
     assert authority["mcp_instructions"] == "procedure"
     assert authority["history_notice"] == "system"
