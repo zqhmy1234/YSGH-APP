@@ -15,7 +15,7 @@ from sqlalchemy.engine import make_url
 
 from adapters.lingqu.gateway import LingquGateway
 from agents import agent as agent_core, context_compaction
-from agents.context_compaction import KEEP_TURNS, SKELETON_GAP, SUMMARY_HEADER, SUMMARY_TASK
+from agents.context_compaction import KEEP_TURNS, MAX_SUMMARY_CHARS, SKELETON_GAP, SUMMARY_HEADER, SUMMARY_TASK
 from agents.history_summary_check import SUMMARY_CHECK_TASK
 from agents.tool_history import HISTORICAL_TOOL_PREFIX, MAX_HISTORICAL_LINE_CHARS
 from lingqu_chat_model import LingquChatModel
@@ -23,9 +23,22 @@ from utils.output_validator import build_evidence_refs, stream_agent_with_valida
 from yishu.context_budget import ContextBudgetBlockedError, _estimate
 from yishu.turn_markers import validation_feedback_metadata
 
-CORRECTION = "用户将那次加班的结束时间纠正为十一点。"
+
+def _summary(*, fact="", constraint="", rejection="", pending="", status=""):
+    return json.dumps(
+        {"已确认事实": fact, "约束": constraint, "否定决策": rejection, "未完成": pending, "当前状态": status},
+        ensure_ascii=False,
+        indent=0,
+    )
+
+
+CORRECTED_FACT = "用户将那次加班的结束时间纠正为十一点。"
+CORRECTION = _summary(fact=CORRECTED_FACT)
 SECOND_CORRECTION = "第二次更正，那天其实加班到十二点。"
-SECOND_SUMMARY = "用户将那次加班的结束时间纠正为十二点。"
+SECOND_SUMMARY = _summary(fact="用户将那次加班的结束时间纠正为十二点。")
+REJECTION_QUESTION = "上次那个办法为什么不行？"
+REJECTION_PREFIX = "夜间批量备份不可行"
+REJECTION_REASON = f"{REJECTION_PREFIX}，因为电脑睡眠会中断备份。"
 TOOL_QUESTION = "请查这条测试记忆。"
 TOOL_RESULT = "测试记忆编号是 384。"
 TIME = re.compile(r"(?:加班到|纠正为)([一二三四五六七八九十]+点)")
@@ -42,6 +55,7 @@ class RecordingProvider:
         self.tool_runs = []
         self.tool_result = TOOL_RESULT
         self.outcome = "ok"
+        self.summary_reply = None
 
     def complete(self, **kwargs):
         wire = kwargs["messages"]
@@ -66,6 +80,11 @@ class RecordingProvider:
         if last["content"] == TOOL_QUESTION:
             function = SimpleNamespace(name="search_memories", arguments='{"query":"测试记忆"}')
             return self._reply("", finish="tool_calls", calls=[SimpleNamespace(function=function)])
+        if last["content"] == REJECTION_QUESTION:
+            # This offline reply reads the reason only from the actual outbound section.
+            summaries = _sent_summaries(messages)
+            reason = json.loads(summaries[0])["否定决策"] if summaries else ""
+            return self._reply(reason or "缺少先前决定。")
         # Deliberately give later user turns priority over the older summary.
         times = TIME.findall(" ".join(item["content"] for item in messages if item["role"] == "user"))
         return self._reply(f"{times[-1]}。" if times else "好。")
@@ -79,10 +98,16 @@ class RecordingProvider:
             return self._reply("")
         if self.outcome == "length":
             return self._reply(CORRECTION, finish="length")
+        if self.outcome == "tool_calls":
+            function = SimpleNamespace(name="search_memories", arguments='{"query":"测试记忆"}')
+            return self._reply(CORRECTION, finish="tool_calls", calls=[SimpleNamespace(function=function)])
+        if self.summary_reply is not None:
+            return self._reply(self.summary_reply)
         user_text = [item["text"] for item in source["older_turns"] if item["role"] == "user"]
         times = TIME.findall(" ".join([source["previous_summary"], *user_text]))
         summary = f"用户将那次加班的结束时间纠正为{times[-1]}。" if times else "早期对话记录了其他话题。"
-        return self._reply(summary)
+        rejection = next((text.split("\n", 1)[0] for text in user_text if text.startswith(REJECTION_PREFIX)), "")
+        return self._reply(_summary(fact=summary, rejection=rejection))
 
     @staticmethod
     def _reply(content, *, finish="stop", calls=()):
@@ -173,7 +198,7 @@ def test_compacts_real_graph_and_rolls_summary_on_next_turn(harness):
     assert harness.chat_calls[-1][0]["content"].startswith(SUMMARY_HEADER)
 
 
-@pytest.mark.parametrize("outcome", ["error", "empty", "length"])
+@pytest.mark.parametrize("outcome", ["error", "empty", "length", "tool_calls"])
 def test_failed_summary_keeps_original_history(harness, outcome):
     harness.outcome = outcome
     graph = agent_core.build_agent()
@@ -183,6 +208,105 @@ def test_failed_summary_keeps_original_history(harness, outcome):
     assert result.get("history_summary") is None
     assert "加班到十点" in harness.chat_calls[-1][0]["content"]
     assert harness.chat_calls[-1][-1]["content"] == "那天我几点下班？"
+    assert harness.tool_runs == []
+
+
+@pytest.mark.parametrize(
+    "bad_reply",
+    [
+        "只有散文摘要。",
+        '{"已确认事实":"旧值"}',
+        CORRECTION.replace('"约束": ""', '"约束": ["待确认"]'),
+        CORRECTION.replace('"约束": ""', '"约束": "原约束", "约束": "覆盖值"'),
+        CORRECTION.replace('"约束": ""', '"额外字段": "额外", "约束": ""'),
+        _summary(fact=" \t", status="\n"),
+        _summary(fact="无效控制字符\x00"),
+        _summary(fact="超长" * 600),
+    ],
+    ids=["not-json", "missing", "not-string", "duplicate", "extra", "empty", "control", "over-cap"],
+)
+def test_invalid_structure_preserves_previous_checkpoint_before_self_check(harness, monkeypatch, bad_reply):
+    monkeypatch.setenv("AGENT_HISTORY_SUMMARY_CHECK", "1")
+    graph = agent_core.build_agent()
+    first = graph.invoke({"messages": _history()}, _config())
+    harness.summary_reply = bad_reply
+
+    result = graph.invoke({"messages": [HumanMessage(content=SECOND_CORRECTION)]}, _config())
+
+    assert len(harness.summary_calls) == 2 and len(harness.summary_checks) == 1
+    assert result["history_summary"] == first["history_summary"]
+    assert _sent_summaries(harness.chat_calls[-1]) == [CORRECTION]
+    assert result["messages"][-1].content == "十二点。"
+
+
+def test_summary_orders_all_five_fields_in_the_complete_1200_character_block(harness):
+    prefix = '确认过"引号"、反斜杠\\和换行\n仍作为一个字段。'
+    padding = MAX_SUMMARY_CHARS - len(SUMMARY_HEADER) - 1 - len(_summary(fact=prefix))
+    fact = prefix + "字" * padding
+    fields = json.loads(_summary(fact=fact))
+    harness.summary_reply = json.dumps(dict(reversed(list(fields.items()))), ensure_ascii=False)
+
+    result = agent_core.build_agent().invoke({"messages": _budget_history(12_001)}, _config())
+
+    wire_summary = harness.chat_calls[-1][0]["content"]
+    saved = result["history_summary"]["text"]
+    assert saved == _summary(fact=fact)
+    assert wire_summary == f"{SUMMARY_HEADER}\n{saved}"
+    assert len(wire_summary) == 1_200
+
+
+def test_compacted_rejected_method_keeps_its_reason_in_the_outbound_summary(harness):
+    history = _history()
+    history[0] = HumanMessage(content=REJECTION_REASON + "\n" + ("随后把问题记在手账上。" * 180))
+    history[1] = AIMessage(content="收到。这条路先不继续。")
+    history[-1] = HumanMessage(content=REJECTION_QUESTION)
+
+    result = agent_core.build_agent().invoke({"messages": history}, _config())
+
+    wire = harness.chat_calls[-1]
+    summary = json.loads(_sent_summaries(wire)[0])
+    assert summary["否定决策"].startswith(REJECTION_REASON)
+    assert result["messages"][-1].content.startswith(REJECTION_REASON)
+    assert all(REJECTION_PREFIX not in item["content"] for item in wire[1:])
+    assert result["messages"][0].content == history[0].content
+
+
+@pytest.mark.parametrize("legacy_padding", ["", '带引号"和反斜杠\\的旧内容\t' * 150], ids=["short", "oversize"])
+def test_legacy_checkpoint_recovers_then_rolls_from_its_complete_text(harness, legacy_padding):
+    graph = agent_core.build_agent()
+    history = _history()[:-1]
+    history[2] = HumanMessage(id="legacy-cursor", content=SECOND_CORRECTION)
+    legacy_text = "旧摘要开头。" + legacy_padding + CORRECTED_FACT
+    legacy = {"text": legacy_text, "first_remaining_id": "legacy-cursor"}
+    config = _config("old-checkpoint")
+    graph.update_state(config, {"messages": history, "history_summary": legacy}, as_node="model")
+
+    agent_core._AGENT_CACHE = None
+    restored = agent_core.build_agent()
+    assert restored.get_state(config).values["history_summary"] == legacy
+    harness.summary_reply = "无法解析的刷新结果"
+    failed = restored.invoke({"messages": [HumanMessage(content="再确认下班时间。")]}, config)
+
+    assert harness.summary_calls[0]["previous_summary"] == legacy_text
+    assert failed["history_summary"] == legacy
+    wire = harness.chat_calls[-1]
+    projected = json.loads(_sent_summaries(wire)[0])
+    assert list(projected) == ["已确认事实", "约束", "否定决策", "未完成", "当前状态"]
+    assert projected["当前状态"].endswith(CORRECTED_FACT)
+    if legacy_padding:
+        assert "旧摘要前段省略" in projected["当前状态"]
+    else:
+        assert projected["当前状态"] == "旧摘要未分类：" + legacy_text
+    assert len(wire[0]["content"]) <= 1_200
+    assert failed["messages"][0].content == history[0].content
+    assert failed["messages"][-1].content == "十二点。"
+
+    harness.summary_reply = None
+    refreshed = restored.invoke({"messages": [HumanMessage(content="请记住我最新说的时间。")]}, config)
+    assert harness.summary_calls[-1]["previous_summary"] == legacy_text
+    assert refreshed["history_summary"]["text"] == SECOND_SUMMARY
+    assert refreshed["history_summary"]["first_remaining_id"] != "legacy-cursor"
+    assert _sent_summaries(harness.chat_calls[-1]) == [SECOND_SUMMARY]
 
 
 def test_skeleton_only_shortens_eligible_old_replies_until_the_budget_fits(harness, monkeypatch):
@@ -300,7 +424,7 @@ def test_summary_check_accepts_evidence_and_stays_out_of_stream(harness, monkeyp
     harness.check_reply = json.dumps(
         {
             "verdict": "preserved",
-            "checks": [{"source": "更正，那天其实加班到十一点。", "evidence": CORRECTION}],
+            "checks": [{"source": "更正，那天其实加班到十一点。", "evidence": CORRECTED_FACT}],
         },
         ensure_ascii=False,
     )
@@ -481,7 +605,7 @@ def test_never_splits_or_replays_a_tool_exchange_across_the_cut(harness):
 
 def _sent_summaries(wire):
     return [
-        json.loads(item["content"].split("\n", 1)[1])
+        item["content"].split("\n", 1)[1]
         for item in wire
         if item["role"] == "user" and item["content"].startswith(SUMMARY_HEADER)
     ]

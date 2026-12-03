@@ -170,7 +170,13 @@ def replay(workload, mode):
         if last["role"] == "user" and last["content"].startswith(context_compaction.SUMMARY_TASK):
             summary_calls += 1
             summary_input_total += measured["complete_input"]
-            return _response("较早轮次回顾了汇报、家人、近况与记录。")
+            summary = "较早轮次回顾了汇报、家人、近况与记录。"
+            # The same fixture also measures revisions before the structured summary format.
+            if fields := getattr(context_compaction, "SUMMARY_FIELDS", ()):
+                summary = json.dumps(
+                    {field: summary if field == "当前状态" else "" for field in fields}, ensure_ascii=False
+                )
+            return _response(summary)
         chat_input_total += measured["complete_input"]
         query, sequence = cases[turn - 1]
         _require(
