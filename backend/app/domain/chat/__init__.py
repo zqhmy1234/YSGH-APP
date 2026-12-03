@@ -2,6 +2,7 @@
 
 from app.domain.chat.state_pointer import (
     MAX_EMOTIONAL_TONE_LEN,
+    MAX_STATE_POINTER_DATA_CHARS,
     MAX_STATE_POINTER_RENDER_CHARS,
     MAX_TOPIC_LEN,
     MAX_UNANSWERED_ITEM_LEN,
@@ -12,11 +13,13 @@ from app.domain.chat.state_pointer import (
     StatePointerTurnInput,
     compute_next_state_pointer,
     empty_state_pointer,
+    project_state_pointer_fields,
 )
 
 __all__ = [
     "ChatStatePointerSnapshot",
     "MAX_EMOTIONAL_TONE_LEN",
+    "MAX_STATE_POINTER_DATA_CHARS",
     "MAX_STATE_POINTER_RENDER_CHARS",
     "MAX_TOPIC_LEN",
     "MAX_UNANSWERED_ITEM_LEN",
@@ -26,4 +29,5 @@ __all__ = [
     "StatePointerTurnInput",
     "compute_next_state_pointer",
     "empty_state_pointer",
+    "project_state_pointer_fields",
 ]

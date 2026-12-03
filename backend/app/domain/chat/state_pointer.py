@@ -4,10 +4,11 @@ L1 domain module: zero SQLAlchemy / HTTP / app.services imports.
 
 Tracks three schema-validated fields per ``(user_id, conversation_id)``:
   1. ``current_topic``: concise active topic (``None`` when lacking evidence);
-  2. ``emotional_tone``: user emotional tone ONLY from explicit user evidence
-     with negation guards (``None`` when lacking evidence — never fabricated);
+  2. ``emotional_tone``: user emotional tone ONLY from explicit, non-negated,
+     present-tense first-person/user evidence (``None`` when lacking evidence);
   3. ``unanswered_items``: pending questions/requests not yet responded to
-     (resolved items disappear as soon as addressed or dropped).
+     (projected as whole items within the shared prompt budget so user-visible
+     state and model outbound state match identically).
 """
 
 from __future__ import annotations
@@ -20,36 +21,19 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.domain.chat._lexicons import (
-    BACKCHANNEL_EXACT,
-    CJK_OR_WORD_RE,
-    CLAUSE_SPLIT_RE,
-    DISMISS_CUES,
-    EMOTION_CLEAR_CUES,
-    EMOTION_RULES,
-    NEGATION_WORDS,
-    PHATIC_QUESTION_CUES,
-    QUESTION_END_RE,
-    REPLY_DEFERRAL_CUES,
-    STOP_CHARS,
-    SUBCLAUSE_SPLIT_RE,
-    TOPIC_FILLER_PATTERNS,
-    TOPIC_SWITCH_PATTERNS,
-    TRAILING_PARTICLES_RE,
-    TRAILING_PUNCT_RE,
-    USER_REQUEST_MARKERS,
-)
+from app.domain.chat import _lexicons as lex
 
 MAX_TOPIC_LEN = 120
 MAX_EXTRACTED_TOPIC_LEN = 48
 MAX_EMOTIONAL_TONE_LEN = 64
 MAX_UNANSWERED_ITEMS = 5
 MAX_UNANSWERED_ITEM_LEN = 80
-MAX_STATE_POINTER_RENDER_CHARS = 360
 
-STATE_POINTER_HEADER = (
-    "【当前会话状态指针】（此刻状态，与旧对话或旧摘要冲突时以本指针为准；标注未知的项勿自行推定）"
-)
+# 与 agent/src/agents/prompt_layers.py 的 MAX_STATE_POINTER_CHARS / STATE_POINTER_HEADER 逐字对齐：
+# 公开状态与模型出站共用同一整条预算投影（绝不在条目中间截断、绝不出现"公开 5 条模型只见 3 条"）。
+MAX_STATE_POINTER_RENDER_CHARS = 600
+STATE_POINTER_HEADER = "【当前会话状态指针】（此刻状态，与旧对话或旧摘要冲突时以本指针为准；标注未知的项勿自行推定）"
+MAX_STATE_POINTER_DATA_CHARS = MAX_STATE_POINTER_RENDER_CHARS - len(STATE_POINTER_HEADER) - 2
 
 StatePointerSource = Literal["conversation", "empty"]
 
@@ -120,53 +104,119 @@ def _norm_key(text: str) -> str:
     return unicodedata.normalize("NFKC", text).strip().casefold()
 
 
-def _content_tokens(text: str) -> set[str]:
-    out: set[str] = set()
-    for match in CJK_OR_WORD_RE.findall(text or ""):
-        token = match.lower()
-        if len(token) == 1 and token in STOP_CHARS:
+def project_state_pointer_fields(
+    current_topic: str | None,
+    emotional_tone: str | None,
+    unanswered_items: Iterable[str],
+    *,
+    data_limit: int = MAX_STATE_POINTER_DATA_CHARS,
+) -> tuple[str | None, str | None, tuple[str, ...]]:
+    """Whole-item budget projection shared identically by storage, public API, and model outbound."""
+    topic = _clean_line(current_topic, MAX_TOPIC_LEN)
+    tone = _clean_line(emotional_tone, MAX_EMOTIONAL_TONE_LEN)
+    topic_body = topic if topic else "未知"
+    tone_body = tone if tone else "未知"
+    prefix_len = len(f"当前话题：{topic_body}\n情绪基调：{tone_body}\n尚未回应：")
+    remaining_budget = max(0, data_limit - prefix_len)
+
+    fitted: list[str] = []
+    seen: set[str] = set()
+    used = 0
+    for raw in unanswered_items:
+        cleaned = _clean_line(raw, MAX_UNANSWERED_ITEM_LEN)
+        if not cleaned:
             continue
-        out.add(token)
+        key = _norm_key(cleaned.rstrip("？?"))
+        if key in seen:
+            continue
+        sep = 1 if fitted else 0
+        if used + sep + len(cleaned) > remaining_budget:
+            break
+        seen.add(key)
+        fitted.append(cleaned)
+        used += sep + len(cleaned)
+        if len(fitted) >= MAX_UNANSWERED_ITEMS:
+            break
+    return topic, tone, tuple(fitted)
+
+
+def _content_tokens(text: str) -> set[str]:
+    return {
+        m.lower()
+        for m in lex.CJK_OR_WORD_RE.findall(text or "")
+        if not (len(m) == 1 and m.lower() in lex.STOP_CHARS)
+    }
+
+
+def _strip_generic_settings(text: str) -> str:
+    out = text or ""
+    for word in lex.GENERIC_SETTING_WORDS:
+        out = out.replace(word, "")
     return out
 
 
-def _overlap_score(a: str, b: str) -> tuple[int, float]:
-    ta = _content_tokens(a)
-    tb = _content_tokens(b)
+def _overlap_score(a: str, b: str) -> tuple[int, float, float]:
+    """Return ``(shared_count, min_ratio, jaccard)`` on substantive tokens."""
+    ta, tb = _content_tokens(a), _content_tokens(b)
     if not ta or not tb:
-        return 0, 0.0
+        return 0, 0.0, 0.0
     shared = len(ta & tb)
-    denom = min(len(ta), len(tb))
-    return shared, shared / denom if denom else 0.0
+    return shared, shared / min(len(ta), len(tb)), shared / len(ta | tb)
+
+
+def _is_same_topic(previous_topic: str, candidate_topic: str) -> bool:
+    """Require genuine distinctive overlap so shared place/time words never mask a topic switch."""
+    raw_shared, raw_min, raw_jaccard = _overlap_score(previous_topic, candidate_topic)
+    if raw_shared < 2:
+        return False
+    dist_shared, dist_min, dist_jaccard = _overlap_score(
+        _strip_generic_settings(previous_topic),
+        _strip_generic_settings(candidate_topic),
+    )
+    if dist_shared < 2:
+        return False
+    return (dist_shared >= 3 and dist_min >= 0.45) or (dist_min >= 0.45 and dist_jaccard >= 0.28)
 
 
 def _is_backchannel(text: str) -> bool:
-    cleaned = TRAILING_PUNCT_RE.sub("", " ".join((text or "").split()).strip()).lower()
-    if not cleaned:
+    cleaned = lex.TRAILING_PUNCT_RE.sub("", " ".join((text or "").split()).strip()).lower()
+    if not cleaned or cleaned in lex.BACKCHANNEL_EXACT:
         return True
-    if cleaned in BACKCHANNEL_EXACT:
-        return True
-    if len(cleaned) <= 6 and not QUESTION_END_RE.search(text or ""):
+    if len(cleaned) <= 6 and not lex.QUESTION_END_RE.search(text or ""):
         stripped = cleaned
-        for word in sorted(BACKCHANNEL_EXACT, key=len, reverse=True):
-            if word in stripped:
-                stripped = stripped.replace(word, "")
+        for word in sorted(lex.BACKCHANNEL_EXACT, key=len, reverse=True):
+            stripped = stripped.replace(word, "")
         if not stripped.strip("，,、！!。 "):
             return True
     return False
 
 
+def _is_ack_only_reply(reply_text: str) -> bool:
+    """True when the assistant only acknowledged listening without answering substance."""
+    raw = " ".join((reply_text or "").split()).strip()
+    if not raw:
+        return True
+    clauses = [
+        lex.TRAILING_PUNCT_RE.sub("", c).strip()
+        for c in lex.EMOTION_CLAUSE_SPLIT_RE.split(raw)
+        if lex.TRAILING_PUNCT_RE.sub("", c).strip()
+    ]
+    if not clauses:
+        return True
+    return all(c in lex.ACK_ONLY_CLAUSES or c in lex.BACKCHANNEL_EXACT for c in clauses)
+
+
 def _strip_switch_prefix(text: str) -> tuple[bool, str]:
     raw = " ".join((text or "").split()).strip()
-    clauses = [c.strip() for c in CLAUSE_SPLIT_RE.split(raw) if c.strip()]
+    clauses = [c.strip() for c in lex.CLAUSE_SPLIT_RE.split(raw) if c.strip()]
     for idx, clause in enumerate(clauses):
-        for pat in TOPIC_SWITCH_PATTERNS:
+        for pat in lex.TOPIC_SWITCH_PATTERNS:
             m = pat.match(clause)
             if m:
                 tail = clause[m.end() :].strip()
                 rest = " ".join(clauses[idx + 1 :]).strip()
                 return True, tail if tail else rest
-    for pat in TOPIC_SWITCH_PATTERNS:
+    for pat in lex.TOPIC_SWITCH_PATTERNS:
         m = pat.match(raw)
         if m:
             return True, raw[m.end() :].strip()
@@ -177,81 +227,132 @@ def _distill_topic_clause(raw: str) -> str | None:
     text = " ".join((raw or "").split()).strip()
     if not text or _is_backchannel(text):
         return None
-    clauses = [c.strip() for c in CLAUSE_SPLIT_RE.split(text) if c.strip()]
+    clauses = [c.strip() for c in lex.CLAUSE_SPLIT_RE.split(text) if c.strip()]
     chosen = ""
     for clause in clauses:
         if _is_backchannel(clause):
             continue
-        subclauses = [s.strip() for s in SUBCLAUSE_SPLIT_RE.split(clause) if s.strip()]
-        for sub in subclauses:
+        for sub in (s.strip() for s in lex.SUBCLAUSE_SPLIT_RE.split(clause) if s.strip()):
             if not _is_backchannel(sub) and len(_content_tokens(sub)) >= 2:
                 chosen = sub
                 break
         if chosen:
             break
-    if not chosen:
-        chosen = clauses[0] if clauses else text
+    chosen = chosen or (clauses[0] if clauses else text)
 
     candidate = chosen
-    for _ in range(2):
+    for _ in range(3):
         before = candidate
-        for pat in TOPIC_FILLER_PATTERNS:
+        for pat in lex.TOPIC_FILLER_PATTERNS:
             candidate = pat.sub("", candidate).strip()
         if candidate == before:
             break
 
-    candidate = TRAILING_PUNCT_RE.sub("", candidate).strip()
-    candidate = TRAILING_PARTICLES_RE.sub("", candidate).strip()
-    candidate = TRAILING_PUNCT_RE.sub("", candidate).strip()
+    candidate = lex.TRAILING_PUNCT_RE.sub(
+        "", lex.TRAILING_PARTICLES_RE.sub("", lex.TRAILING_PUNCT_RE.sub("", candidate).strip()).strip()
+    ).strip()
     if not candidate or _is_backchannel(candidate) or len(_content_tokens(candidate)) < 2:
-        fallback = TRAILING_PUNCT_RE.sub("", chosen).strip()
-        fallback = TRAILING_PARTICLES_RE.sub("", fallback).strip()
+        fallback = lex.TRAILING_PARTICLES_RE.sub("", lex.TRAILING_PUNCT_RE.sub("", chosen).strip()).strip()
         if not fallback or _is_backchannel(fallback) or len(_content_tokens(fallback)) < 2:
             return None
         candidate = fallback
     return candidate[:MAX_EXTRACTED_TOPIC_LEN]
 
 
-def extract_explicit_emotional_tone(user_text: str) -> tuple[str | None, bool]:
-    """Extract user emotional tone ONLY when explicit user evidence exists.
+def _last_subject_kind(prefix: str) -> Literal["first", "third", "none"]:
+    """Determine whether the closest subject before an emotion keyword is 1st-person or 3rd-person."""
+    matches: list[tuple[int, int, Literal["first", "third"]]] = []
+    occupied: list[tuple[int, int]] = []
 
-    Returns ``(tone, explicitly_cleared)``. Never infers tone from neutral facts
-    or task queries; respects negation guards (e.g., ``不焦虑`` / ``没生气``).
-    """
+    def _collect(words: tuple[str, ...], kind: Literal["first", "third"]) -> None:
+        for w in words:
+            start = 0
+            while (idx := prefix.find(w, start)) >= 0:
+                end = idx + len(w)
+                if not any(s <= idx < e or s < end <= e for s, e in occupied):
+                    occupied.append((idx, end))
+                    matches.append((idx, end, kind))
+                start = end
+
+    _collect(lex.THIRD_PERSON_SUBJECTS, "third")
+    _collect(lex.FIRST_PERSON_SUBJECTS, "first")
+    if not matches:
+        return "none"
+    matches.sort(key=lambda item: item[0])
+    return matches[-1][2]
+
+
+def _clause_negates_at(prefix: str) -> bool:
+    """True if a negation phrase in ``prefix`` applies to the emotion keyword (no contrast after)."""
+    window = prefix[-14:]
+    for cue in lex.CONTRAST_CUES:
+        if (pos := window.rfind(cue)) >= 0:
+            window = window[pos + len(cue) :]
+    return any(neg in window for neg in lex.NEGATION_PHRASES)
+
+
+def _clause_is_past_or_hypothetical(prefix: str) -> bool:
+    if any(cue in prefix for cue in lex.HYPOTHETICAL_CUES):
+        return True
+    last_past = max((prefix.rfind(cue) for cue in lex.PAST_TENSE_CUES), default=-1)
+    if last_past < 0:
+        return False
+    last_present = max((prefix.rfind(cue) for cue in lex.PRESENT_ANCHOR_CUES), default=-1)
+    return last_present <= last_past
+
+
+def extract_explicit_emotional_tone(user_text: str) -> tuple[str | None, bool]:
+    """Extract user emotional tone ONLY from explicit, non-negated, present-tense user evidence."""
     text = " ".join((user_text or "").split()).strip()
     if not text:
         return None, False
 
-    cleared = any(cue in text for cue in EMOTION_CLEAR_CUES)
-    for label, keywords in EMOTION_RULES:
-        for kw in keywords:
-            start = 0
-            while True:
-                idx = text.find(kw, start)
-                if idx < 0:
+    clauses = [c.strip() for c in lex.EMOTION_CLAUSE_SPLIT_RE.split(text) if c.strip()]
+    cleared = False
+    found_tone: str | None = None
+
+    for clause in clauses:
+        if any(cue in clause for cue in lex.EMOTION_CLEAR_CUES):
+            cleared = True
+            found_tone = None
+            continue
+        for label, keywords in lex.EMOTION_RULES:
+            matched_here = False
+            for kw in keywords:
+                start = 0
+                while (idx := clause.find(kw, start)) >= 0:
+                    prefix, after = clause[:idx], clause[idx + len(kw) :]
+                    if _clause_negates_at(prefix):
+                        cleared = True
+                        start = idx + len(kw)
+                        continue
+                    if _clause_is_past_or_hypothetical(prefix):
+                        start = idx + len(kw)
+                        continue
+                    if _last_subject_kind(prefix) == "third" and not after.startswith(("我", "得我")):
+                        start = idx + len(kw)
+                        continue
+                    found_tone, cleared, matched_here = label, False, True
                     break
-                prefix = text[max(0, idx - 3) : idx]
-                negated = any(prefix.endswith(neg) for neg in NEGATION_WORDS)
-                if not negated:
-                    return label, False
-                cleared = True
-                start = idx + len(kw)
-    return None, cleared
+                if matched_here:
+                    break
+            if matched_here:
+                break
+
+    return found_tone, cleared
 
 
 def _is_phatic_question(text: str) -> bool:
-    cleaned = TRAILING_PUNCT_RE.sub("", " ".join((text or "").split()).strip())
-    if not cleaned or cleaned in BACKCHANNEL_EXACT:
-        return True
-    return any(cue in cleaned for cue in PHATIC_QUESTION_CUES)
+    cleaned = lex.TRAILING_PUNCT_RE.sub("", " ".join((text or "").split()).strip())
+    return not cleaned or cleaned in lex.BACKCHANNEL_EXACT or any(c in cleaned for c in lex.PHATIC_QUESTION_CUES)
 
 
 def _normalize_item(text: str) -> str | None:
-    cleaned = " ".join((text or "").split()).strip()
-    cleaned = TRAILING_PUNCT_RE.sub("", cleaned).strip()
-    for pat in TOPIC_SWITCH_PATTERNS:
+    cleaned = lex.TRAILING_PUNCT_RE.sub("", " ".join((text or "").split()).strip()).strip()
+    for pat in lex.TOPIC_SWITCH_PATTERNS:
         cleaned = pat.sub("", cleaned).strip()
-    cleaned = re.sub(r"^(?:那|那么|还有|另外|顺便|请问|麻烦)[，,、\s]*", "", cleaned).strip()
+    cleaned = re.sub(r"^(?:那|那么|还有|另外|顺便|请问|请|麻烦|再)[，,、\s]*", "", cleaned).strip()
+    cleaned = re.sub(r"^(?:帮我|告诉我)[，,、\s]*", "", cleaned).strip()
     if not cleaned or len(cleaned) < 4 or _is_phatic_question(cleaned):
         return None
     return cleaned[:MAX_UNANSWERED_ITEM_LEN]
@@ -261,27 +362,18 @@ def _extract_user_questions(user_text: str) -> list[str]:
     raw = " ".join((user_text or "").split()).strip()
     if not raw or _is_backchannel(raw):
         return []
-    segments = [seg.strip() for seg in re.split(r"(?<=[。！？!?；;\n])", raw) if seg.strip()]
     found: list[str] = []
     seen: set[str] = set()
-    for seg in segments:
-        has_qmark = bool(QUESTION_END_RE.search(seg))
-        has_marker = any(marker in seg for marker in USER_REQUEST_MARKERS)
-        if not has_qmark and not has_marker:
+    for seg in (s.strip() for s in re.split(r"(?<=[。！？!?；;\n])", raw) if s.strip()):
+        if not lex.QUESTION_END_RE.search(seg) and not any(m in seg for m in lex.USER_REQUEST_MARKERS):
             continue
-        parts = [p.strip() for p in SUBCLAUSE_SPLIT_RE.split(seg) if p.strip()]
-        request_parts = [
-            p
-            for p in parts
-            if QUESTION_END_RE.search(p) or any(marker in p for marker in USER_REQUEST_MARKERS)
+        parts = [p.strip() for p in lex.SUBCLAUSE_SPLIT_RE.split(seg) if p.strip()]
+        req_parts = [
+            p for p in parts if lex.QUESTION_END_RE.search(p) or any(m in p for m in lex.USER_REQUEST_MARKERS)
         ]
-        candidates = request_parts if len(request_parts) >= 2 else [seg]
-        for cand in candidates:
+        for cand in req_parts if len(req_parts) >= 2 else [seg]:
             item = _normalize_item(cand)
-            if not item:
-                continue
-            key = _norm_key(item)
-            if key not in seen:
+            if item and (key := _norm_key(item)) not in seen:
                 seen.add(key)
                 found.append(item)
     return found
@@ -291,17 +383,13 @@ def _extract_reply_open_questions(reply_text: str) -> list[str]:
     raw = " ".join((reply_text or "").split()).strip()
     if not raw:
         return []
-    segments = [seg.strip() for seg in re.split(r"(?<=[。！？!?；;\n])", raw) if seg.strip()]
     found: list[str] = []
     seen: set[str] = set()
-    for seg in segments:
-        if not QUESTION_END_RE.search(seg):
+    for seg in (s.strip() for s in re.split(r"(?<=[。！？!?；;\n])", raw) if s.strip()):
+        if not lex.QUESTION_END_RE.search(seg):
             continue
         item = _normalize_item(seg)
-        if not item:
-            continue
-        key = _norm_key(item)
-        if key not in seen:
+        if item and (key := _norm_key(item)) not in seen:
             seen.add(key)
             found.append(f"{item}？"[:MAX_UNANSWERED_ITEM_LEN])
     return found[-2:]
@@ -309,31 +397,34 @@ def _extract_reply_open_questions(reply_text: str) -> list[str]:
 
 def _reply_is_deferral(reply_text: str) -> bool:
     text = " ".join((reply_text or "").split()).strip()
-    return any(cue in text for cue in REPLY_DEFERRAL_CUES)
+    return any(cue in text for cue in lex.REPLY_DEFERRAL_CUES)
 
 
 def _item_resolved_by_text(item: str, text: str) -> bool:
     if not text.strip():
         return False
-    shared, ratio = _overlap_score(item, text)
+    shared, ratio, _ = _overlap_score(item, text)
     return shared >= 2 or (shared >= 1 and ratio >= 0.4)
 
 
-def _merge_unanswered_items(items: Iterable[str]) -> tuple[str, ...]:
-    out: list[str] = []
-    seen: set[str] = set()
-    for raw in items:
-        cleaned = _clean_line(raw, MAX_UNANSWERED_ITEM_LEN)
-        if not cleaned:
-            continue
-        key = _norm_key(cleaned.rstrip("？?"))
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(cleaned)
-        if len(out) >= MAX_UNANSWERED_ITEMS:
-            break
-    return tuple(out)
+def _reply_substantively_answers(question: str, reply_text: str) -> bool:
+    """True only when ``reply_text`` actually addresses ``question`` rather than just acknowledging."""
+    if _reply_is_deferral(reply_text) or _is_ack_only_reply(reply_text):
+        return False
+    if _item_resolved_by_text(question, reply_text):
+        return True
+    non_ack = [
+        seg.strip()
+        for seg in re.split(r"(?<=[。！？!?；;\n])", reply_text)
+        if seg.strip()
+        and not lex.QUESTION_END_RE.search(seg.strip())
+        and not _is_ack_only_reply(seg.strip())
+    ]
+    if not non_ack:
+        return False
+    body = " ".join(non_ack)
+    shared, _, _ = _overlap_score(question, body)
+    return shared >= 1 and len(_content_tokens(body)) >= 4
 
 
 def compute_next_state_pointer(
@@ -351,84 +442,78 @@ def compute_next_state_pointer(
     explicit_switch, topic_source = _strip_switch_prefix(user_text)
     extracted_topic = _distill_topic_clause(topic_source)
     backchannel = _is_backchannel(user_text)
-    user_dismissed = any(cue in user_text for cue in DISMISS_CUES)
+    user_dismissed = any(cue in user_text for cue in lex.DISMISS_CUES)
     reply_deferred = _reply_is_deferral(reply_text)
+    reply_ack_only = _is_ack_only_reply(reply_text)
 
     prev_items = list(prev.unanswered_items)
-    answered_prev_question = False
-    if prev_items and not explicit_switch and not backchannel:
-        for item in prev_items:
-            if item.endswith(("？", "?")) and _item_resolved_by_text(item, user_text):
-                answered_prev_question = True
-                break
+    answered_prev_question = bool(
+        prev_items
+        and not explicit_switch
+        and not backchannel
+        and any(item.endswith(("？", "?")) and _item_resolved_by_text(item, user_text) for item in prev_items)
+    )
 
     topic_switched = False
     next_topic = prev.current_topic
     if explicit_switch:
-        topic_switched = True
-        next_topic = extracted_topic
+        topic_switched, next_topic = True, extracted_topic
     elif extracted_topic is not None:
         if prev.current_topic is None:
             next_topic = extracted_topic
+        elif _is_same_topic(prev.current_topic, extracted_topic):
+            next_topic = prev.current_topic
+        elif answered_prev_question and not _extract_user_questions(user_text):
+            next_topic = prev.current_topic
         else:
-            shared, ratio = _overlap_score(prev.current_topic, extracted_topic)
-            if shared >= 2 or ratio >= 0.34:
-                next_topic = prev.current_topic
-            elif answered_prev_question and not _extract_user_questions(user_text):
-                next_topic = prev.current_topic
-            else:
-                topic_switched = True
-                next_topic = extracted_topic
+            topic_switched, next_topic = True, extracted_topic
 
     explicit_tone, explicitly_cleared = extract_explicit_emotional_tone(user_text)
     if explicit_tone is not None:
         next_tone: str | None = explicit_tone
     elif explicitly_cleared or topic_switched:
         next_tone = None
-    elif backchannel:
-        next_tone = prev.emotional_tone
     else:
         next_tone = prev.emotional_tone
 
     remaining: list[str] = []
     for item in prev_items:
         is_ai_question = item.endswith(("？", "?"))
-        if user_dismissed or explicit_switch:
-            continue
-        if topic_switched and is_ai_question:
+        if user_dismissed or explicit_switch or (topic_switched and is_ai_question):
             continue
         if is_ai_question and not backchannel:
             if _item_resolved_by_text(item, user_text) or (
                 len(prev_items) == 1 and not _extract_user_questions(user_text)
             ):
                 continue
-        if not is_ai_question and not reply_deferred and _item_resolved_by_text(item, reply_text):
+        if (
+            not is_ai_question
+            and not reply_deferred
+            and not reply_ack_only
+            and _item_resolved_by_text(item, reply_text)
+        ):
             continue
         remaining.append(item)
 
     user_questions = _extract_user_questions(user_text)
     if user_questions:
-        if reply_deferred:
+        if reply_deferred or reply_ack_only:
             remaining.extend(user_questions)
-        elif len(user_questions) >= 2:
-            for q in user_questions:
-                if not _item_resolved_by_text(q, reply_text):
-                    remaining.append(q)
         else:
-            q = user_questions[0]
-            if len(_content_tokens(reply_text)) < 2:
-                remaining.append(q)
+            for q in user_questions:
+                if not _reply_substantively_answers(q, reply_text):
+                    remaining.append(q)
 
     remaining.extend(_extract_reply_open_questions(reply_text))
-    next_items = _merge_unanswered_items(remaining)
+    proj_topic, proj_tone, proj_items = project_state_pointer_fields(next_topic, next_tone, remaining)
     next_version = prev.version + 1 if prev.source == "conversation" else 1
 
     return ChatStatePointerSnapshot(
         user_id=user_id,
         conversation_id=conversation_id,
-        current_topic=_clean_line(next_topic, MAX_TOPIC_LEN),
-        emotional_tone=_clean_line(next_tone, MAX_EMOTIONAL_TONE_LEN),
-        unanswered_items=next_items,
+        current_topic=proj_topic,
+        emotional_tone=proj_tone,
+        unanswered_items=proj_items,
         last_user_message_id=turn.user_message_id,
         last_reply_message_id=turn.reply_message_id,
         last_turn_seq=turn.turn_seq,
@@ -443,6 +528,7 @@ __all__ = [
     "ChatStatePointerSnapshot",
     "MAX_EMOTIONAL_TONE_LEN",
     "MAX_EXTRACTED_TOPIC_LEN",
+    "MAX_STATE_POINTER_DATA_CHARS",
     "MAX_STATE_POINTER_RENDER_CHARS",
     "MAX_TOPIC_LEN",
     "MAX_UNANSWERED_ITEM_LEN",
@@ -453,4 +539,5 @@ __all__ = [
     "compute_next_state_pointer",
     "empty_state_pointer",
     "extract_explicit_emotional_tone",
+    "project_state_pointer_fields",
 ]

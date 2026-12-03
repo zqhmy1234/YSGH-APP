@@ -127,6 +127,55 @@ def test_state_pointer_rendering_unknown_and_budget() -> None:
     assert render_state_pointer_block(None) == ""
 
 
+def test_five_long_pending_items_stay_whole_in_direct_outbound_and_never_mid_truncate(monkeypatch) -> None:
+    five_items = [f"请帮我确认第{i}项旅行清单：出发时间、身份证件、常用药物和充电器是否都带齐了" for i in range(1, 6)]
+    sp = {
+        "current_topic": "准备周末带妈妈去杭州旅行",
+        "emotional_tone": None,
+        "unanswered_items": five_items,
+    }
+    block = render_state_pointer_block(sp)
+    assert len(block) <= MAX_STATE_POINTER_CHARS
+    for item in five_items:
+        assert item in block, f"5 条完整待回应不应被截断：{item}"
+
+    model = BudgetedChatOpenAI(
+        model="qwen3.8-flash",
+        api_key="offline-fixture",  # allowlist secret: synthetic value for offline test
+        base_url="http://127.0.0.1:9",
+    )
+    system = PromptAssembler().assemble(BASE, state_pointer=sp)
+    monkeypatch.setenv("AGENT_CONTEXT_INPUT_TOKENS", "650")
+    payload = model._get_request_payload(
+        [
+            {"role": "system", "content": system},
+            {"role": "user", "content": "旧消息" * 60},
+            {"role": "assistant", "content": "旧回复" * 60},
+            {"role": "user", "content": "现在还有哪些没确认？"},
+        ]
+    )
+    out_block = _extract_state_pointer_block(payload["messages"][0]["content"])
+    for item in five_items:
+        assert item in out_block, f"直连出站请求缺失完整条目：{item}"
+
+    # 极端超预算输入只丢弃尾部整条，绝不在条目中间插入省略号截断
+    extreme_items = [f"极长待回应事项编号{i}：" + ("确认详细步骤" * 12) for i in range(1, 6)]
+    extreme_block = render_state_pointer_block(
+        {
+            "current_topic": "这是一段非常非常长的当前话题描述用来挤压预算" * 6,
+            "emotional_tone": "焦虑紧张不安担忧" * 8,
+            "unanswered_items": extreme_items,
+        }
+    )
+    assert len(extreme_block) <= MAX_STATE_POINTER_CHARS
+    unanswered_line = next(ln for ln in extreme_block.splitlines() if ln.startswith("尚未回应："))
+    rendered_items = unanswered_line[len("尚未回应：") :].split("；")
+    assert 1 <= len(rendered_items) < 5
+    for idx, item in enumerate(rendered_items):
+        assert item == extreme_items[idx][:80]
+        assert not item.endswith("…")
+
+
 def test_state_pointer_data_authority_allows_legitimate_role_id_text() -> None:
     prompt = PromptAssembler().assemble(
         BASE,

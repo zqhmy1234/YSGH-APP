@@ -26,6 +26,7 @@ from app.db.models import ChatMessage
 from app.domain.chat.state_pointer import (
     ChatStatePointerSnapshot,
     StatePointerTurnInput,
+    project_state_pointer_fields,
 )
 from app.domain.human import build_response_brief
 from app.domain.persona.invariants import InvariantsSnapshot
@@ -116,20 +117,30 @@ def state_pointer_payload(snapshot: ChatStatePointerSnapshot | None) -> dict[str
             "emotional_tone": None,
             "unanswered_items": [],
         }
+    topic, tone, items = project_state_pointer_fields(
+        snapshot.current_topic,
+        snapshot.emotional_tone,
+        snapshot.unanswered_items,
+    )
     return {
-        "current_topic": snapshot.current_topic,
-        "emotional_tone": snapshot.emotional_tone,
-        "unanswered_items": list(snapshot.unanswered_items),
+        "current_topic": topic,
+        "emotional_tone": tone,
+        "unanswered_items": list(items),
     }
 
 
 def state_pointer_out(snapshot: ChatStatePointerSnapshot) -> ChatStatePointerOut:
-    """Convert domain snapshot to public API response DTO."""
+    """Convert domain snapshot to public API response DTO using the same whole-item budget projection."""
+    topic, tone, items = project_state_pointer_fields(
+        snapshot.current_topic,
+        snapshot.emotional_tone,
+        snapshot.unanswered_items,
+    )
     return ChatStatePointerOut(
         conversation_id=snapshot.conversation_id,
-        current_topic=snapshot.current_topic,
-        emotional_tone=snapshot.emotional_tone,
-        unanswered_items=list(snapshot.unanswered_items),
+        current_topic=topic,
+        emotional_tone=tone,
+        unanswered_items=list(items),
         source=snapshot.source,
         version=snapshot.version,
         last_turn_seq=snapshot.last_turn_seq,

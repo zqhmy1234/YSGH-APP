@@ -16,21 +16,25 @@ from app.domain.chat.state_pointer import (
     StatePointerTurnInput,
     compute_next_state_pointer,
     empty_state_pointer,
+    project_state_pointer_fields,
 )
 from app.ports.chat_state import ChatStatePort
 
 
 def _row_to_snapshot(row: ChatStatePointer) -> ChatStatePointerSnapshot:
-    items = tuple(
+    raw_items = [
         str(item).strip()
         for item in (row.unanswered_items or ())
         if isinstance(item, str) and str(item).strip()
+    ]
+    topic, tone, items = project_state_pointer_fields(
+        row.current_topic, row.emotional_tone, raw_items
     )
     return ChatStatePointerSnapshot(
         user_id=str(row.user_id),
         conversation_id=str(row.conversation_id),
-        current_topic=row.current_topic,
-        emotional_tone=row.emotional_tone,
+        current_topic=topic,
+        emotional_tone=tone,
         unanswered_items=items,
         last_user_message_id=str(row.last_user_message_id) if row.last_user_message_id else None,
         last_reply_message_id=str(row.last_reply_message_id) if row.last_reply_message_id else None,
@@ -49,36 +53,41 @@ class DbChatStateAdapter:
         self._db = db
 
     def next_turn_seq(self) -> int:
-        value = self._db.execute(text("SELECT nextval('chat_state_turn_seq')")).scalar_one()
+        # SAVEPOINT isolates sequence failures so PostgreSQL never aborts the outer chat transaction.
+        with self._db.begin_nested():
+            value = self._db.execute(text("SELECT nextval('chat_state_turn_seq')")).scalar_one()
         return int(value)
 
     def get(self, user_id: str, conversation_id: str) -> ChatStatePointerSnapshot:
-        row = self._db.execute(
-            select(ChatStatePointer).where(
-                ChatStatePointer.user_id == user_id,
-                ChatStatePointer.conversation_id == conversation_id,
-            )
-        ).scalar_one_or_none()
+        with self._db.begin_nested():
+            row = self._db.execute(
+                select(ChatStatePointer).where(
+                    ChatStatePointer.user_id == user_id,
+                    ChatStatePointer.conversation_id == conversation_id,
+                )
+            ).scalar_one_or_none()
         if row is None or int(row.version or 0) <= 0:
             return empty_state_pointer(user_id, conversation_id)
         return _row_to_snapshot(row)
 
     def get_primary(self, user_id: str) -> ChatStatePointerSnapshot:
         """Return the primary conversation's state pointer (honest empty snapshot for new/legacy accounts)."""
-        primary_conv = self._db.execute(
-            select(ChatMessage.conversation_id)
-            .where(ChatMessage.user_id == user_id)
-            .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
-            .limit(1)
-        ).scalar_one_or_none()
+        with self._db.begin_nested():
+            primary_conv = self._db.execute(
+                select(ChatMessage.conversation_id)
+                .where(ChatMessage.user_id == user_id)
+                .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+                .limit(1)
+            ).scalar_one_or_none()
         if primary_conv is not None:
             return self.get(user_id, str(primary_conv))
-        latest_row = self._db.execute(
-            select(ChatStatePointer)
-            .where(ChatStatePointer.user_id == user_id, ChatStatePointer.version > 0)
-            .order_by(ChatStatePointer.updated_at.desc())
-            .limit(1)
-        ).scalar_one_or_none()
+        with self._db.begin_nested():
+            latest_row = self._db.execute(
+                select(ChatStatePointer)
+                .where(ChatStatePointer.user_id == user_id, ChatStatePointer.version > 0)
+                .order_by(ChatStatePointer.updated_at.desc())
+                .limit(1)
+            ).scalar_one_or_none()
         if latest_row is None:
             return empty_state_pointer(user_id, None)
         return _row_to_snapshot(latest_row)

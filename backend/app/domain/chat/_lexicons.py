@@ -6,6 +6,7 @@ import re
 
 CLAUSE_SPLIT_RE = re.compile(r"[。！？!?；;\n]+")
 SUBCLAUSE_SPLIT_RE = re.compile(r"[，,、]+")
+EMOTION_CLAUSE_SPLIT_RE = re.compile(r"[。！？!?；;\n，,]+")
 TRAILING_PUNCT_RE = re.compile(r"[。！？!?；;，,、\s]+$")
 TRAILING_PARTICLES_RE = re.compile(r"(?:吧|啊|呀|呢|吗|哦|哈|啦|么)+$")
 QUESTION_END_RE = re.compile(r"[?？]\s*$")
@@ -24,6 +25,16 @@ BACKCHANNEL_EXACT: frozenset[str] = frozenset(
     }
 )
 
+# Pure listening / acknowledgement replies that do NOT answer a factual user question.
+ACK_ONLY_CLAUSES: frozenset[str] = frozenset(
+    {
+        "我听见了", "听见了", "我听到了", "听到了", "我听着呢", "我听着", "我在听",
+        "收到", "收到啦", "好的", "好", "好呀", "嗯", "嗯嗯", "明白", "明白了",
+        "知道了", "我知道了", "了解", "了解了", "记下了", "我记下了", "记着呢", "我记着",
+        "我在", "我陪着你", "陪着你", "辛苦了", "抱抱", "没关系", "慢慢说",
+    }
+)
+
 TOPIC_SWITCH_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^(?:先)?不(?:说|聊|提)[^，,。！？!?\n]{0,16}了[，,、\s]*"),
     re.compile(r"^(?:咱们|我们)?换个话题[，,、：\s]*"),
@@ -34,9 +45,9 @@ TOPIC_SWITCH_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 TOPIC_FILLER_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^(?:那|嗯|好吧|好的|谢谢|明白|知道了|对了|另外|其实|就是|然后)[，,、\s]*"),
-    re.compile(r"^(?:我)?最近(?:一直)?(?:在|想)?"),
+    re.compile(r"^(?:我)?(?:今天|昨天|明天|最近|现在)(?:一直)?(?:在|想)?"),
     re.compile(r"^(?:我)?(?:想|要)?(?:跟你|和你|找你)?(?:聊聊|聊一下|聊一聊|说说|说一下|问一下|问问|请教一下|咨询一下)"),
-    re.compile(r"^(?:请问|麻烦|能|可以)?(?:帮我)?(?:查一下|查查|看一下|看看|整理一下|总结一下|记一下|记住|算一下|找一下|想想|列一下)?"),
+    re.compile(r"^(?:请|请问|麻烦|能|可以)?(?:再)?(?:帮我|告诉我)?(?:查一下|查查|看一下|看看|整理一下|总结一下|记一下|记住|算一下|找一下|想想|列一下)?"),
     re.compile(r"^(?:关于)"),
 )
 
@@ -65,17 +76,49 @@ REPLY_DEFERRAL_CUES: tuple[str, ...] = (
     "先告诉我", "先说说", "能补充一下", "需要你先提供", "方便告诉我",
 )
 
-NEGATION_WORDS: tuple[str, ...] = (
-    "并不", "不算", "不再", "没有", "不是", "不用", "没那么", "不怎么", "不太", "没", "不", "别",
+# Negations checked across the full clause prefix before an emotion keyword.
+NEGATION_PHRASES: tuple[str, ...] = (
+    "不觉得自己", "没觉得自己", "并不觉得", "不认为自己",
+    "不觉得", "没觉得", "不认为", "并不是", "并没有",
+    "谈不上", "算不上", "一点也不", "一点都不", "完全不", "根本不",
+    "并不", "不算", "不再", "没有", "不是", "不用", "并非", "毫无",
+    "没那么", "不怎么", "不太", "没", "不", "别",
 )
 
+CONTRAST_CUES: tuple[str, ...] = ("但是", "可是", "不过", "然而", "但", "却")
+
+PAST_TENSE_CUES: tuple[str, ...] = (
+    "以前", "曾经", "之前", "原来", "过去", "去年", "前年", "当年",
+    "小时候", "那时候", "那时", "那次", "早就", "从前", "早年",
+)
+
+PRESENT_ANCHOR_CUES: tuple[str, ...] = ("现在", "此刻", "今天", "最近", "依然", "还是", "仍然", "还是觉得")
+
+HYPOTHETICAL_CUES: tuple[str, ...] = ("如果", "要是", "假如", "假设", "万一")
+
+# Compound third-person subjects MUST appear before single-char tokens so "我妈" is 3rd-person, not "我".
+THIRD_PERSON_SUBJECTS: tuple[str, ...] = (
+    "我妈", "我爸", "我姐", "我哥", "我弟", "我妹", "我老婆", "我老公", "我对象",
+    "我儿子", "我女儿", "我朋友", "我同事", "我领导", "我爷爷", "我奶奶", "我外公", "我外婆",
+    "妈妈", "老妈", "母亲", "爸爸", "老爸", "父亲", "爷爷", "奶奶", "外公", "外婆", "姥爷", "姥姥",
+    "哥哥", "姐姐", "弟弟", "妹妹", "外甥女", "外甥", "侄女", "侄子",
+    "老公", "老婆", "对象", "男朋友", "女朋友", "孩子", "儿子", "女儿",
+    "同事", "领导", "老板", "朋友", "闺蜜", "同学", "老师", "邻居", "医生", "大夫",
+    "他们", "她们", "别人", "人家", "对方", "家人", "家里人", "亲戚", "他", "她",
+)
+
+FIRST_PERSON_SUBJECTS: tuple[str, ...] = ("我自己", "本人", "我心里", "心里", "内心", "整个人", "自己", "我")
+
+# Explicit emotion clearance phrases (e.g., "现在已经没事了", "现在好多了").
 EMOTION_CLEAR_CUES: tuple[str, ...] = (
     "不焦虑了", "不担心了", "不难过了", "不伤心了", "没那么难过", "没那么焦虑",
-    "不生气了", "没生气", "不烦了", "不纠结了", "不紧张了", "现在好多了", "好受多了",
+    "不生气了", "没生气", "不烦了", "不纠结了", "不紧张了",
+    "现在好多了", "好受多了", "现在已经没事了", "已经没事了", "现在没事了", "已经放下了",
 )
 
+# Explicit user emotional tone rules: ONLY clear, direct emotional expressions (no bare factual events).
 EMOTION_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("哀伤", ("去世了", "过世了", "不在了", "葬礼", "头七", "扫墓", "忌日", "哀伤", "悲痛")),
+    ("哀伤", ("哀伤", "悲痛", "悲伤", "痛哭", "心碎")),
     (
         "生气",
         (
@@ -108,6 +151,13 @@ EMOTION_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "踏实多了", "特别幸福", "好激动", "很欣慰",
         ),
     ),
+)
+
+# Generic setting / place / time nouns that must NOT by themselves mask a topic switch.
+GENERIC_SETTING_WORDS: tuple[str, ...] = (
+    "医院", "公司", "学校", "家里", "家中", "家里面", "小区", "附近", "门口",
+    "周末", "明天", "今天", "昨天", "下周", "上周", "上午", "下午", "晚上", "早上", "最近",
+    "杭州", "北京", "上海", "广州", "深圳", "南京", "成都", "武汉",
 )
 
 STOP_CHARS: frozenset[str] = frozenset(

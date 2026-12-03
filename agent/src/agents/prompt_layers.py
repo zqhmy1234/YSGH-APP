@@ -36,7 +36,7 @@ MAX_ENVIRONMENT_CHARS = 400
 MAX_INVARIANTS_CHARS = 500
 MAX_INVARIANTS_ADDRESS_LEN = 80
 MAX_INVARIANTS_ITEM_LEN = 120
-MAX_STATE_POINTER_CHARS = 360
+MAX_STATE_POINTER_CHARS = 600
 MAX_STATE_POINTER_TOPIC_LEN = 120
 MAX_STATE_POINTER_TONE_LEN = 64
 MAX_STATE_POINTER_ITEM_LEN = 80
@@ -277,25 +277,44 @@ def render_invariants_block(invariants: Any) -> str:
 
 
 def render_state_pointer_data(state_pointer: Any, *, limit: int = MAX_STATE_POINTER_DATA_CHARS) -> str:
-    """Render C-12 state pointer values (data authority); returns empty only when None."""
+    """Render C-12 state pointer values (data authority) with whole-item projection.
+
+    Matches backend ``project_state_pointer_fields`` identically: never slices an
+    unanswered item mid-sentence, keeping only complete items that fit within ``limit``
+    so user-visible state and model outbound state stay 1:1 aligned.
+    """
     if state_pointer is None:
         return ""
     sp = _as_mapping(state_pointer)
     topic = _one_line(sp.get("current_topic"), MAX_STATE_POINTER_TOPIC_LEN)
     tone = _one_line(sp.get("emotional_tone"), MAX_STATE_POINTER_TONE_LEN)
+    topic_body = topic if topic else "未知"
+    tone_body = tone if tone else "未知"
+    prefix = f"当前话题：{topic_body}\n情绪基调：{tone_body}\n尚未回应："
+    if len(prefix) + 1 > limit:
+        fitted_head = _fit_invariants_lines(
+            [("当前话题：", topic_body), ("情绪基调：", tone_body), ("尚未回应：", "无")],
+            limit,
+        )
+        return "\n".join(f"{label}{body}" for label, body in fitted_head)
+
+    remaining_budget = max(0, limit - len(prefix))
     raw_items = sp.get("unanswered_items") or ()
-    items = (
-        [text for item in raw_items[:5] if (text := _one_line(item, MAX_STATE_POINTER_ITEM_LEN))]
-        if isinstance(raw_items, (list, tuple))
-        else []
-    )
-    entries = [
-        ("当前话题：", topic if topic else "未知"),
-        ("情绪基调：", tone if tone else "未知"),
-        ("尚未回应：", "；".join(items) if items else "无"),
-    ]
-    fitted = _fit_invariants_lines(entries, limit)
-    return "\n".join(f"{label}{body}" for label, body in fitted)
+    fitted_items: list[str] = []
+    used = 0
+    if isinstance(raw_items, (list, tuple)):
+        for raw in raw_items:
+            item = _one_line(raw, MAX_STATE_POINTER_ITEM_LEN)
+            if not item:
+                continue
+            sep = 1 if fitted_items else 0
+            if used + sep + len(item) > remaining_budget:
+                break
+            fitted_items.append(item)
+            used += sep + len(item)
+            if len(fitted_items) >= 5:
+                break
+    return f"{prefix}{'；'.join(fitted_items) if fitted_items else '无'}"
 
 
 def render_state_pointer_block(state_pointer: Any) -> str:

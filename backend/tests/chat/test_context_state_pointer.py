@@ -17,10 +17,14 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from app.domain.chat.state_pointer import (
+    MAX_STATE_POINTER_DATA_CHARS,
+    MAX_STATE_POINTER_RENDER_CHARS,
+    STATE_POINTER_HEADER,
     StatePointerTurnInput,
     compute_next_state_pointer,
     empty_state_pointer,
     extract_explicit_emotional_tone,
+    project_state_pointer_fields,
 )
 from app.services.external.agent import AgentChatResult, AgentServiceError
 from sqlalchemy import text
@@ -121,6 +125,262 @@ def test_domain_emotion_negation_and_pure_greeting_stay_unknown():
     assert s.current_topic is None
     assert s.emotional_tone is None
     assert s.unanswered_items == ()
+
+
+def test_domain_third_person_past_and_wide_negation_never_label_user_emotion():
+    for text_case in (
+        "妈妈最近很担心复查结果，我想听她怎么说。",
+        "爷爷去年去世了，我在整理旧照片。",
+        "我不觉得自己焦虑。",
+        "我以前很焦虑，现在已经没事了。",
+    ):
+        snap = compute_next_state_pointer(
+            None,
+            StatePointerTurnInput(user_text=text_case, reply_text="好的，我在听。", turn_seq=1),
+            user_id="u1",
+            conversation_id="c1",
+        )
+        assert snap.emotional_tone is None, f"误标用户情绪: {text_case} -> {snap.emotional_tone}"
+
+    # 真实第一人称当前情绪与转折后的情绪仍应准确识别
+    tone_first, _ = extract_explicit_emotional_tone("我妈妈最近很担心复查结果，其实我自己现在也挺焦虑的。")
+    assert tone_first == "焦虑"
+    tone_contrast, _ = extract_explicit_emotional_tone("之前我不焦虑，但今天真的挺焦虑的。")
+    assert tone_contrast == "焦虑"
+
+
+def test_domain_ack_only_reply_retains_unanswered_questions():
+    s_ack = compute_next_state_pointer(
+        None,
+        StatePointerTurnInput(
+            user_text="请帮我查一下火车票还有没有？",
+            reply_text="我听见了。",
+            turn_seq=1,
+        ),
+        user_id="u1",
+        conversation_id="c1",
+    )
+    assert any("火车票" in item for item in s_ack.unanswered_items)
+
+    s_multi_ack = compute_next_state_pointer(
+        None,
+        StatePointerTurnInput(
+            user_text="请告诉我出发时间，再告诉我需要带哪些证件？",
+            reply_text="我听见了",
+            turn_seq=2,
+        ),
+        user_id="u1",
+        conversation_id="c1",
+    )
+    assert len(s_multi_ack.unanswered_items) == 2
+    assert any("出发时间" in item for item in s_multi_ack.unanswered_items)
+    assert any("证件" in item for item in s_multi_ack.unanswered_items)
+
+    s_partial = compute_next_state_pointer(
+        None,
+        StatePointerTurnInput(
+            user_text="请告诉我出发时间，再告诉我需要带哪些证件？",
+            reply_text="出发时间是明天早上八点。",
+            turn_seq=3,
+        ),
+        user_id="u1",
+        conversation_id="c1",
+    )
+    assert len(s_partial.unanswered_items) == 1
+    assert "证件" in s_partial.unanswered_items[0]
+
+    s_answered = compute_next_state_pointer(
+        s_ack,
+        StatePointerTurnInput(
+            user_text="火车票呢？",
+            reply_text="明天 G102 火车票还有二等座余票，可以在 12306 直接预订。",
+            turn_seq=4,
+        ),
+        user_id="u1",
+        conversation_id="c1",
+    )
+    assert s_answered.unanswered_items == ()
+
+
+def test_domain_shared_place_word_does_not_mask_topic_switch():
+    s1 = compute_next_state_pointer(
+        None,
+        StatePointerTurnInput(
+            user_text="今天在整理医院复查报告。",
+            reply_text="好的，整理完告诉我。",
+            turn_seq=1,
+        ),
+        user_id="u1",
+        conversation_id="c1",
+    )
+    assert s1.current_topic and "复查报告" in s1.current_topic
+
+    # 仅共享通用地点词「医院」，实际已切到停车费话题
+    s2 = compute_next_state_pointer(
+        s1,
+        StatePointerTurnInput(
+            user_text="医院停车每小时多少钱？",
+            reply_text="地面停车场每小时 8 元。",
+            turn_seq=2,
+        ),
+        user_id="u1",
+        conversation_id="c1",
+    )
+    assert s2.current_topic and "停车" in s2.current_topic
+    assert "复查报告" not in s2.current_topic
+
+    # 共享实质核心词「复查报告」仍判定为延续同一话题
+    s_same = compute_next_state_pointer(
+        s1,
+        StatePointerTurnInput(
+            user_text="这份复查报告里血常规偏高是什么意思？",
+            reply_text="血常规偏高常见于轻度炎症，复诊时可以给医生看。",
+            turn_seq=2,
+        ),
+        user_id="u1",
+        conversation_id="c1",
+    )
+    assert s_same.current_topic == s1.current_topic
+
+
+def test_whole_item_budget_projection_matches_between_public_state_and_model_payload(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.api.chat_dynamic import state_pointer_payload
+    from app.db.models import ChatMessage, ChatStatePointer
+    from app.db.session import SessionLocal
+    from app.infra.chat_state import DbChatStateAdapter
+
+    # 5 条完整问题在共享 600 字预算内全部整条保留
+    five_items = [
+        f"请帮我确认第{i}项旅行清单：出发时间、身份证件、常用药物和充电器是否都带齐了"
+        for i in range(1, 6)
+    ]
+    topic, tone, projected = project_state_pointer_fields("准备周末带妈妈去杭州旅行", None, five_items)
+    assert len(projected) == 5
+    assert list(projected) == five_items
+    rendered = f"{STATE_POINTER_HEADER}\n\n当前话题：{topic}\n情绪基调：未知\n尚未回应：{'；'.join(projected)}"
+    assert len(rendered) <= MAX_STATE_POINTER_RENDER_CHARS
+
+    # 极端超预算输入只保留完整条目，绝不在条目中间截断
+    extreme_topic = "这是一段非常非常长的当前话题描述用来挤压预算" * 6
+    extreme_tone = "焦虑紧张不安担忧" * 8
+    extreme_items = [f"极长待回应事项编号{i}：" + ("确认详细步骤" * 12) for i in range(1, 6)]
+    p_topic, p_tone, p_items = project_state_pointer_fields(extreme_topic, extreme_tone, extreme_items)
+    assert len(p_items) < 5
+    for idx, item in enumerate(p_items):
+        assert item == extreme_items[idx][:80], "不得在条目中间截断"
+    data_str = f"当前话题：{p_topic}\n情绪基调：{p_tone}\n尚未回应：{'；'.join(p_items)}"
+    assert len(data_str) <= MAX_STATE_POINTER_DATA_CHARS
+
+    # 落库后公开接口与模型出站载荷 100% 同构
+    uid, headers = auth_headers("c12_proj")
+    conv_id = str(uuid.uuid4())
+    db = SessionLocal()
+    try:
+        db.add(
+            ChatMessage(
+                user_id=uid,
+                conversation_id=conv_id,
+                role="user",
+                content="测试预算投影一致性",
+                kind="user",
+            )
+        )
+        db.add(
+            ChatStatePointer(
+                user_id=uid,
+                conversation_id=conv_id,
+                current_topic=extreme_topic[:120],
+                emotional_tone=extreme_tone[:64],
+                unanswered_items=extreme_items,
+                last_turn_seq=1,
+                version=1,
+            )
+        )
+        db.commit()
+
+        r_pub = client.get(f"/api/v1/chat/conversations/{conv_id}/state", headers=headers)
+        assert r_pub.status_code == 200, r_pub.text
+        pub = r_pub.json()["data"]
+        model_in = state_pointer_payload(DbChatStateAdapter(db).get(uid, conv_id))
+        assert pub["current_topic"] == model_in["current_topic"]
+        assert pub["emotional_tone"] == model_in["emotional_tone"]
+        assert pub["unanswered_items"] == model_in["unanswered_items"] == list(p_items)
+    finally:
+        db.rollback()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()
+
+
+def test_sequence_unavailable_does_not_break_sync_or_stream_chat(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.db.session import SessionLocal
+
+    uid, headers = auth_headers("c12_seq_down")
+
+    def _fake_sync(user_id: str, message: str, conversation_id: str, **kw) -> AgentChatResult:
+        msg = "正常回复，不受序列异常影响。"
+        return AgentChatResult(text=msg, latency_ms=20, raw={"reply": msg})
+
+    def _fake_stream(user_id: str, message: str, conversation_id: str, **kw):
+        yield ("status", {"stage": "accepted"})
+        yield ("delta", "流式正常回复。")
+        yield ("done", {"reply": "流式正常回复。", "latency_ms": 20})
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", _fake_sync)
+    monkeypatch.setattr("app.api.chat.stream_agent_chat", _fake_stream)
+
+    db = SessionLocal()
+    renamed = False
+    try:
+        db.execute(text("ALTER SEQUENCE chat_state_turn_seq RENAME TO chat_state_turn_seq_disabled_test"))
+        db.commit()
+        renamed = True
+
+        # 序列不可用时，普通同步与流式聊天都必须返回 200 并正常入库
+        r_sync = client.post(
+            "/api/v1/chat/messages",
+            json={"content": "这条普通聊天应该还能回复。"},
+            headers=headers,
+        )
+        assert r_sync.status_code == 200, r_sync.text
+        conv_id = r_sync.json()["data"]["conversation_id"]
+        assert r_sync.json()["data"]["reply"]["text"] == "正常回复，不受序列异常影响。"
+
+        r_stream = client.post(
+            "/api/v1/chat/messages/stream",
+            json={"conversation_id": conv_id, "content": "流式聊天也应该正常回复。"},
+            headers=headers,
+        )
+        assert r_stream.status_code == 200, r_stream.text
+        done_events = [p for ev, p in _parse_sse(r_stream.text) if ev == "done"]
+        assert len(done_events) == 1
+        assert done_events[0]["reply"]["text"] == "流式正常回复。"
+
+        # 恢复序列后状态指针恢复正常写入
+        db.execute(text("ALTER SEQUENCE chat_state_turn_seq_disabled_test RENAME TO chat_state_turn_seq"))
+        db.commit()
+        renamed = False
+
+        r_after = client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "周末去公园散步"},
+            headers=headers,
+        )
+        assert r_after.status_code == 200, r_after.text
+        assert r_after.json()["data"]["state_pointer"]["source"] == "conversation"
+        assert "公园" in (r_after.json()["data"]["state_pointer"]["current_topic"] or "")
+    finally:
+        db.rollback()
+        if renamed:
+            db.execute(text("ALTER SEQUENCE chat_state_turn_seq_disabled_test RENAME TO chat_state_turn_seq"))
+            db.commit()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()
 
 
 # ── 2. 鉴权 / 旧账号 / 缺状态 / 隔离 ────────────────────────────────────────
