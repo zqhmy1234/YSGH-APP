@@ -183,19 +183,31 @@
 		return '用户待办'
 	}
 
-	function applyView(v: CommitmentStateView): void {
-		agreements.value = v.agreements.slice(0)
+	function applyItemsView(v: CommitmentStateView): void {
 		standingPromises.value = v.standingPromises.slice(0)
-		statusNote.value = v.statusNote
 		userTodos.value = v.userTodos.slice(0)
 		assistantFollowups.value = v.assistantFollowups.slice(0)
 		pendingOutcomes.value = v.pendingOutcomes.slice(0)
+	}
+
+	function applyView(v: CommitmentStateView): void {
+		agreements.value = v.agreements.slice(0)
+		statusNote.value = v.statusNote
+		applyItemsView(v)
 	}
 
 	function reload(): void {
 		fetchCommitments().then((v: CommitmentStateView | null) => {
 			if (v != null) {
 				applyView(v)
+			}
+		})
+	}
+
+	function reloadItems(): void {
+		fetchCommitments().then((v: CommitmentStateView | null) => {
+			if (v != null) {
+				applyItemsView(v)
 			}
 		})
 	}
@@ -264,7 +276,7 @@
 			updateCommitmentItem(editingId.value, payload).then((ok: boolean) => {
 				if (!ok) return
 				cancelEditItem()
-				reload()
+				reloadItems()
 				uni.showToast({ title: '已更正', icon: 'success' })
 			})
 			return
@@ -272,7 +284,7 @@
 		createCommitmentItem(itemKind.value, summary, itemTarget.value, itemDueDate.value).then((ok: boolean) => {
 			if (!ok) return
 			cancelEditItem()
-			reload()
+			reloadItems()
 			uni.showToast({ title: '已添加', icon: 'success' })
 		})
 	}
@@ -287,7 +299,7 @@
 			if (editingId.value == itemId) {
 				cancelEditItem()
 			}
-			reload()
+			reloadItems()
 			uni.showToast({ title: status == 'completed' ? '已完成' : '已取消', icon: 'success' })
 		})
 	}

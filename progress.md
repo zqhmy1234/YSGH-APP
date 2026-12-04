@@ -1182,3 +1182,12 @@ ShareSheet（须真机验"保存到相册"）。
 - 客户端新增 `client/pages/commitments/commitments.uvue`（「我们的约定」）、`client/utils/commitments_api.uts` 与 `client/utils/contract.uts` 路径常量，在 AI 对话顶条 `ChatStateStrip.uvue` 与 `pages/settings/settings.uvue` 提供双入口，并在 `session_reset.uts` 登出/切号时清理本地缓存。
 - 隔离 PostgreSQL 迁移验证通过：唯一 head `c09a1b2c3d4e`，空库 `scripts/init_db.py` + `alembic check` 零漂移，从 `c10b2c3d4e5f` 升级保留既有钩子行（`user_edited=False, version=1`），降级再升级幂等且 `alembic check` 通过。
 - 隔离 PostgreSQL 后端定向回归 97 项全过（C-09/C-10/C-12/C-11/同步与流式聊天/导入边界），离线 Agent Prompt 层 34 项全过，Ruff 检查 0 错。客户端 HBuilderX 编译与真机验收、依赖 `langchain_core` 的 Agent 运行时测试及真实模型跨天遵循待隔离环境补测。
+
+## 2026-12-04 · C-09 集成合并与审核返修（1 P1 + 3 P2）
+
+- 将 `codex/context-c09`（`c02cda3f`）合并至 `codex/context-engineering`（`729ff16e`，仅解 `STATE.md` / `feature_list.json` / `progress.md` 文档冲突），随后单列纯返修提交修复全部 4 项审核意见：
+  1. **[P1] 迟到旧回合重建已更正事项**（`backend/app/infra/unfinished_hooks.py`）：在既有 `previous_dedupe_keys`（`ARRAY(String(128))`，无需新迁移）内记录 `v1|<target>|<summary>|<due_date>` 更正前特征（上限 119 字符）并兼容旧未哈希键；`_blocked_candidate` 通过 `_matches_prior_features` 按更正前特征比对迟到回合，拦截省略日期与措辞变化的同义描述，同时保留独立事项、未来新预约及更正后新回合。
+  2. **[P2] 更新事项清空未保存草稿**（`client/pages/commitments/commitments.uvue`）：拆分 `applyItemsView` 与 `reloadItems`，新增/更正/关闭事项回调仅刷新事项列表，不覆盖用户未保存的 `agreements`、`statusNote` 与输入中草稿。
+  3. **[P2] 超长约定返回 500**（`backend/app/schemas/chat.py`、`docs/openapi.json`）：为 `CommitmentStateUpdateIn`/`CommitmentStatePatchIn` 的 `agreements` 元素增加 `StringConstraints(max_length=80)`，81 字约定在 FastAPI 请求层返回 422，并重导 `docs/openapi.json` 声明 `maxLength: 80`。
+  4. **[P2] 计数 > 500 阻断 Agent 请求**（`agent/src/chat_service.py`）：移除 `CommitmentStateInjection` 三个计数上的 `le=500` 上限（保留 `ge=0`），与后端实际未完成条数契约统一。
+- 验证：隔离临时 PostgreSQL 上 `alembic upgrade head`（唯一 head `c09a1b2c3d4e`）、`alembic check` 零漂移、后端定向回归 101 项全过（新增 P1 并发迟到回合 + 单测、81 字 422 与 OpenAPI 断言、>500 计数边界）；离线 Agent 35 项（含 `test_context_commitment_state.py` 2 项 + `test_prompt_dynamic_blocks.py`/`test_prompt_layers_v2.py` 非 LangChain 33 项）通过；客户端草稿保留静态核验通过；`ruff check` 0 错。客户端 HBuilderX 编译与 2 项依赖 LangChain 的 Agent 用例因环境缺组件仍待隔离环境补测。

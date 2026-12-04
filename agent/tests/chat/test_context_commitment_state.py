@@ -99,3 +99,66 @@ def test_commitment_state_prompt_block_budget_dedup_and_no_leak() -> None:
     )
     assert UNFINISHED_HOOKS_HEADER not in closed_prompt
     assert "当前无未完成事项" in closed_prompt
+
+
+def _assert_commitment_count_schema_without_langchain() -> None:
+    """Verify CommitmentStateInjection count Field constraints directly from AST when langchain_core is absent."""
+    import ast
+    from pathlib import Path
+
+    src_path = Path(__file__).resolve().parents[2] / "src" / "chat_service.py"
+    tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
+    cls_node = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "CommitmentStateInjection"
+    )
+    count_fields = {"user_todo_count", "assistant_followup_count", "pending_outcome_count"}
+    seen: set[str] = set()
+    for stmt in cls_node.body:
+        if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
+            continue
+        name = stmt.target.id
+        if name not in count_fields:
+            continue
+        seen.add(name)
+        assert isinstance(stmt.value, ast.Call), f"{name} must use Field(...)"
+        kw = {k.arg: k.value for k in stmt.value.keywords if k.arg is not None}
+        assert "ge" in kw and isinstance(kw["ge"], ast.Constant) and kw["ge"].value == 0
+        assert "le" not in kw, f"{name} must not cap counts at 500 or block large ledgers"
+    assert seen == count_fields
+
+
+def test_commitment_state_counts_above_500_accepted_and_within_budget() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    try:
+        from chat_service import CommitmentStateInjection
+    except ModuleNotFoundError:
+        _assert_commitment_count_schema_without_langchain()
+        CommitmentStateInjection = None
+
+    for count in (0, 500, 501, 5000):
+        payload = {
+            "agreements": ["每周日晚上一起复盘这一周"],
+            "status_note": "高计数边界测试",
+            "user_todo_count": count,
+            "assistant_followup_count": count,
+            "pending_outcome_count": count,
+        }
+        if CommitmentStateInjection is not None:
+            model = CommitmentStateInjection(**payload)
+            assert model.user_todo_count == count
+            assert model.assistant_followup_count == count
+            assert model.pending_outcome_count == count
+            payload = model.model_dump()
+
+        block = render_commitment_state_block(payload)
+        assert len(block) <= MAX_COMMITMENT_STATE_CHARS
+        if count > 0:
+            assert f"用户待办 {count} 项" in block
+
+    if CommitmentStateInjection is not None:
+        with pytest.raises(ValidationError):
+            CommitmentStateInjection(user_todo_count=-1)

@@ -310,9 +310,9 @@ class CommitmentStateInjection(BaseModel):
 
     agreements: list[str] = Field(default_factory=list, max_length=12)
     status_note: str | None = Field(None, max_length=120)
-    user_todo_count: int = Field(0, ge=0, le=500)
-    assistant_followup_count: int = Field(0, ge=0, le=500)
-    pending_outcome_count: int = Field(0, ge=0, le=500)
+    user_todo_count: int = Field(0, ge=0)
+    assistant_followup_count: int = Field(0, ge=0)
+    pending_outcome_count: int = Field(0, ge=0)
 
 
 class UnfinishedHookItemInjection(BaseModel):

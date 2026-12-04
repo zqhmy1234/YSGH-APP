@@ -9,9 +9,9 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 # 契约枚举（客户端 TabAi 的渲染分支依据）
 ReplyKind = Literal["bubble", "plain", "cards", "confirm", "typing", "plain+chips"]
@@ -216,12 +216,15 @@ class CommitmentStateOut(BaseModel):
     budget: CommitmentBudgetOut = Field(default_factory=CommitmentBudgetOut)
 
 
+CommitmentAgreementStr = Annotated[str, StringConstraints(max_length=80)]
+
+
 class CommitmentStateUpdateIn(BaseModel):
     """整体保存用户的双方约定与当前状态说明（PUT）。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    agreements: list[str] = Field(default_factory=list, max_length=12)
+    agreements: list[CommitmentAgreementStr] = Field(default_factory=list, max_length=12)
     status_note: str | None = Field(None, max_length=120)
 
 
@@ -230,7 +233,7 @@ class CommitmentStatePatchIn(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    agreements: list[str] | None = Field(default=None, max_length=12)
+    agreements: list[CommitmentAgreementStr] | None = Field(default=None, max_length=12)
     status_note: str | None = Field(default=None, max_length=120)
 
 

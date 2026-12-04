@@ -579,3 +579,303 @@ def test_user_correction_beats_stale_auto_write_and_two_users_isolated_and_purge
         cleanup_user(db, uid_b)
         db.commit()
         db.close()
+
+
+# ── 5. 返修回归：迟到无日期/改写措辞回合、81 字超长约定 422、>500 计数边界 ────
+
+
+def test_stale_undated_and_paraphrased_turn_cannot_resurrect_corrected_closed_hook(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.db.session import SessionLocal
+    from app.main import app
+    from fastapi.testclient import TestClient
+
+    uid, headers = auth_headers("c09_stale_p1")
+
+    pause_a = threading.Event()
+    pause_b = threading.Event()
+    release_all = threading.Event()
+    call_num = {"n": 0}
+    lock = threading.Lock()
+
+    def _controlled_agent(user_id: str, message: str, conversation_id: str, **kw) -> AgentChatResult:
+        with lock:
+            call_num["n"] += 1
+            idx = call_num["n"]
+        if idx == 2:
+            pause_a.set()
+            assert release_all.wait(timeout=10), "timed out waiting for release_all (turn A)"
+            return AgentChatResult(text="好的，我记着带阿姨去医院做复查，也记着给老爸寄降压药。", latency_ms=20, raw={})
+        if idx == 3:
+            pause_b.set()
+            assert release_all.wait(timeout=10), "timed out waiting for release_all (turn B)"
+            return AgentChatResult(text="好，我记着陪阿姨复查。", latency_ms=20, raw={})
+        if "下周三" in message:
+            return AgentChatResult(text="好，下周三提醒你陪阿姨去医院复查。", latency_ms=20, raw={})
+        if "下个月" in message:
+            return AgentChatResult(text="好，下个月15号提醒你陪阿姨去医院复查。", latency_ms=20, raw={})
+        return AgentChatResult(text="收到。", latency_ms=20, raw={})
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", _controlled_agent)
+
+    db = SessionLocal()
+    try:
+        # 1) 初始入账：带日期的复查事项
+        r1 = client.post(
+            "/api/v1/chat/messages",
+            json={"content": "下周三提醒我陪阿姨去医院复查"},
+            headers=headers,
+        )
+        assert r1.status_code == 200, r1.text
+        conv_id = r1.json()["data"]["conversation_id"]
+        initial = client.get("/api/v1/chat/commitments", headers=headers).json()["data"]
+        assert len(initial["assistant_followups"]) == 1
+        hook_id = initial["assistant_followups"][0]["id"]
+        assert initial["assistant_followups"][0]["due_date"] is not None
+
+        # 2) 在更正前进入两个迟到回合：省略日期 + 措辞变化（并顺带一条无关事项验证不误拦）
+        def _send_turn(text: str) -> int:
+            with TestClient(app) as tc:
+                resp = tc.post(
+                    "/api/v1/chat/messages",
+                    json={"conversation_id": conv_id, "content": text},
+                    headers=headers,
+                )
+                return resp.status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_a = pool.submit(_send_turn, "提醒我带阿姨去医院做复查，另外我打算给老爸寄降压药")
+            assert pause_a.wait(timeout=10), "stale turn A did not pause"
+            fut_b = pool.submit(_send_turn, "记得提醒我陪阿姨复查")
+            assert pause_b.wait(timeout=10), "stale turn B did not pause"
+
+            # 3) 用户把该事项彻底改写内容/对象/日期并标为已完成
+            r_fix = client.patch(
+                f"/api/v1/chat/commitments/items/{hook_id}",
+                json={
+                    "summary": "带张阿姨心内科随访",
+                    "target": "张阿姨",
+                    "due_date": "2026-12-10",
+                    "status": "completed",
+                    "close_reason": "已提前完成随访",
+                },
+                headers=headers,
+            )
+            assert r_fix.status_code == 200, r_fix.text
+
+            # 4) 放行更正前进入的两个旧回合
+            release_all.set()
+            assert fut_a.result(timeout=10) == 200
+            assert fut_b.result(timeout=10) == 200
+
+        after = client.get("/api/v1/chat/commitments", headers=headers).json()["data"]
+        assert after["assistant_followups"] == [], f"迟到旧回合不得重建已更正并关闭的复查事项: {after}"
+        assert after["pending_outcomes"] == []
+        # 同一旧回合中的无关独立事项应保留
+        assert len(after["user_todos"]) == 1
+        assert "降压药" in after["user_todos"][0]["summary"]
+
+        # 5) 更正关闭之后的新回合明确提出新预约，仍可正常入账
+        r_new = client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "下个月15号提醒我陪阿姨去医院复查"},
+            headers=headers,
+        )
+        assert r_new.status_code == 200, r_new.text
+        after_new = client.get("/api/v1/chat/commitments", headers=headers).json()["data"]
+        assert len(after_new["assistant_followups"]) == 1
+    finally:
+        db.rollback()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()
+
+
+def test_overlong_agreement_returns_422_and_openapi_declares_limit(client, auth_headers, cleanup_user):
+    from app.db.session import SessionLocal
+    from app.main import app
+
+    uid, headers = auth_headers("c09_len422")
+    db = SessionLocal()
+    try:
+        too_long = "约" * 81
+        exact_limit = "约" * 80
+
+        r_put_err = client.put("/api/v1/chat/commitments", json={"agreements": [too_long]}, headers=headers)
+        assert r_put_err.status_code == 422, r_put_err.text
+
+        r_patch_err = client.patch("/api/v1/chat/commitments", json={"agreements": [too_long]}, headers=headers)
+        assert r_patch_err.status_code == 422, r_patch_err.text
+
+        r_put_ok = client.put("/api/v1/chat/commitments", json={"agreements": [exact_limit]}, headers=headers)
+        assert r_put_ok.status_code == 200, r_put_ok.text
+        assert r_put_ok.json()["data"]["agreements"] == [exact_limit]
+
+        r_patch_ok = client.patch("/api/v1/chat/commitments", json={"agreements": [exact_limit]}, headers=headers)
+        assert r_patch_ok.status_code == 200, r_patch_ok.text
+
+        schemas = app.openapi()["components"]["schemas"]
+        put_items = schemas["CommitmentStateUpdateIn"]["properties"]["agreements"]["items"]
+        assert put_items.get("maxLength") == 80
+        patch_any_of = schemas["CommitmentStatePatchIn"]["properties"]["agreements"]["anyOf"]
+        patch_array = next(s for s in patch_any_of if s.get("type") == "array")
+        assert patch_array["items"].get("maxLength") == 80
+    finally:
+        db.rollback()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()
+
+
+def test_commitment_counts_above_500_stay_within_budget_and_preserve_exact_counts():
+    from app.api.chat_dynamic import commitment_state_payload
+
+    open_hooks = [
+        UnfinishedHookItem(
+            id=f"u-{i}",
+            user_id="u",
+            kind="user_todo",
+            owner="user",
+            status="open",
+            summary=f"事项{i}",
+            dedupe_key=f"k-u-{i}",
+            evidence_source="user",
+            evidence_text=f"事项{i}",
+        )
+        for i in range(501)
+    ]
+    payload = commitment_state_payload(None, open_hooks)
+    assert payload["user_todo_count"] == 501
+    assert payload["assistant_followup_count"] == 0
+    assert payload["pending_outcome_count"] == 0
+
+    block = render_commitment_state_block(payload)
+    assert len(block) <= MAX_COMMITMENT_STATE_CHARS
+    assert "用户待办 501 项" in block
+
+
+def test_prior_feature_blocking_handles_omitted_date_paraphrase_and_distinct_items():
+    from datetime import UTC
+
+    from app.db.models import ChatUnfinishedHook
+    from app.domain.chat.unfinished_hooks import HookCandidate, HookTurnInput, build_hook_dedupe_key
+    from app.infra.unfinished_hooks import _blocked_candidate, _remember_snapshot
+
+    edit_time = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+    stale_turn = HookTurnInput(
+        user_text="记得提醒我带阿姨去医院做复查",
+        reply_text="好的，我记着。",
+        reference_date=date(2026, 12, 4),
+        turn_seq=2,
+        turn_at=datetime(2026, 12, 4, 11, 59, tzinfo=UTC),
+    )
+    newer_turn = HookTurnInput(
+        user_text="下个月陪阿姨去医院复查",
+        reply_text="好的，我记着。",
+        reference_date=date(2026, 12, 5),
+        turn_seq=5,
+        turn_at=datetime(2026, 12, 5, 9, 0, tzinfo=UTC),
+    )
+
+    orig_due = date(2026, 12, 9)
+    orig_key = build_hook_dedupe_key("陪阿姨去医院复查", "阿姨", orig_due)
+    row = ChatUnfinishedHook(
+        id=str(uuid.uuid4()),
+        user_id=str(uuid.uuid4()),
+        kind="assistant_followup",
+        owner="assistant",
+        status="completed",
+        summary="带张阿姨心内科随访",
+        target="张阿姨",
+        due_date=date(2026, 12, 10),
+        dedupe_key=build_hook_dedupe_key("带张阿姨心内科随访", "张阿姨", date(2026, 12, 10)),
+        evidence_source="user",
+        evidence_text="用户更正：带张阿姨心内科随访",
+        previous_due_dates=[orig_due],
+        previous_dedupe_keys=[],
+        match_only=False,
+        user_edited=True,
+        last_turn_at=edit_time,
+        closed_at=edit_time,
+        updated_at=edit_time,
+    )
+    _remember_snapshot(row, summary="陪阿姨去医院复查", target="阿姨", due_date=orig_due, dedupe_key=orig_key)
+
+    # 1) 省略日期 + 措辞变化：必须拦截
+    undated_paraphrase = HookCandidate(
+        kind="assistant_followup",
+        owner="assistant",
+        summary="带阿姨去医院做复查",
+        target="阿姨",
+        due_date=None,
+        dedupe_key=build_hook_dedupe_key("带阿姨去医院做复查", "阿姨", None),
+        evidence_source="user",
+        evidence_text="记得提醒我带阿姨去医院做复查",
+    )
+    assert _blocked_candidate(row, undated_paraphrase, stale_turn) is True
+
+    # 2) 省略日期 + 简短同义表达：必须拦截
+    undated_short = HookCandidate(
+        kind="assistant_followup",
+        owner="assistant",
+        summary="陪阿姨复查",
+        target="阿姨",
+        due_date=None,
+        dedupe_key=build_hook_dedupe_key("陪阿姨复查", "阿姨", None),
+        evidence_source="user",
+        evidence_text="记得提醒我陪阿姨复查",
+    )
+    assert _blocked_candidate(row, undated_short, stale_turn) is True
+
+    # 3) 同一旧回合里的无关事项：不得误拦
+    unrelated = HookCandidate(
+        kind="user_todo",
+        owner="user",
+        summary="给老爸寄降压药",
+        target="老爸",
+        due_date=None,
+        dedupe_key=build_hook_dedupe_key("给老爸寄降压药", "老爸", None),
+        evidence_source="user",
+        evidence_text="我打算给老爸寄降压药",
+    )
+    assert _blocked_candidate(row, unrelated, stale_turn) is False
+
+    # 4) 明确不同未来日期的新预约：不得误拦
+    distinct_future = HookCandidate(
+        kind="assistant_followup",
+        owner="assistant",
+        summary="陪阿姨去医院复查",
+        target="阿姨",
+        due_date=date(2026, 12, 23),
+        dedupe_key=build_hook_dedupe_key("陪阿姨去医院复查", "阿姨", date(2026, 12, 23)),
+        evidence_source="user",
+        evidence_text="12月23日陪阿姨去医院复查",
+    )
+    assert _blocked_candidate(row, distinct_future, stale_turn) is False
+
+    # 5) 更正之后进入的新回合：允许重新入账
+    assert _blocked_candidate(row, undated_paraphrase, newer_turn) is False
+
+    # 6) 兼容旧行（仅有未哈希 previous_dedupe_keys 无 v1 条目）：省略日期仍拦截
+    legacy_row = ChatUnfinishedHook(
+        id=str(uuid.uuid4()),
+        user_id=str(uuid.uuid4()),
+        kind="assistant_followup",
+        owner="assistant",
+        status="completed",
+        summary="带张阿姨心内科随访",
+        target="张阿姨",
+        due_date=date(2026, 12, 10),
+        dedupe_key=build_hook_dedupe_key("带张阿姨心内科随访", "张阿姨", date(2026, 12, 10)),
+        evidence_source="user",
+        evidence_text="用户更正：带张阿姨心内科随访",
+        previous_due_dates=[orig_due],
+        previous_dedupe_keys=[orig_key],
+        match_only=False,
+        user_edited=True,
+        last_turn_at=edit_time,
+        closed_at=edit_time,
+        updated_at=edit_time,
+    )
+    assert _blocked_candidate(legacy_row, undated_paraphrase, stale_turn) is True
