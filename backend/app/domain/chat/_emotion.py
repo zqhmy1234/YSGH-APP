@@ -13,9 +13,14 @@ from typing import Literal
 
 from app.domain.chat import _lexicons as lex
 
-_ASCII_NAME_RE = re.compile(r"\b[A-Za-z]{2,}\b")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?；;\n])")
 _COMMA_SPLIT_RE = re.compile(r"[，,]+")
+_UNQUOTED_REPORT_RE = re.compile(
+    r"(?:发(?:来|了)?(?:消息|短信|微信)说|转述|告诉我|回复说|转告我|提到|表示|写道|"
+    r"说(?=[，,：:\s]|我|自己))(?![，,：:\s]*\ufffc)"
+)
+_SELF_ACTIVITY_RE = re.compile(r"(?:刚|正在|在)?(?:换工作|找工作|加班|赶工|熬夜|备考|通勤)")
+_NEGATION_RE = re.compile("|".join(lex.NEGATION_PHRASES))
 _INHERENT_PREFIXES = ("好", "很", "太", "真", "挺", "特别", "非常")
 _AFFECTIVE_AFTER_PREFIXES = ("死了", "坏了", "极了", "透了", "得不行", "得很")
 
@@ -73,7 +78,15 @@ def _last_subject_kind(prefix: str) -> Literal["first", "third", "none"]:
 def _clause_negates_at(prefix: str) -> bool:
     """True if a negation phrase in ``prefix`` applies to the emotion keyword (no contrast after)."""
     window = _after_last_contrast(prefix[-14:])
-    return any(neg in window for neg in lex.NEGATION_PHRASES)
+    return bool(_NEGATION_RE.search(window))
+
+
+def _has_user_subject(prefix: str) -> bool:
+    return _last_subject_kind(prefix) == "first" or bool(lex.SELF_REPORT_ADVERB_ONLY_RE.fullmatch(prefix.strip()))
+
+
+def _is_user_clearance(clause: str) -> bool:
+    return any(_has_user_subject(clause.split(cue, maxsplit=1)[0]) for cue in lex.EMOTION_CLEAR_CUES if cue in clause)
 
 
 def _clause_is_past_or_hypothetical(prefix: str) -> bool:
@@ -84,10 +97,6 @@ def _clause_is_past_or_hypothetical(prefix: str) -> bool:
         return False
     last_present = max((prefix.rfind(cue) for cue in lex.PRESENT_ANCHOR_CUES), default=-1)
     return last_present <= last_past
-
-
-def _inside_quotes(clause: str, start: int, end: int) -> bool:
-    return any(m.start() < start and end < m.end() for m in lex.QUOTED_SPAN_RE.finditer(clause))
 
 
 def _is_metalinguistic_usage(
@@ -132,38 +141,25 @@ def _is_implicit_user_self_report(
     eff_prefix: str,
     kw: str,
     after: str,
-    carried_first_person: bool,
 ) -> bool:
     if after.startswith(("我了", "我", "得我")) and kw in lex.CAUSATIVE_EMOTION_KEYWORDS:
         return True
     if not _has_affective_signal(eff_prefix, kw, after):
         return False
 
-    trimmed = eff_prefix.strip()
-    # 1) Pure adverbial/affective self-expression (e.g. "好焦虑", "但今天真的挺焦虑的", "好疲惫").
-    if lex.SELF_REPORT_ADVERB_ONLY_RE.match(trimmed):
+    prefix = eff_prefix.strip()
+    if lex.SELF_REPORT_ADVERB_ONLY_RE.fullmatch(prefix):
         return True
-
-    # 2) Any unknown leading subject before a temporal marker (e.g. "林志远今天很焦虑") is non-user.
-    temp_m = lex.SELF_REPORT_TEMPORAL_RE.search(trimmed)
-    if temp_m is not None:
-        before_temp = trimmed[: temp_m.start()].strip()
-        if before_temp and not lex.SELF_REPORT_ADVERB_ONLY_RE.match(before_temp):
-            return False
-
-    # 3) Without an explicit "我", require either an active 1st-person subject from the
-    #    same sentence OR a present/habitual time-anchored self-activity clause
-    #    (e.g. "最近换工作好焦虑", "天天加班好焦虑"), never a bare non-user subject.
-    if not carried_first_person and not lex.SELF_REPORT_TIME_START_RE.match(trimmed):
-        return False
-    if _ASCII_NAME_RE.search(trimmed):
-        return False
-    return True
+    # Match the whole predicate prefix so an unknown subject cannot hide after a time anchor.
+    time_anchor = lex.SELF_REPORT_TIME_START_RE.match(prefix)
+    return time_anchor is not None and bool(
+        lex.SELF_REPORT_ADVERB_ONLY_RE.fullmatch(_SELF_ACTIVITY_RE.sub("", prefix[time_anchor.end():], count=1))
+    )
 
 
 def extract_explicit_emotional_tone(user_text: str) -> tuple[str | None, bool]:
     """Extract user emotional tone ONLY from explicit, non-negated, present-tense user self-report."""
-    text = " ".join((user_text or "").split()).strip()
+    text = " ".join(lex.QUOTED_SPAN_RE.sub("\ufffc", user_text or "").split()).strip()
     if not text:
         return None, False
 
@@ -171,14 +167,13 @@ def extract_explicit_emotional_tone(user_text: str) -> tuple[str | None, bool]:
     found_tone: str | None = None
 
     for sentence in (s.strip() for s in _SENTENCE_SPLIT_RE.split(text) if s.strip()):
-        carried_first_person = False
-        for clause in (c.strip() for c in _COMMA_SPLIT_RE.split(sentence) if c.strip()):
-            clause_subj = _last_subject_kind(clause)
-            if clause_subj != "third" and any(cue in clause for cue in lex.EMOTION_CLEAR_CUES):
+        # The following clauses of an unquoted report may use the reported speaker's “我”.
+        author_text = _UNQUOTED_REPORT_RE.split(sentence, maxsplit=1)[0]
+        for raw_clause in _COMMA_SPLIT_RE.split(author_text):
+            clause = _after_last_contrast(raw_clause.strip())
+            if _is_user_clearance(clause):
                 cleared = True
                 found_tone = None
-                if clause_subj == "first":
-                    carried_first_person = True
                 continue
 
             for label, keywords in lex.EMOTION_RULES:
@@ -194,13 +189,11 @@ def extract_explicit_emotional_tone(user_text: str) -> tuple[str | None, bool]:
                             subj_match[2] if subj_match is not None else "none"
                         )
 
-                        if _inside_quotes(clause, idx, end) or _is_metalinguistic_usage(
-                            clause, eff_prefix, after, subj_kind
-                        ):
+                        if _is_metalinguistic_usage(clause, eff_prefix, after, subj_kind):
                             start = end
                             continue
                         if _clause_negates_at(prefix):
-                            if subj_kind != "third":
+                            if subj_kind == "first" or _has_user_subject(_NEGATION_RE.split(eff_prefix, maxsplit=1)[0]):
                                 cleared = True
                             start = end
                             continue
@@ -220,9 +213,7 @@ def extract_explicit_emotional_tone(user_text: str) -> tuple[str | None, bool]:
                                 start = end
                                 continue
                         else:
-                            if not _is_implicit_user_self_report(
-                                eff_prefix, kw, after, carried_first_person
-                            ):
+                            if not _is_implicit_user_self_report(eff_prefix, kw, after):
                                 start = end
                                 continue
 
@@ -232,11 +223,6 @@ def extract_explicit_emotional_tone(user_text: str) -> tuple[str | None, bool]:
                         break
                 if matched_here:
                     break
-
-            if clause_subj == "first":
-                carried_first_person = True
-            elif clause_subj == "third":
-                carried_first_person = False
 
     return found_tone, cleared
 

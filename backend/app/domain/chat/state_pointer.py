@@ -192,21 +192,6 @@ def _is_backchannel(text: str) -> bool:
     return False
 
 
-def _is_ack_only_reply(reply_text: str) -> bool:
-    """True when the assistant only acknowledged listening without answering substance."""
-    raw = " ".join((reply_text or "").split()).strip()
-    if not raw:
-        return True
-    clauses = [
-        lex.TRAILING_PUNCT_RE.sub("", c).strip()
-        for c in lex.EMOTION_CLAUSE_SPLIT_RE.split(raw)
-        if lex.TRAILING_PUNCT_RE.sub("", c).strip()
-    ]
-    if not clauses:
-        return True
-    return all(c in lex.ACK_ONLY_CLAUSES or c in lex.BACKCHANNEL_EXACT for c in clauses)
-
-
 def _strip_switch_prefix(text: str) -> tuple[bool, str]:
     raw = " ".join((text or "").split()).strip()
     clauses = [c.strip() for c in lex.CLAUSE_SPLIT_RE.split(raw) if c.strip()]
@@ -351,14 +336,14 @@ def _non_question_declarative_clauses(reply_text: str) -> list[str]:
     """Return non-question, non-deferral clauses from ``reply_text`` (before stripping ack)."""
     clauses: list[str] = []
     for seg in (s.strip() for s in re.split(r"(?<=[。！？!?；;\n])", reply_text or "") if s.strip()):
-        if lex.QUESTION_END_RE.search(seg) or _reply_is_deferral(seg):
+        if lex.QUESTION_END_RE.search(seg):
             continue
         stripped_seg = lex.TRAILING_PUNCT_RE.sub("", seg).strip()
-        if lex.REPLY_ECHO_QUESTION_RE.match(stripped_seg) and stripped_seg.endswith(("吗", "呢")):
+        if lex.REPLY_ECHO_QUESTION_RE.match(stripped_seg):
             continue
         for sub in lex.SUBCLAUSE_SPLIT_RE.split(seg):
             cleaned = lex.TRAILING_PUNCT_RE.sub("", sub).strip()
-            if cleaned and not _reply_is_deferral(cleaned):
+            if cleaned and not lex.ANSWER_UNCERTAINTY_RE.search(cleaned) and not _reply_is_deferral(cleaned):
                 clauses.append(cleaned)
     return clauses
 
@@ -367,54 +352,56 @@ def _extract_substantive_answer_clauses(reply_text: str) -> list[str]:
     return [c for c in _non_question_declarative_clauses(reply_text) if not _is_ack_or_meta_clause(c)]
 
 
-def _polar_answer_matches(question: str, reply_text: str, answer_clauses: list[str]) -> bool:
-    """True when ``reply_text`` directly answers a polar (A-not-A / yes-no) question."""
-    if _reply_is_deferral(reply_text) or _is_ack_only_reply(reply_text):
+def _polar_answer_matches(
+    question: str, cue: str, clause: str, exact_answers: frozenset[str], *, allow_bare: bool
+) -> bool:
+    answer = lex.TRAILING_PARTICLES_RE.sub("", clause).strip()
+    if answer in exact_answers:
+        return allow_bare
+    if cue in clause:
+        return False  # The question was repeated without supplying an answer.
+    before, after = question.split(cue, maxsplit=1)
+    anchor = lex.ANSWER_REQUEST_PREFIX_RE.sub("", before).strip() or after.strip()
+    if not anchor or anchor not in answer:
         return False
-    if any(cue in question for cue in lex.POLAR_AVAILABILITY_QUESTION_CUES):
-        if not answer_clauses:
-            return False
-        joined = " ".join(answer_clauses)
-        if lex.POLAR_AVAILABILITY_ANSWER_RE.search(joined):
-            return True
-        return any(
-            lex.TRAILING_PARTICLES_RE.sub("", c).strip() in lex.POLAR_AVAILABILITY_EXACT
-            for c in answer_clauses
-        )
-    if any(cue in question for cue in lex.POLAR_FEASIBILITY_QUESTION_CUES):
-        decl = _non_question_declarative_clauses(reply_text)
-        return any(
-            lex.TRAILING_PARTICLES_RE.sub("", c).strip() in lex.POLAR_FEASIBILITY_EXACT
-            for c in decl
-        )
-    if any(cue in question for cue in lex.POLAR_TRUTH_QUESTION_CUES):
-        decl = _non_question_declarative_clauses(reply_text)
-        return any(
-            lex.TRAILING_PARTICLES_RE.sub("", c).strip() in lex.POLAR_TRUTH_EXACT
-            for c in decl
-        )
-    return False
+    remainder = answer.replace(anchor, "", 1).strip(" 的：:")
+    return remainder in exact_answers or (
+        exact_answers is lex.POLAR_AVAILABILITY_EXACT and bool(lex.POLAR_AVAILABILITY_ANSWER_RE.search(remainder))
+    )
 
 
-def _reply_substantively_answers(question: str, reply_text: str) -> bool:
-    """True only when ``reply_text`` provides answer evidence rather than ack/echo/mention."""
-    if _is_ack_only_reply(reply_text):
+def _answer_topic_phrases(text: str) -> set[str]:
+    return {match.group(1) or match.group(2) for match in lex.ANSWER_TOPIC_PHRASE_RE.finditer(text.casefold())}
+
+
+def _fact_answers_question(question: str, clause: str, *, other_topics: set[str]) -> bool:
+    if not _answer_topic_phrases(question).intersection(_answer_topic_phrases(clause)) - other_topics:
         return False
-    answer_clauses = _extract_substantive_answer_clauses(reply_text)
-    if _polar_answer_matches(question, reply_text, answer_clauses):
-        return True
-    if not answer_clauses:
-        return False
-    body = " ".join(answer_clauses)
-    shared, ratio, _ = _overlap_score(question, body)
+    shared, ratio, _ = _overlap_score(question, clause)
     has_topic_anchor = shared >= 2 or (shared >= 1 and ratio >= 0.4) or (
-        shared >= 1 and len(_content_tokens(body)) >= 4
+        shared >= 1 and len(_content_tokens(clause)) >= 4
     )
     if not has_topic_anchor:
         return False
-    new_tokens = _content_tokens(body) - _content_tokens(question) - lex.META_FILLER_TOKENS
-    has_concrete_fact = bool(lex.CONCRETE_FACT_RE.search(body))
+    new_tokens = _content_tokens(clause) - _content_tokens(question) - lex.META_FILLER_TOKENS
+    has_concrete_fact = bool(lex.CONCRETE_FACT_RE.search(clause))
     return len(new_tokens) >= 2 or has_concrete_fact
+
+
+def _reply_substantively_answers(question: str, answer_clauses: list[str], user_questions: list[str]) -> bool:
+    polar_rules = (
+        (lex.POLAR_AVAILABILITY_QUESTION_CUES, lex.POLAR_AVAILABILITY_EXACT),
+        (lex.POLAR_FEASIBILITY_QUESTION_CUES, lex.POLAR_FEASIBILITY_EXACT),
+        (lex.POLAR_TRUTH_QUESTION_CUES, lex.POLAR_TRUTH_EXACT),
+    )
+    for cues, exact_answers in polar_rules:
+        if cue := next((cue for cue in cues if cue in question), None):
+            return any(
+                _polar_answer_matches(question, cue, clause, exact_answers, allow_bare=len(user_questions) == 1)
+                for clause in answer_clauses
+            )
+    other_topics = {phrase for item in user_questions if item != question for phrase in _answer_topic_phrases(item)}
+    return any(_fact_answers_question(question, clause, other_topics=other_topics) for clause in answer_clauses)
 
 
 def _is_reply_echo_of_pending(ai_question: str, pending_items: list[str]) -> bool:
@@ -456,8 +443,6 @@ def compute_next_state_pointer(
     extracted_topic = _distill_topic_clause(topic_source)
     backchannel = _is_backchannel(user_text)
     user_dismissed = any(cue in user_text for cue in lex.DISMISS_CUES)
-    reply_deferred = _reply_is_deferral(reply_text)
-    reply_ack_only = _is_ack_only_reply(reply_text)
 
     prev_items = list(prev.unanswered_items)
     answered_prev_question = bool(
@@ -499,25 +484,18 @@ def compute_next_state_pointer(
                 len(prev_items) == 1 and not _extract_user_questions(user_text)
             ):
                 continue
-        if (
-            not is_ai_question
-            and not reply_deferred
-            and not reply_ack_only
-            and _reply_substantively_answers(item, reply_text)
-        ):
-            continue
         remaining.append(item)
 
-    user_questions = _extract_user_questions(user_text)
-    if user_questions:
-        if reply_deferred or reply_ack_only:
-            for q in user_questions:
-                if not _is_covered_by_pending(q, remaining):
-                    remaining.append(q)
-        else:
-            for q in user_questions:
-                if not _reply_substantively_answers(q, reply_text) and not _is_covered_by_pending(q, remaining):
-                    remaining.append(q)
+    for question in _extract_user_questions(user_text):
+        if not _is_covered_by_pending(question, remaining):
+            remaining.append(question)
+
+    user_questions = [item for item in remaining if not item.endswith(("？", "?"))]
+    answer_clauses = _extract_substantive_answer_clauses(reply_text)
+    remaining = [
+        item for item in remaining
+        if item.endswith(("？", "?")) or not _reply_substantively_answers(item, answer_clauses, user_questions)
+    ]
 
     for ai_q in _extract_reply_open_questions(reply_text):
         if not _is_reply_echo_of_pending(ai_q, remaining):

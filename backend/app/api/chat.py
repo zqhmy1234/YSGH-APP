@@ -110,7 +110,7 @@ def post_message(
     conversation_id = _resolve_conversation_id(db, str(user.id), req.conversation_id)
 
     # 1) 先落用户消息并分配入站轮次序号与服务器入站时钟（agent 失败也要留痕，并发/重试严格按入站顺序防回退）
-    turn_seq, turn_at = allocate_turn_ingress(db, chat_state_port)
+    turn_seq, turn_at = allocate_turn_ingress(db, chat_state_port, str(user.id), conversation_id)
     user_row = ChatMessage(
         user_id=str(user.id),
         conversation_id=conversation_id,
@@ -284,7 +284,7 @@ def post_message_stream(
     user_id = str(user.id)
 
     # 1) 先落用户消息并分配入站轮次序号与服务器入站时钟（与非流式同口径）
-    turn_seq, turn_at = allocate_turn_ingress(db, DbChatStateAdapter(db))
+    turn_seq, turn_at = allocate_turn_ingress(db, DbChatStateAdapter(db), user_id, conversation_id)
     user_row = ChatMessage(
         user_id=user_id,
         conversation_id=conversation_id,

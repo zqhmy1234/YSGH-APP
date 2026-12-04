@@ -1143,3 +1143,10 @@ ShareSheet（须真机验"保存到相册"）。
 - 隔离 PostgreSQL 上独立复跑 90 项定向回归和 Agent 全量 597 项通过、6 项跳过。直连适配器重开旧纯文本 checkpoint 后保留全文及游标，拒绝重复字段，最新纠正优先，随后开启 C-08 核对新摘要。固定否定原因追问只从摘要取到最新原因。真实模型回答仍待实测。
 - 固定 120 轮回放完成 2 次摘要更新，末轮完整输入为 17,469 估算 token，占原文 221,340 的 7.89%。累计输入为 4,608,181，较 C-01 同组少 0.11%。20 轮完成 9 次摘要更新，21 次工具及模拟写入与 C-01 逐项一致，累计输入增加 0.52%。两组均使用离线模型桩。
 - `./init.ps1`、Agent Ruff lint、格式与语法检查、仓库 `python scripts/review_agent.py --full` 通过。隔离全量门禁的后端合并覆盖率为 84.05%，RAG 22 项通过，API 冒烟及研究验证通过。客户端编译因缺 HBuilderX CLI 降级放行。
+
+## 2026-12-04 · C-12 二修复审修复
+
+- 从 `85dcd2c3` 继续。在 PostgreSQL 序列采样后暂停较早请求，再发起同会话的新请求。两种回复完成顺序均由较新轮次保留状态。真实序列故障与恢复用例通过，故障期间同步和流式聊天均返回正常回复。
+- 对照验证第三人称、转述、用户自述、否定和转折。答复逐项匹配，火车票已答时停车位仍待答，待确认、带主题收悉和复述均保留原事项。
+- 从 `backend` 运行 `python -m pytest tests/chat/test_context_state_pointer.py tests/test_chat.py tests/test_chat_stream.py -q`，隔离 PostgreSQL 聊天定向 54 项通过。独立复审状态见 `STATE.md`。
+- `./init.ps1` 和 `python scripts/review_agent.py --full` 通过。后端 2,368 项通过、7 项跳过、22 项未选入，覆盖率 84.43%。API 冒烟及研究验证通过。客户端编译因缺 HBuilderX CLI 降级放行。

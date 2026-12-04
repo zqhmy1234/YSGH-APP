@@ -6,7 +6,6 @@ import re
 
 CLAUSE_SPLIT_RE = re.compile(r"[。！？!?；;\n]+")
 SUBCLAUSE_SPLIT_RE = re.compile(r"[，,、]+")
-EMOTION_CLAUSE_SPLIT_RE = re.compile(r"[。！？!?；;\n，,]+")
 TRAILING_PUNCT_RE = re.compile(r"[。！？!?；;，,、\s]+$")
 TRAILING_PARTICLES_RE = re.compile(r"(?:吧|啊|呀|呢|吗|哦|哈|啦|么)+$")
 QUESTION_END_RE = re.compile(r"[?？]\s*$")
@@ -57,11 +56,20 @@ REPLY_ECHO_QUESTION_RE = re.compile(
 )
 ECHO_FILLER_TOKENS: frozenset[str] = frozenset("你问说指意思确认刚才刚刚前面之前")
 META_FILLER_TOKENS: frozenset[str] = frozenset("件题刚前现确真太挺蛮很就都也")
+ANSWER_UNCERTAINTY_RE = re.compile(
+    r"待确认|待核实|待定|(?:还|尚|仍|暂)(?:未|没|不)(?:能|敢)?(?:确认|确定|清楚|核实)|"
+    r"(?:未|无法|没法|不能|没有|还在)(?:确认|确定|核实)|不确定|没定下来|未定|还要确认|需要确认"
+)
+ANSWER_REQUEST_PREFIX_RE = re.compile(r"^(?:(?:能否|可以|查一下|查查|查询|看看|核实|确认|告诉我|帮我)\s*)+")
+ANSWER_TOPIC_PHRASE_RE = re.compile(r"(?=([\u4e00-\u9fff]{2}))|([A-Za-z]{2,})")
 POLAR_AVAILABILITY_QUESTION_CUES: tuple[str, ...] = ("还有没有", "有没有", "还有吗", "有吗")
 POLAR_AVAILABILITY_ANSWER_RE = re.compile(
     r"(?:还有|仍有|尚有|有的|有票|有余票|没有了|没了|没有票|没票|已售罄|售罄|卖完了|抢光了)"
 )
-POLAR_AVAILABILITY_EXACT: frozenset[str] = frozenset({"有", "没有", "还没", "还没有"})
+POLAR_AVAILABILITY_EXACT: frozenset[str] = frozenset({
+    "有", "还有", "仍有", "尚有", "有的", "有票", "有余票", "没有", "没有了", "没了", "还没", "还没有",
+    "没有票", "没票", "已售罄", "售罄", "卖完了", "抢光了",
+})
 POLAR_FEASIBILITY_QUESTION_CUES: tuple[str, ...] = (
     "能不能", "可不可以", "行不行", "可以吗", "能吗", "行吗", "要不要", "该不该",
 )
@@ -187,7 +195,7 @@ PRODUCTIVE_PERSON_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 FIRST_PERSON_SUBJECTS: tuple[str, ...] = (
-    "我自己", "本人", "我心里", "我内心", "我整个人", "心里", "内心", "整个人", "自己", "我",
+    "我自己", "本人", "我心里", "我内心", "我整个人", "我",
 )
 
 # Metalinguistic / conceptual / inquiry cues that discuss an emotion word rather than self-reporting it.
@@ -213,9 +221,6 @@ SELF_REPORT_TIME_START_RE = re.compile(
     r"^(?:其实|但是|可是|不过|然而|但|却|而且|并且|反正|就是)*"
     r"(?:最近|这段时间|这几天|这两天|这阵子|近期|目前|眼下|当下|今天|今晚|今早|现在|此刻|天天|每天|整天|一整天|一晚上|一直)"
 )
-SELF_REPORT_TEMPORAL_RE = re.compile(
-    r"(?:最近|这段时间|这几天|这两天|这阵子|近期|目前|眼下|当下|今天|今晚|今早|现在|此刻|刚刚|刚才|天天|每天|整天|一整天|一晚上|一直|总是|老是)"
-)
 SELF_REPORT_ADVERB_ONLY_RE = re.compile(
     r"^(?:其实|但是|可是|不过|然而|但|却|而且|并且|甚至|反正|总之|就是|感觉|觉得|感到|"
     r"莫名其妙|莫名|突然|一下子|瞬间|顿时|越想越|越看越|实在|确实|真的|真是|简直|"
@@ -239,7 +244,7 @@ INHERENT_SELF_EMOTION_KEYWORDS: frozenset[str] = frozenset(
     }
 )
 CAUSATIVE_EMOTION_KEYWORDS: frozenset[str] = frozenset({"气死", "气得", "气炸", "累坏了", "烦死了", "急死"})
-QUOTED_SPAN_RE = re.compile(r"「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"|'[^']*'|《[^》]*》")
+QUOTED_SPAN_RE = re.compile(r"「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|\"[^\"]*\"|'[^']*'|《[^》]*》")
 
 # Explicit emotion clearance phrases (e.g., "现在已经没事了", "现在好多了").
 EMOTION_CLEAR_CUES: tuple[str, ...] = (

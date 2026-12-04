@@ -11,7 +11,7 @@ Privacy boundaries:
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -173,19 +173,22 @@ def allocate_turn_seq_safe(port: ChatStatePort) -> int:
         return 0
 
 
-def allocate_turn_ingress(db: Any, port: ChatStatePort) -> tuple[int, datetime]:
-    """Allocate ingress ``(turn_seq, turn_at)`` on the DB server clock.
-
-    Sequence failure degrades ``turn_seq`` to ``0`` without aborting the outer
-    transaction; ``turn_at`` still records the server wall-clock ingress time
-    so ``record_turn`` can enforce original ingress ordering even after recovery.
-    """
-    turn_seq = allocate_turn_seq_safe(port)
+def allocate_turn_ingress(
+    db: Any, port: ChatStatePort, user_id: str, conversation_id: str
+) -> tuple[int, datetime | None]:
+    """Serialize sequence and clock sampling for this conversation until the user message commits."""
     try:
         with db.begin_nested():
+            db.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext('chat_state_ingress'), hashtext(:scope))"),
+                {"scope": f"{user_id}:{conversation_id}"},
+            )
+            # The sequence SAVEPOINT can roll back without releasing the ingress lock.
+            turn_seq = allocate_turn_seq_safe(port)
             turn_at = db.execute(text("SELECT clock_timestamp()")).scalar_one()
-    except Exception:  # noqa: BLE001 —— 非 PG 或时钟查询异常时回落 UTC 当前时间
-        turn_at = datetime.now(UTC)
+    except Exception:  # noqa: BLE001 —— 缺少可靠的入站时间时保留聊天回复和已有指针
+        logger.exception("状态指针入站顺序采样失败")
+        return 0, None
     return turn_seq, turn_at
 
 
@@ -210,7 +213,7 @@ def record_turn_state_safe(
     erase the already-committed chat reply.
     """
     try:
-        if hidden or care_observation:
+        if hidden or care_observation or turn_at is None:
             return state_pointer_out(port.get(user_id, conversation_id))
         snapshot = port.record_turn(
             user_id,

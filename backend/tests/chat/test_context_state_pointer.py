@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from app.domain.chat.state_pointer import (
     MAX_STATE_POINTER_DATA_CHARS,
     MAX_STATE_POINTER_RENDER_CHARS,
@@ -135,6 +138,10 @@ def test_domain_third_person_past_and_wide_negation_never_label_user_emotion():
         "最近小王很焦虑。",
         "张阿姨最近特别担心。",
         "林志远今天很焦虑。",
+        "最近林志远一直很焦虑。",
+        "最近林志远很难过。",
+        "我刚下班，最近林志远一直很焦虑。",
+        "林志远觉得自己很焦虑。",
         "我觉得林志远今天很焦虑。",
         "Bob今天很焦虑。",
         "我朋友今天很焦虑。",
@@ -145,6 +152,10 @@ def test_domain_third_person_past_and_wide_negation_never_label_user_emotion():
         "焦虑一般怎么缓解？",
         "你会焦虑吗？",
         "她说「我今天很焦虑」。",
+        "小王发消息说，我很焦虑。",
+        "小王发消息说：我不焦虑，但我很难过。",
+        "小王发消息说，我对这件事已经没事了。",
+        "她说：‘事情过去了。我很焦虑。’",
         "焦虑",
         "我不是说妈妈焦虑，我只是在问复查流程。",
         "爷爷去年去世了，我在整理旧照片。",
@@ -165,11 +176,19 @@ def test_domain_third_person_past_and_wide_negation_never_label_user_emotion():
         ("我觉得今天挺焦虑的。", "焦虑"),
         ("我妈妈最近很担心复查结果，其实我自己现在也挺焦虑的。", "焦虑"),
         ("之前我不焦虑，但今天真的挺焦虑的。", "焦虑"),
+        ("我不焦虑了，但我现在很开心。", "开心"),
+        ("小王说：「搬家结束了。我很焦虑。」，但我自己现在很开心。", "开心"),
+        ("小王发消息说，我很焦虑。我自己现在很开心。", "开心"),
         ("最近换工作好焦虑，不知道怎么选。", "焦虑"),
         ("气死我了。", "生气"),
     ):
         tone, _ = extract_explicit_emotional_tone(text_case)
         assert tone == expected, f"漏标用户自述情绪: {text_case} -> {tone}"
+
+
+@pytest.mark.parametrize("user_text", ["最近林志远不焦虑了。", "小王发消息说，我不焦虑了。"])
+def test_domain_third_person_negation_does_not_clear_user_emotion(user_text):
+    assert extract_explicit_emotional_tone(user_text) == (None, False)
 
 
 def test_domain_answer_closure_distinguishes_substantive_ack_echo_and_followup():
@@ -347,7 +366,7 @@ def test_domain_adapter_record_turn_never_backfills_seq_on_outage_recovery():
             raise RuntimeError("sequence unavailable")
 
     # 1) Outage ingress returns seq=0 + server clock timestamp without raising
-    seq_in, ts_in = allocate_turn_ingress(_FakeDb(), _FailingSeqPort())  # type: ignore[arg-type]
+    seq_in, ts_in = allocate_turn_ingress(_FakeDb(), _FailingSeqPort(), "u1", "c1")  # type: ignore[arg-type]
     assert seq_in == 0 and ts_in == t1
 
     # 2) Adapter MUST NOT call next_turn_seq() at completion time even after recovery
@@ -471,6 +490,35 @@ def test_domain_ack_only_reply_retains_unanswered_questions():
         conversation_id="c1",
     )
     assert s_answered.unanswered_items == ()
+
+
+@pytest.mark.parametrize(
+    ("questions", "reply", "expected"),
+    [
+        ("火车票还有没有？停车位还有没有？", "火车票还有。", ("停车位还有没有",)),
+        ("火车票还有没有？停车位还有没有？", "还有。", ("火车票还有没有", "停车位还有没有")),
+        ("火车票还有没有？停车位还有没有？", "火车票还有，停车位没有了。", ()),
+        ("火车票还有没有？停车位还有没有？", "火车票还没查到，停车位还有。", ("火车票还有没有",)),
+        ("火车票还有没有？停车位还有没有？", "火车票这件事我记下了，停车位还有。", ("火车票还有没有",)),
+        ("火车票还有没有？", "你是问火车票还有没有。", ("火车票还有没有",)),
+        ("火车票还有没有？", "火车票还有没有。", ("火车票还有没有",)),
+        ("请告诉我出发时间。", "出发时间还有待确认。", ("出发时间",)),
+        ("请告诉我出发时间。再告诉我返程时间。", "出发时间待确认，返程时间是周日八点。", ("出发时间",)),
+        ("请告诉我出发时间。", "出发时间是明天早上八点。", ()),
+    ],
+)
+def test_domain_resolves_only_substantively_answered_items(questions, reply, expected):
+    def next_state(previous, user_text, reply_text):
+        return compute_next_state_pointer(
+            previous,
+            StatePointerTurnInput(user_text=user_text, reply_text=reply_text),
+            user_id="u1",
+            conversation_id="c1",
+        )
+
+    assert next_state(None, questions, reply).unanswered_items == expected
+    pending = next_state(None, questions, "我听见了。")
+    assert next_state(pending, "嗯", reply).unanswered_items == expected
 
 
 def test_domain_shared_place_word_does_not_mask_topic_switch():
@@ -934,6 +982,87 @@ def test_sync_and_stream_paths_produce_identical_state_pointers(
 
 
 # ── 5. 并发与重试单调性（较早发起/晚完成请求不能把指针退回旧状态）─────────────
+
+
+@pytest.mark.parametrize("older_finishes_first", [True, False])
+def test_postgres_ingress_sequence_and_clock_keep_same_order(
+    client, auth_headers, cleanup_user, monkeypatch, older_finishes_first
+):
+    from app.db.session import SessionLocal
+    from app.infra.chat_state import DbChatStateAdapter
+
+    uid, headers = auth_headers("c12_ingress")
+    old_has_seq, release_clock = threading.Event(), threading.Event()
+    new_at_agent = threading.Event()
+    finish_old, finish_new = threading.Event(), threading.Event()
+    take_sequence = DbChatStateAdapter.next_turn_seq
+    sequences = []
+
+    def pause_first_sequence(adapter):
+        seq = take_sequence(adapter)
+        sequences.append(seq)
+        if len(sequences) == 1:
+            old_has_seq.set()
+            assert release_clock.wait(10), "first request could not resume clock sampling"
+        return seq
+
+    def respond(*, message, **_kwargs):
+        if "老房子" in message:
+            assert finish_old.wait(15)
+        elif "海边" in message:
+            new_at_agent.set()
+            assert finish_new.wait(15)
+        return AgentChatResult(text="收到。", latency_ms=1, raw={"reply": "收到。"})
+
+    def send(message, conversation_id=None):
+        data = {"content": message}
+        if conversation_id is not None:
+            data["conversation_id"] = conversation_id
+        response = client.post("/api/v1/chat/messages", json=data, headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", respond)
+    with SessionLocal() as db, ThreadPoolExecutor(max_workers=2) as workers:
+        try:
+            conv_id = send("今天先整理搬家清单。")["conversation_id"]
+            monkeypatch.setattr(DbChatStateAdapter, "next_turn_seq", pause_first_sequence)
+            old = workers.submit(send, "换个话题，聊老房子租约", conv_id)
+            assert old_has_seq.wait(5)
+            new = workers.submit(send, "换个话题，聊海边拍照计划", conv_id)
+
+            # Catch the second request at the ingress lock (or at the agent if it passed the lock).
+            deadline = time.monotonic() + 5
+            while not new_at_agent.is_set():
+                waiting = db.execute(text("""
+                    SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                    AND classid = hashtext('chat_state_ingress')::oid AND objid = hashtext(:scope)::oid)
+                """), {"scope": f"{uid}:{conv_id}"}).scalar_one()
+                if waiting:
+                    break
+                assert time.monotonic() < deadline, "second request did not reach ingress"
+                time.sleep(0.01)
+            release_clock.set()
+            assert new_at_agent.wait(5)
+
+            first, second = ((old, finish_old), (new, finish_new)) if older_finishes_first else (
+                (new, finish_new), (old, finish_old)
+            )
+            for request, release in (first, second):
+                release.set()
+                request.result(timeout=8)
+
+            state = client.get(f"/api/v1/chat/conversations/{conv_id}/state", headers=headers).json()["data"]
+            assert "海边" in state["current_topic"]
+            assert state["last_turn_seq"] == sequences[1] > sequences[0]
+            assert DbChatStateAdapter(db).get(uid, conv_id).last_reply_message_id == new.result()["reply"]["id"]
+        finally:
+            for event in (release_clock, finish_old, finish_new):
+                event.set()
+            workers.shutdown(wait=True)
+            db.rollback()
+            cleanup_user(db, uid)
+            db.commit()
 
 
 def test_concurrent_out_of_order_and_retry_never_regress_pointer(
