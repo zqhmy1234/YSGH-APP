@@ -1168,3 +1168,9 @@ ShareSheet（须真机验"保存到相册"）。
 - 按事项记录入站顺序。隔离 PostgreSQL 验证两条独立并发事项都能入账，旧请求无法覆盖较新的同一事项。明确取消先于首次建档时，拦住对应旧请求并保留其他事项，后续明确重提可以重新入账。
 - 复验疑问和假设不改账、在预约日之后明确完成可关闭、按原预约日改期和助手只接受其中一项的场景。独立定向 93 项及额外探针通过，命令入口为 `backend/tests/chat/test_context_unfinished_hooks.py`、`backend/tests/chat/test_context_state_pointer.py`、`backend/tests/persona/test_context_invariants.py`、`backend/tests/test_chat.py`、`backend/tests/test_chat_stream.py` 和 `backend/tests/test_import_boundary.py`。
 - 唯一迁移 head 为 `c10b2c3d4e5f`。空库初始化、含真实旧结构事项的 C-10 库升级及 `alembic check` 通过。本轮未跑全量门禁。
+
+## 2026-12-04 · OpenAPI 门禁修复
+
+- 对照 `96b70d12` 已提交的契约与 FastAPI 0.165.1 的生成结果，确认差异为 7 个 multipart 上传字段新增 `format: binary`。重导快照并固定后端 Web 框架依赖，CI 快速门禁使用相同的 Pydantic 依赖版本。
+- `./init.ps1`、`python scripts/gen_openapi.py --check` 和 `python scripts/review_agent.py --full --skip-tests` 通过。客户端编译因缺 HBuilderX CLI 按门禁规则降级放行。
+- 在临时 PostgreSQL、Redis 和 Qdrant 上运行 `python scripts/review_agent.py --full` 通过。后端主套件 2,387 项通过、7 项跳过，覆盖率 84.71%。API 冒烟及研究验证通过。主套件未选入的 RAG 分组用 `python -m pytest backend/tests -m rag -q --tb=short` 单独补跑，22 项全部通过。

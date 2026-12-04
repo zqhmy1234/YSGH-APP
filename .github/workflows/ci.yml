@@ -61,8 +61,8 @@ jobs:
         #      并 `ruff --fix` 清掉了那 154 处。**0.16.8 与 0.17.0 现已双双全绿**，
         #      故本行可直接升 0.17.0（已实测），只是为与开发机保持一致暂留 0.16.8。
         #   **升级 ruff 时仍须先本地跑 `ruff check .` 看有无新增命中，再改这里的版本号。**
-        #   与下方 full-gate 的同一行**必须保持一致**（两处一起改）。
-        run: pip install ruff==0.16.8 pydantic pydantic-settings
+        #   与下方 full-gate 的 ruff 版本、以及 backend/requirements.txt 的 pydantic 版本**必须保持一致**。
+        run: pip install ruff==0.16.8 pydantic==2.14.4 pydantic-settings==2.16.4
 
       - name: Run static gate (syntax/lint/secrets/todos, no tests)
         run: python scripts/review_agent.py --full --skip-tests
