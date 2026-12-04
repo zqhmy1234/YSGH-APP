@@ -5043,6 +5043,308 @@
         }
       }
     },
+    "/api/v1/chat/commitments": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Get Commitment State",
+        "description": "查看当前用户的约定状态层（双方约过什么 / 谁答应做什么 / 还有什么悬着；新旧账号无记录返回 empty）。",
+        "operationId": "get_commitment_state_api_v1_chat_commitments_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "include_closed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "是否附带已关闭事项列表（已关闭项不会作为未完成注入模型）",
+              "default": false,
+              "title": "Include Closed"
+            },
+            "description": "是否附带已关闭事项列表（已关闭项不会作为未完成注入模型）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_CommitmentStateOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Put Commitment State",
+        "description": "整体保存用户确认的双方约定与当前状态说明（显式用户更正，优先级高于旧对话与自动写入）。",
+        "operationId": "put_commitment_state_api_v1_chat_commitments_put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommitmentStateUpdateIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_CommitmentStateOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Patch Commitment State",
+        "description": "局部更正用户确认的双方约定或状态说明。",
+        "operationId": "patch_commitment_state_api_v1_chat_commitments_patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommitmentStatePatchIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_CommitmentStateOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat/commitments/items": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Create Commitment Item",
+        "description": "用户主动新增一条待办/跟进/悬决约定（直接写入 C-10 真源并标记用户优先权威）。",
+        "operationId": "create_commitment_item_api_v1_chat_commitments_items_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommitmentItemCreateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_UnfinishedHookOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/chat/commitments/items/{item_id}": {
+      "patch": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Patch Commitment Item",
+        "description": "用户更正或关闭本人的一条约定事项（他人或畸形 ID 返回 404；更正后晚到自动写入不得回退）。",
+        "operationId": "patch_commitment_item_api_v1_chat_commitments_items__item_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommitmentItemPatchIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_UnfinishedHookOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Patch Commitment Item",
+        "description": "用户更正或关闭本人的一条约定事项（他人或畸形 ID 返回 404；更正后晚到自动写入不得回退）。",
+        "operationId": "patch_commitment_item_api_v1_chat_commitments_items__item_id__put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommitmentItemPatchIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_UnfinishedHookOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/persona/options": {
       "get": {
         "tags": [
@@ -5797,6 +6099,37 @@
         },
         "type": "object",
         "title": "ApiResponse[ClassifyJobQueued]"
+      },
+      "ApiResponse_CommitmentStateOut_": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CommitmentStateOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[CommitmentStateOut]"
       },
       "ApiResponse_ConsentListOut_": {
         "properties": {
@@ -9277,6 +9610,337 @@
         ],
         "title": "ClientEventItem",
         "description": "端侧 L1 事件（S-SY-1：client_event_id 幂等键）\n\n端侧 ST-DBSCAN（B3-6 端侧 L0/L1 真值）产出的日卡片事件；\n云侧只做归属校验 + 落库 + L2/L3 候选（caption/CI 打标已在 _process_photo）。"
+      },
+      "CommitmentBudgetOut": {
+        "properties": {
+          "commitment_max_chars": {
+            "type": "integer",
+            "title": "Commitment Max Chars",
+            "default": 400
+          },
+          "commitment_rendered_chars": {
+            "type": "integer",
+            "title": "Commitment Rendered Chars",
+            "default": 0
+          },
+          "commitment_injected_agreements": {
+            "type": "integer",
+            "title": "Commitment Injected Agreements",
+            "default": 0
+          },
+          "hooks_max_chars": {
+            "type": "integer",
+            "title": "Hooks Max Chars",
+            "default": 300
+          },
+          "hooks_injected_count": {
+            "type": "integer",
+            "title": "Hooks Injected Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "CommitmentBudgetOut",
+        "description": "C-09 与 C-10 出站预算及实际投影统计。"
+      },
+      "CommitmentItemCreateIn": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user_todo",
+              "assistant_followup",
+              "pending_outcome"
+            ],
+            "title": "Kind",
+            "default": "user_todo"
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Summary"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "due_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due Date"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "summary"
+        ],
+        "title": "CommitmentItemCreateIn",
+        "description": "用户主动新增一条待办/跟进/悬决约定（直接写入 C-10 真源并标记 user_edited=true）。"
+      },
+      "CommitmentItemPatchIn": {
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "user_todo",
+                  "assistant_followup",
+                  "pending_outcome"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "due_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due Date"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "completed",
+                  "cancelled"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "close_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CommitmentItemPatchIn",
+        "description": "用户更正单条约定事项的内容、归属、日期或状态（优先级高于自动抽取）。"
+      },
+      "CommitmentStateOut": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "user",
+              "derived",
+              "empty"
+            ],
+            "title": "Source",
+            "default": "empty"
+          },
+          "agreements": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Agreements",
+            "description": "用户确认的双方现行约定（C-09 自持）"
+          },
+          "standing_promises": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Standing Promises",
+            "description": "引用自不变量表（C-11）的长期承诺（只读引用，出站不重复注入）"
+          },
+          "status_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Note",
+            "description": "用户确认的当前约定状态说明"
+          },
+          "user_todos": {
+            "items": {
+              "$ref": "#/components/schemas/UnfinishedHookOut"
+            },
+            "type": "array",
+            "title": "User Todos",
+            "description": "用户答应/要做的未完成事项（引用 C-10 真源）"
+          },
+          "assistant_followups": {
+            "items": {
+              "$ref": "#/components/schemas/UnfinishedHookOut"
+            },
+            "type": "array",
+            "title": "Assistant Followups",
+            "description": "助手答应跟进/提醒的未完成事项（引用 C-10 真源）"
+          },
+          "pending_outcomes": {
+            "items": {
+              "$ref": "#/components/schemas/UnfinishedHookOut"
+            },
+            "type": "array",
+            "title": "Pending Outcomes",
+            "description": "悬着未决的事项（引用 C-10 真源）"
+          },
+          "closed_items": {
+            "items": {
+              "$ref": "#/components/schemas/UnfinishedHookOut"
+            },
+            "type": "array",
+            "title": "Closed Items",
+            "description": "已关闭事项（仅 include_closed=true 时返回，不进模型未完成注入）"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version",
+            "default": 0
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/CommitmentBudgetOut"
+          }
+        },
+        "type": "object",
+        "title": "CommitmentStateOut",
+        "description": "C-09 约定状态层统一视图（双方约过什么 / 谁答应做什么 / 还有什么悬着）。"
+      },
+      "CommitmentStatePatchIn": {
+        "properties": {
+          "agreements": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 12
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agreements"
+          },
+          "status_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CommitmentStatePatchIn",
+        "description": "局部更正用户的双方约定或状态说明（PATCH）。"
+      },
+      "CommitmentStateUpdateIn": {
+        "properties": {
+          "agreements": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 12,
+            "title": "Agreements"
+          },
+          "status_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CommitmentStateUpdateIn",
+        "description": "整体保存用户的双方约定与当前状态说明（PUT）。"
       },
       "ConsentItemOut": {
         "properties": {
@@ -12989,6 +13653,16 @@
           "mention_count": {
             "type": "integer",
             "title": "Mention Count",
+            "default": 1
+          },
+          "user_edited": {
+            "type": "boolean",
+            "title": "User Edited",
+            "default": false
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version",
             "default": 1
           },
           "close_reason": {

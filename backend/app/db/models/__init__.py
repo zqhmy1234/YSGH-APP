@@ -17,6 +17,7 @@ from app.db.models.care import CareFallbackCooldown, CareSignal
 from app.db.models.chat import ChatMessage
 from app.db.models.chat_state import ChatStatePointer
 from app.db.models.collection_link import CollectionMemoryLink
+from app.db.models.commitment_state import ChatCommitmentState
 from app.db.models.content import Content, CorrectionLog
 from app.db.models.crisis import CrisisEvent
 from app.db.models.echo import EchoHistory
@@ -56,6 +57,7 @@ __all__ = [
     "Capsule",
     "CareFallbackCooldown",
     "CareSignal",
+    "ChatCommitmentState",
     "ChatMessage",
     "ChatStatePointer",
     "ChatUnfinishedHook",

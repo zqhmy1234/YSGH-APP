@@ -63,6 +63,7 @@ def call_agent_chat(
     persona: dict | None = None,
     invariants: dict | None = None,
     state_pointer: dict | None = None,
+    commitment_state: dict | None = None,
     unfinished_hooks: dict | None = None,
     response_brief: dict | None = None,
     environment: dict | None = None,
@@ -103,6 +104,8 @@ def call_agent_chat(
         payload["invariants"] = invariants
     if state_pointer is not None:
         payload["state_pointer"] = state_pointer
+    if commitment_state is not None:
+        payload["commitment_state"] = commitment_state
     if unfinished_hooks is not None:
         payload["unfinished_hooks"] = unfinished_hooks
     if response_brief:
@@ -202,6 +205,7 @@ def stream_agent_chat(
     persona: dict | None = None,
     invariants: dict | None = None,
     state_pointer: dict | None = None,
+    commitment_state: dict | None = None,
     unfinished_hooks: dict | None = None,
     response_brief: dict | None = None,
     environment: dict | None = None,
@@ -237,6 +241,8 @@ def stream_agent_chat(
         payload["invariants"] = invariants
     if state_pointer is not None:
         payload["state_pointer"] = state_pointer
+    if commitment_state is not None:
+        payload["commitment_state"] = commitment_state
     if unfinished_hooks is not None:
         payload["unfinished_hooks"] = unfinished_hooks
     if response_brief:

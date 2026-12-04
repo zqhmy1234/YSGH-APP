@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -40,6 +41,9 @@ MAX_STATE_POINTER_CHARS = 600
 MAX_STATE_POINTER_TOPIC_LEN = 120
 MAX_STATE_POINTER_TONE_LEN = 64
 MAX_STATE_POINTER_ITEM_LEN = 80
+MAX_COMMITMENT_STATE_CHARS = 400
+MAX_COMMITMENT_AGREEMENT_LEN = 80
+MAX_COMMITMENT_NOTE_LEN = 120
 MAX_UNFINISHED_HOOKS_CHARS = 300
 MAX_UNFINISHED_HOOK_SUMMARY_LEN = 64
 MAX_UNFINISHED_HOOK_TARGET_LEN = 40
@@ -56,6 +60,11 @@ MAX_INVARIANTS_DATA_CHARS = MAX_INVARIANTS_CHARS - len(INVARIANTS_HEADER) - 2
 
 STATE_POINTER_HEADER = "【当前会话状态指针】（此刻状态，与旧对话或旧摘要冲突时以本指针为准；标注未知的项勿自行推定）"
 MAX_STATE_POINTER_DATA_CHARS = MAX_STATE_POINTER_CHARS - len(STATE_POINTER_HEADER) - 2
+
+COMMITMENT_STATE_HEADER = (
+    "【约定状态】（用户可查可改；与旧对话、旧摘要或自动推断冲突时，以本层和未完成钩子为准）"
+)
+MAX_COMMITMENT_STATE_DATA_CHARS = MAX_COMMITMENT_STATE_CHARS - len(COMMITMENT_STATE_HEADER) - 2
 
 UNFINISHED_HOOKS_HEADER = "【未完成钩子】（跨天未闭环事项，勿压丢；已闭环后撤出）"
 MAX_UNFINISHED_HOOKS_DATA_CHARS = MAX_UNFINISHED_HOOKS_CHARS - len(UNFINISHED_HOOKS_HEADER) - 2
@@ -166,6 +175,7 @@ class PromptContext:
     care_context: Any = None
     invariants: Any = None
     state_pointer: Any = None
+    commitment_state: Any = None
     unfinished_hooks: Any = None
     environment: Any = None
     memory_snapshot: Any = None
@@ -337,6 +347,100 @@ def render_state_pointer_block(state_pointer: Any) -> str:
     return f"{STATE_POINTER_HEADER}\n\n{data}"
 
 
+def _norm_commitment_key(text: str) -> str:
+    return unicodedata.normalize("NFKC", text or "").strip().casefold()
+
+
+def render_commitment_state_data(
+    commitment_state: Any,
+    *,
+    invariants: Any = None,
+    limit: int = MAX_COMMITMENT_STATE_DATA_CHARS,
+) -> str:
+    """Render C-09 commitment state (data authority) strictly ``<= limit`` chars without C-10/C-11 duplication."""
+    if commitment_state is None:
+        return ""
+    cs = _as_mapping(commitment_state)
+    promise_keys: set[str] = set()
+    if invariants is not None:
+        raw_promises = _as_mapping(invariants).get("promises") or ()
+        if isinstance(raw_promises, (list, tuple)):
+            promise_keys = {
+                key
+                for raw in raw_promises
+                if (key := _norm_commitment_key(_one_line(raw, MAX_COMMITMENT_AGREEMENT_LEN)))
+            }
+
+    unique_agreements: list[str] = []
+    seen_keys: set[str] = set()
+    raw_agreements = cs.get("agreements") or ()
+    if isinstance(raw_agreements, (list, tuple)):
+        for raw in raw_agreements[:12]:
+            text = _one_line(raw, MAX_COMMITMENT_AGREEMENT_LEN)
+            if not text:
+                continue
+            key = _norm_commitment_key(text)
+            if not key or key in seen_keys or key in promise_keys:
+                continue
+            seen_keys.add(key)
+            unique_agreements.append(text)
+
+    note = _one_line(cs.get("status_note"), MAX_COMMITMENT_NOTE_LEN)
+    u = max(0, int(cs.get("user_todo_count") or 0))
+    a = max(0, int(cs.get("assistant_followup_count") or 0))
+    p = max(0, int(cs.get("pending_outcome_count") or 0))
+    if u + a + p == 0:
+        counts_line = "待办与悬决：当前无未完成事项（已关闭项已撤出）"
+    else:
+        counts_line = (
+            f"待办与悬决：用户待办 {u} 项 / 助手答应跟进 {a} 项 / 悬着未决 {p} 项"
+            "（明细见【未完成钩子】，不重复展开）"
+        )
+
+    reserved = len(counts_line) + 1
+    remaining = max(0, limit - reserved)
+
+    fitted_agreements: list[str] = []
+    if unique_agreements:
+        header = "双方约定："
+        used = len(header)
+        for item in unique_agreements:
+            line = f"- {item}"
+            if used + 1 + len(line) > remaining:
+                break
+            fitted_agreements.append(item)
+            used += 1 + len(line)
+        agreements_block_len = used if fitted_agreements else len("双方约定：暂无")
+    else:
+        agreements_block_len = len("双方约定：暂无")
+
+    parts: list[str] = []
+    if fitted_agreements:
+        parts.append("双方约定：\n" + "\n".join(f"- {item}" for item in fitted_agreements))
+    else:
+        parts.append("双方约定：暂无")
+    if note:
+        note_line = f"当前状态：{note}"
+        if agreements_block_len + 1 + len(note_line) <= remaining:
+            parts.append(note_line)
+    parts.append(counts_line)
+    return "\n".join(parts)
+
+
+def render_commitment_state_block(commitment_state: Any, *, invariants: Any = None) -> str:
+    """Render full C-09 commitment state section strictly ``<= MAX_COMMITMENT_STATE_CHARS``."""
+    if commitment_state is None:
+        return ""
+    data = render_commitment_state_data(
+        commitment_state,
+        invariants=invariants,
+        limit=MAX_COMMITMENT_STATE_DATA_CHARS,
+    )
+    if not data:
+        return ""
+    return f"{COMMITMENT_STATE_HEADER}\n\n{data}"
+
+
 def _format_unfinished_hook_line(raw: Any) -> str:
     entry = _as_mapping(raw)
     if not entry:
@@ -436,7 +540,7 @@ class PromptAssembler:
             PromptBlock(
                 "invariants_rules",
                 "system",
-                24,
+                22,
                 None,
                 False,
                 "fail",
@@ -445,7 +549,7 @@ class PromptAssembler:
             PromptBlock(
                 "invariants",
                 "data",
-                25,
+                23,
                 MAX_INVARIANTS_DATA_CHARS,
                 False,
                 "clip_with_marker",
@@ -454,7 +558,7 @@ class PromptAssembler:
             PromptBlock(
                 "state_pointer_rules",
                 "system",
-                26,
+                24,
                 None,
                 False,
                 "fail",
@@ -463,11 +567,29 @@ class PromptAssembler:
             PromptBlock(
                 "state_pointer",
                 "data",
-                27,
+                25,
                 MAX_STATE_POINTER_DATA_CHARS,
                 False,
                 "clip_with_marker",
                 self._render_state_pointer_data,
+            ),
+            PromptBlock(
+                "commitment_state_rules",
+                "system",
+                26,
+                None,
+                False,
+                "fail",
+                self._render_commitment_state_rules,
+            ),
+            PromptBlock(
+                "commitment_state",
+                "data",
+                27,
+                MAX_COMMITMENT_STATE_DATA_CHARS,
+                False,
+                "clip_with_marker",
+                self._render_commitment_state_data,
             ),
             PromptBlock(
                 "unfinished_hooks_rules",
@@ -600,6 +722,7 @@ class PromptAssembler:
         *,
         invariants: Any = None,
         state_pointer: Any = None,
+        commitment_state: Any = None,
         unfinished_hooks: Any = None,
         environment: Any = None,
         memory_snapshot: Any = None,
@@ -622,6 +745,7 @@ class PromptAssembler:
                 care_context=care_context,
                 invariants=invariants,
                 state_pointer=state_pointer,
+                commitment_state=commitment_state,
                 unfinished_hooks=unfinished_hooks,
                 environment=environment,
                 memory_snapshot=memory_snapshot,
@@ -791,6 +915,14 @@ class PromptAssembler:
     def _render_state_pointer_data(self, ctx: PromptContext) -> str:
         """C-12 会话状态指针数据值（data 权威）：用户话题原文不触发系统块泄漏误拦。"""
         return render_state_pointer_data(ctx.state_pointer)
+
+    def _render_commitment_state_rules(self, ctx: PromptContext) -> str:
+        """C-09 约定状态层固定规则（system 权威）：只在注入 commitment_state 时输出。"""
+        return COMMITMENT_STATE_HEADER if ctx.commitment_state is not None else ""
+
+    def _render_commitment_state_data(self, ctx: PromptContext) -> str:
+        """C-09 约定状态层数据值（data 权威）：整条投影且对 C-11 长期承诺去重，不重复展开 C-10 明细。"""
+        return render_commitment_state_data(ctx.commitment_state, invariants=ctx.invariants)
 
     def _render_unfinished_hooks_rules(self, ctx: PromptContext) -> str:
         """C-10 未完成钩子固定规则（system 权威）：仅存在未闭环钩子时渲染，关闭后自动撤出。"""
@@ -964,8 +1096,13 @@ class PromptAssembler:
 __all__ = [
     "BRIEF_FIELDS",
     "BRIEF_HEADER",
+    "COMMITMENT_STATE_HEADER",
     "INVARIANTS_HEADER",
     "MAX_BASE_PROMPT_CHARS",
+    "MAX_COMMITMENT_AGREEMENT_LEN",
+    "MAX_COMMITMENT_NOTE_LEN",
+    "MAX_COMMITMENT_STATE_CHARS",
+    "MAX_COMMITMENT_STATE_DATA_CHARS",
     "MAX_INVARIANTS_ADDRESS_LEN",
     "MAX_INVARIANTS_CHARS",
     "MAX_INVARIANTS_DATA_CHARS",
@@ -978,6 +1115,8 @@ __all__ = [
     "MAX_UNFINISHED_HOOKS_DATA_CHARS",
     "STATE_POINTER_HEADER",
     "UNFINISHED_HOOKS_HEADER",
+    "render_commitment_state_block",
+    "render_commitment_state_data",
     "render_state_pointer_block",
     "render_state_pointer_data",
     "render_unfinished_hooks_block",

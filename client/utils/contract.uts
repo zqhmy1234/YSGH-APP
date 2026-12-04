@@ -53,6 +53,10 @@ export const PATH_CHAT_CONVERSATION_MESSAGES: string = '/api/v1/chat/conversatio
 // C-12（2026-12-03）：会话状态指针（当前话题 / 情绪基调 / 待回应）；调用点 = utils/chat_state_api.uts。
 export const PATH_CHAT_STATE: string = '/api/v1/chat/state'
 export const PATH_CHAT_CONVERSATION_STATE: string = '/api/v1/chat/conversations/{id}/state'
+// C-09（2026-12-04）：约定状态层（双方约定 / 待办跟进 / 悬着未决，用户可查可改）；调用点 = utils/commitments_api.uts。
+export const PATH_CHAT_COMMITMENTS: string = '/api/v1/chat/commitments'
+export const PATH_CHAT_COMMITMENT_ITEMS: string = '/api/v1/chat/commitments/items'
+export const PATH_CHAT_COMMITMENT_ITEM: string = '/api/v1/chat/commitments/items/{id}'
 // AG6 余项（2026-10-09）：**流式**对话端点（`text/event-stream`）。
 // 与 `PATH_CHAT_MESSAGES` **同请求体**、同鉴权/会话隔离/护栏/落库口径，差别只在响应形态：
 // 逐帧推 `status` / `preview` / `tool` / `replace` / `done` / `error`。

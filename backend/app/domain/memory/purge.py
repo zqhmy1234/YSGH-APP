@@ -27,6 +27,7 @@ from app.db.models import (
     AuditLog,
     CareFallbackCooldown,
     CareSignal,
+    ChatCommitmentState,
     ChatMessage,
     ChatStatePointer,
     ChatUnfinishedHook,
@@ -187,6 +188,7 @@ def purge_memory_layers(db: Session, user_id: str) -> dict[str, int]:
         ("echo_history", EchoHistory),  # 2026-11-24 四路审判：划掉/展示历史是可关联个人的行为数据
         ("consent_grant", ConsentGrant),
         ("vault_entry", VaultEntry),
+        ("chat_commitment_states", ChatCommitmentState),
         ("chat_messages", ChatMessage),
         ("chat_state_pointers", ChatStatePointer),
         ("chat_unfinished_hooks", ChatUnfinishedHook),

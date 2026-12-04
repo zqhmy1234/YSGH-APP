@@ -56,6 +56,8 @@ def test_registry_order_and_authority() -> None:
         "invariants",
         "state_pointer_rules",
         "state_pointer",
+        "commitment_state_rules",
+        "commitment_state",
         "unfinished_hooks_rules",
         "unfinished_hooks",
         "environment",
@@ -76,6 +78,8 @@ def test_registry_order_and_authority() -> None:
     assert authority["invariants"] == "data"
     assert authority["state_pointer_rules"] == "system"
     assert authority["state_pointer"] == "data"
+    assert authority["commitment_state_rules"] == "system"
+    assert authority["commitment_state"] == "data"
     assert authority["unfinished_hooks_rules"] == "system"
     assert authority["unfinished_hooks"] == "data"
     assert authority["memory_snapshot"] == "data"

@@ -1,18 +1,24 @@
 <template>
-	<!-- C-12 会话状态指针条：位于 AI 对话页顶部，展示当前话题 / 情绪基调 / 待回应事项。
-	     缺依据时诚实展示「未知」/「无」，不虚构默认值；空账号/未开聊时不占位。 -->
-	<view v-if="visible" class="state-strip">
-		<view class="state-row">
-			<text class="state-label">当前话题</text>
-			<text class="state-value">{{ topicText }}</text>
+	<!-- C-12 会话状态指针条 + C-09 约定状态层入口：位于 AI 对话页顶部。
+	     缺依据时诚实展示「未知」/「无」，不虚构默认值；底部常驻可点入口进入「我们的约定」查看或更正。 -->
+	<view class="state-strip">
+		<view v-if="visible" class="state-rows">
+			<view class="state-row">
+				<text class="state-label">当前话题</text>
+				<text class="state-value">{{ topicText }}</text>
+			</view>
+			<view class="state-row">
+				<text class="state-label">情绪基调</text>
+				<text class="state-value">{{ toneText }}</text>
+			</view>
+			<view class="state-row">
+				<text class="state-label">待回应</text>
+				<text class="state-value">{{ unansweredText }}</text>
+			</view>
 		</view>
-		<view class="state-row">
-			<text class="state-label">情绪基调</text>
-			<text class="state-value">{{ toneText }}</text>
-		</view>
-		<view class="state-row">
-			<text class="state-label">待回应</text>
-			<text class="state-value">{{ unansweredText }}</text>
+		<view class="commitment-entry" @tap="openCommitments">
+			<text class="commitment-entry-text">我们的约定 · 查看或更正</text>
+			<text class="commitment-entry-arrow">›</text>
 		</view>
 	</view>
 </template>
@@ -46,6 +52,10 @@
 		}
 		return p.unansweredItems.join('；')
 	})
+
+	function openCommitments(): void {
+		uni.navigateTo({ url: '/pages/commitments/commitments' })
+	}
 </script>
 
 <style>
@@ -78,5 +88,26 @@
 		font-family: "Sarasa Gothic SC", sans-serif;
 		font-size: var(--d-card_radius_small, 23.1rpx);
 		color: var(--c-ink-900, #3A2E25);
+	}
+	.state-rows {
+		display: flex;
+		flex-direction: column;
+		margin-bottom: var(--d-lattice-p4, 7.7rpx);
+	}
+	.commitment-entry {
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-top: var(--d-lattice-p2, 3.8rpx);
+	}
+	.commitment-entry-text {
+		font-family: "Sarasa Gothic SC", sans-serif;
+		font-size: var(--d-card_radius_small, 23.1rpx);
+		color: var(--c-ink-700, #6B5B4D);
+	}
+	.commitment-entry-arrow {
+		font-size: var(--d-card_radius_small, 26rpx);
+		color: var(--c-ink-500, #8A7A6A);
 	}
 </style>

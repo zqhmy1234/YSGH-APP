@@ -1174,3 +1174,11 @@ ShareSheet（须真机验"保存到相册"）。
 - 对照 `96b70d12` 已提交的契约与 FastAPI 0.165.1 的生成结果，确认差异为 7 个 multipart 上传字段新增 `format: binary`。重导快照并固定后端 Web 框架依赖，CI 快速门禁使用相同的 Pydantic 依赖版本。
 - `./init.ps1`、`python scripts/gen_openapi.py --check` 和 `python scripts/review_agent.py --full --skip-tests` 通过。客户端编译因缺 HBuilderX CLI 按门禁规则降级放行。
 - 在临时 PostgreSQL、Redis 和 Qdrant 上运行 `python scripts/review_agent.py --full` 通过。后端主套件 2,387 项通过、7 项跳过，覆盖率 84.71%。API 冒烟及研究验证通过。主套件未选入的 RAG 分组用 `python -m pytest backend/tests -m rag -q --tb=short` 单独补跑，22 项全部通过。
+
+## 2026-12-04 · C-09 约定状态层候选
+
+- 在 `codex/context-c09`（起点 `96b70d12a7986da9bcab94626634e71a874efb6a`）实现统一约定状态层：新增 L0 模型 `chat_commitment_states` 与迁移 `c09a1b2c3d4e`（`down_revision = c10b2c3d4e5f`，同时为 `chat_unfinished_hooks` 增加 `previous_dedupe_keys`/`user_edited`/`user_edited_at`/`version`），L1 纯域 `backend/app/domain/chat/commitment_state.py`（出站整条投影 `<= 400` 字，自动去重 C-11 常驻承诺，仅引用 C-10 未完成计数避免重复注入），L2 端口 `app/ports/commitment_state.py` 及 `DbCommitmentStateAdapter`（事务级 `pg_advisory_xact_lock` + PG `clock_timestamp()` + 单调版本号），并在 `DbUnfinishedHookAdapter` 中确保用户通过 C-09 发起的新增/更正/关闭压过晚到自动回复或旧历史。
+- 新增 `GET/PUT/PATCH /api/v1/chat/commitments`、`POST /api/v1/chat/commitments/items`、`PUT/PATCH /api/v1/chat/commitments/items/{item_id}` 与注销清理，重新导出 `docs/openapi.json`；同步与流式对话共用 `build_turn_context` 装配每轮 `commitment_state` 并经 `agent/src/agents/prompt_layers.py`（`commitment_state_rules` 优先级 26 / `commitment_state` 优先级 27、`data` 权威）与 `output_validator.py` 注入。
+- 客户端新增 `client/pages/commitments/commitments.uvue`（「我们的约定」）、`client/utils/commitments_api.uts` 与 `client/utils/contract.uts` 路径常量，在 AI 对话顶条 `ChatStateStrip.uvue` 与 `pages/settings/settings.uvue` 提供双入口，并在 `session_reset.uts` 登出/切号时清理本地缓存。
+- 隔离 PostgreSQL 迁移验证通过：唯一 head `c09a1b2c3d4e`，空库 `scripts/init_db.py` + `alembic check` 零漂移，从 `c10b2c3d4e5f` 升级保留既有钩子行（`user_edited=False, version=1`），降级再升级幂等且 `alembic check` 通过。
+- 隔离 PostgreSQL 后端定向回归 97 项全过（C-09/C-10/C-12/C-11/同步与流式聊天/导入边界），离线 Agent Prompt 层 34 项全过，Ruff 检查 0 错。客户端 HBuilderX 编译与真机验收、依赖 `langchain_core` 的 Agent 运行时测试及真实模型跨天遵循待隔离环境补测。

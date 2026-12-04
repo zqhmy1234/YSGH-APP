@@ -109,6 +109,7 @@ def _rewrite_reply_only(user_text: str, reply_text: str, issue: str) -> str | No
     from langchain_core.messages import HumanMessage, SystemMessage
 
     from agents.prompt_layers import (
+        render_commitment_state_block,
         render_invariants_block,
         render_state_pointer_block,
         render_unfinished_hooks_block,
@@ -123,6 +124,11 @@ def _rewrite_reply_only(user_text: str, reply_text: str, issue: str) -> str | No
     state_block = render_state_pointer_block(ctx.get("state_pointer")) if ctx else ""
     if state_block:
         system_text = f"{system_text}\n\n{state_block}"
+    commit_block = (
+        render_commitment_state_block(ctx.get("commitment_state"), invariants=ctx.get("invariants")) if ctx else ""
+    )
+    if commit_block:
+        system_text = f"{system_text}\n\n{commit_block}"
     hooks_block = render_unfinished_hooks_block(ctx.get("unfinished_hooks")) if ctx else ""
     if hooks_block:
         system_text = f"{system_text}\n\n{hooks_block}"
