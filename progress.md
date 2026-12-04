@@ -1150,3 +1150,8 @@ ShareSheet（须真机验"保存到相册"）。
 - 对照验证第三人称、转述、用户自述、否定和转折。答复逐项匹配，火车票已答时停车位仍待答，待确认、带主题收悉和复述均保留原事项。
 - 从 `backend` 运行 `python -m pytest tests/chat/test_context_state_pointer.py tests/test_chat.py tests/test_chat_stream.py -q`，隔离 PostgreSQL 聊天定向 54 项通过。独立复审状态见 `STATE.md`。
 - `./init.ps1` 和 `python scripts/review_agent.py --full` 通过。后端 2,368 项通过、7 项跳过、22 项未选入，覆盖率 84.43%。API 冒烟及研究验证通过。客户端编译因缺 HBuilderX CLI 降级放行。
+
+## 2026-12-04 · C-11 / C-12 集成收口
+
+- `codex/context-engineering` 从独立复审通过的 C-11 `e8a1e543` 快进纳入 C-12 `d6284299`，保留两项的复审提交。隔离库升级后 `alembic current` 与 `alembic heads` 均为唯一 head `c12a3b4c5d6e`，父迁移为 `c11b3c4d5e6f`。
+- C-10 从本次收口提交串行接手。当前状态和验收余项见 `STATE.md`。
