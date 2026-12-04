@@ -31,13 +31,26 @@ from app.domain.chat._hook_parsing import (
     MAX_HOOK_EVIDENCE_LEN,
     MAX_HOOK_SUMMARY_LEN,
     MAX_HOOK_TARGET_LEN,
+    DateConstraint,
     build_hook_dedupe_key,
+    canonical_target,
+    extract_assistant_commitments,
+    extract_closure_date_constraint,
+    extract_date_constraint,
     extract_hook_target,
+    has_named_followup_matter,
+    hook_matches_date_constraint,
+    is_hypothetical,
+    is_question,
+    is_valid_user_todo_clause,
     resolve_chinese_due_date,
+    split_independent_clauses,
+    split_sentences,
+    target_match_score,
 )
 from app.domain.chat._hook_parsing import clean_one_line as _clean_one_line
-from app.domain.chat._hook_parsing import content_tokens as _content_tokens
 from app.domain.chat._hook_parsing import distill_hook_summary as _distill_hook_summary
+from app.domain.chat._hook_parsing import matter_tokens as _matter_tokens
 
 HookKind = Literal["user_todo", "assistant_followup", "pending_outcome"]
 HookOwner = Literal["user", "assistant", "shared"]
@@ -121,6 +134,8 @@ class HookTurnInput(BaseModel):
     reference_date: date
     user_message_id: str | None = None
     reply_message_id: str | None = None
+    turn_seq: int = 0
+    turn_at: datetime | None = None
 
 
 class HookTurnPlan(BaseModel):
@@ -131,16 +146,17 @@ class HookTurnPlan(BaseModel):
     candidates: tuple[HookCandidate, ...] = ()
     closures: tuple[HookClosureDecision, ...] = ()
     reschedules: tuple[HookRescheduleDecision, ...] = ()
+    unmatched_closures: tuple[str, ...] = ()
 
 
 def _target_compatible(a: str | None, b: str | None) -> bool:
     if not a or not b:
         return True
-    na, nb = a.strip(), b.strip()
+    na, nb = canonical_target(a), canonical_target(b)
     return na == nb or na in nb or nb in na
 
 
-def hooks_are_duplicates(existing: UnfinishedHookItem, candidate: HookCandidate) -> bool:
+def hooks_are_duplicates(existing: UnfinishedHookItem | HookCandidate, candidate: HookCandidate) -> bool:
     """True when ``candidate`` refers to the same open loop as ``existing``."""
     if existing.dedupe_key == candidate.dedupe_key:
         return True
@@ -148,7 +164,8 @@ def hooks_are_duplicates(existing: UnfinishedHookItem, candidate: HookCandidate)
         return False
     if existing.due_date and candidate.due_date and existing.due_date != candidate.due_date:
         return False
-    ta, tb = _content_tokens(existing.summary), _content_tokens(candidate.summary)
+    ta = _matter_tokens(existing.summary, existing.target)
+    tb = _matter_tokens(candidate.summary, candidate.target)
     if not ta or not tb:
         return False
     shared = len(ta & tb)
@@ -165,76 +182,143 @@ def _match_unnegated(pattern: re.Pattern[str], text: str) -> re.Match[str] | Non
     return None
 
 
-def _hook_matches_clause(hook: UnfinishedHookItem, clause: str, *, single_open: bool) -> bool:
-    ta, tb = _content_tokens(hook.summary), _content_tokens(clause)
-    shared = len(ta & tb)
-    if hook.target and hook.target in clause and shared >= 1:
-        return True
-    if shared >= 2:
-        return True
-    if ta and shared >= 1 and (shared / min(len(ta), max(1, len(tb)))) >= 0.5:
-        return True
+def _select_unique_matching_hook(
+    open_hooks: list[UnfinishedHookItem],
+    clause: str,
+    *,
+    orig_date: DateConstraint | None,
+    single_open: bool,
+) -> UnfinishedHookItem | None:
+    """Return the uniquely matched open hook by target, matter, and original date; ``None`` if ambiguous."""
+    clause_target = extract_hook_target(clause)
+    clause_matter = _matter_tokens(clause, clause_target)
     single_refs = ("那件事", "这件事", "那个事", "这个事", "不用提醒", "别提醒", "已经搞定", "已经办完")
-    if single_open and any(ref in clause for ref in single_refs):
-        return True
-    return False
+    has_single_ref = single_open and any(ref in clause for ref in single_refs)
+
+    scored: list[tuple[int, int, UnfinishedHookItem]] = []
+    for hook in open_hooks:
+        t_score = target_match_score(hook.target, hook.summary, clause_target, clause)
+        if t_score == 0:
+            continue
+        d_score = 0
+        if orig_date is not None:
+            d_score = hook_matches_date_constraint(hook.due_date, orig_date)
+            if d_score == 0:
+                continue
+
+        if clause_matter:
+            hook_matter = _matter_tokens(hook.summary, hook.target)
+            shared = len(hook_matter & clause_matter)
+            if not (
+                shared >= 2
+                or (hook_matter and shared >= 1 and (shared / min(len(hook_matter), len(clause_matter))) >= 0.5)
+            ):
+                continue
+        elif orig_date is None and not has_single_ref:
+            continue
+
+        scored.append((t_score, d_score, hook))
+
+    if not scored:
+        return None
+    if len(scored) == 1:
+        return scored[0][2]
+
+    max_t = max(item[0] for item in scored)
+    narrowed = [item for item in scored if item[0] == max_t]
+    if len(narrowed) == 1:
+        return narrowed[0][2]
+    max_d = max(item[1] for item in narrowed)
+    narrowed = [item for item in narrowed if item[1] == max_d]
+    if len(narrowed) == 1:
+        return narrowed[0][2]
+    # Multiple hooks still match without disambiguation -> retain original records untouched.
+    return None
 
 
 def _extract_closures_and_reschedules(
     open_hooks: list[UnfinishedHookItem],
     user_text: str,
     reference_date: date,
-) -> tuple[list[HookClosureDecision], list[HookRescheduleDecision], set[str]]:
-    if not open_hooks:
-        return [], [], set()
+) -> tuple[list[HookClosureDecision], list[HookRescheduleDecision], list[str]]:
     closures: list[HookClosureDecision] = []
     reschedules: list[HookRescheduleDecision] = []
+    unmatched_closures: list[str] = []
     closed_ids: set[str] = set()
     rescheduled_ids: set[str] = set()
     single_open = len(open_hooks) == 1
 
-    for seg in (s.strip() for s in lex.SENTENCE_SPLIT_RE.split(user_text) if s.strip()):
-        cancel_m = _match_unnegated(lex.CANCELLATION_CUE_RE, seg)
-        complete_m = _match_unnegated(lex.COMPLETION_CUE_RE, seg)
-        resched_m = lex.RESCHEDULE_CUE_RE.search(seg)
+    for sentence in split_sentences(user_text):
+        if is_question(sentence) or is_hypothetical(sentence):
+            continue
+        touched_in_sentence = False
+        for seg in split_independent_clauses(sentence):
+            cancel_m = _match_unnegated(lex.CANCELLATION_CUE_RE, seg)
+            complete_m = _match_unnegated(lex.COMPLETION_CUE_RE, seg)
+            resched_m = _match_unnegated(lex.RESCHEDULE_CUE_RE, seg)
 
-        if resched_m and not cancel_m:
-            new_date = resolve_chinese_due_date(seg[resched_m.start() :], reference_date)
-            if new_date is not None:
-                for hook in open_hooks:
-                    if hook.id not in rescheduled_ids and _hook_matches_clause(hook, seg, single_open=single_open):
+            if resched_m and not cancel_m:
+                before_cue = seg[: resched_m.start()].strip()
+                if lex.NEGATED_RESCHEDULE_RE.search(before_cue):
+                    continue
+                after_cue = seg[resched_m.start() :].strip()
+                new_date = resolve_chinese_due_date(after_cue, reference_date)
+                if new_date is not None:
+                    orig_date = extract_date_constraint(before_cue, reference_date)
+                    match_clause = before_cue
+                    if not _matter_tokens(before_cue, extract_hook_target(before_cue)) and orig_date is None:
+                        after_tail = lex.DATE_WRAPPER_RE.sub("", after_cue[len(resched_m.group(0)) :]).strip()
+                        if after_tail:
+                            match_clause = f"{before_cue} {after_tail}".strip()
+                    pool = [h for h in open_hooks if h.id not in rescheduled_ids and h.id not in closed_ids]
+                    matched = _select_unique_matching_hook(
+                        pool,
+                        match_clause,
+                        orig_date=orig_date,
+                        single_open=single_open and not touched_in_sentence,
+                    )
+                    if matched is not None:
                         reschedules.append(
                             HookRescheduleDecision(
-                                hook_id=hook.id,
+                                hook_id=matched.id,
                                 due_date=new_date,
                                 evidence_text=_clean_one_line(seg, MAX_HOOK_EVIDENCE_LEN),
                             )
                         )
-                        rescheduled_ids.add(hook.id)
+                        rescheduled_ids.add(matched.id)
+                        touched_in_sentence = True
                 continue
 
-        target_status: Literal["completed", "cancelled"] | None = None
-        if cancel_m is not None:
-            target_status = "cancelled"
-        elif complete_m is not None:
-            target_status = "completed"
-        if target_status is None:
-            continue
-
-        for hook in open_hooks:
-            if hook.id in closed_ids:
+            target_status: Literal["completed", "cancelled"] | None = None
+            if cancel_m is not None:
+                target_status = "cancelled"
+            elif complete_m is not None:
+                target_status = "completed"
+            if target_status is None:
                 continue
-            if _hook_matches_clause(hook, seg, single_open=single_open):
+
+            orig_date = extract_closure_date_constraint(seg, reference_date)
+            pool = [h for h in open_hooks if h.id not in closed_ids]
+            matched = _select_unique_matching_hook(
+                pool,
+                seg,
+                orig_date=orig_date,
+                single_open=single_open and not touched_in_sentence,
+            )
+            if matched is not None:
                 closures.append(
                     HookClosureDecision(
-                        hook_id=hook.id,
+                        hook_id=matched.id,
                         status=target_status,
                         reason=_clean_one_line(seg, 120),
                     )
                 )
-                closed_ids.add(hook.id)
+                closed_ids.add(matched.id)
+                touched_in_sentence = True
+            elif len(_matter_tokens(seg, extract_hook_target(seg))) >= 2:
+                unmatched_closures.append(_clean_one_line(seg, MAX_HOOK_EVIDENCE_LEN))
 
-    return closures, reschedules, closed_ids | rescheduled_ids
+    return closures, reschedules, unmatched_closures
 
 
 def _make_candidate(
@@ -243,11 +327,9 @@ def _make_candidate(
     clause: str,
     evidence_source: HookEvidenceSource,
     reference_date: date,
-    fallback_date: date | None = None,
-    fallback_target: str | None = None,
 ) -> HookCandidate | None:
-    target = extract_hook_target(clause) or fallback_target
-    due_date = resolve_chinese_due_date(clause, reference_date) or fallback_date
+    target = extract_hook_target(clause)
+    due_date = resolve_chinese_due_date(clause, reference_date)
     summary = _distill_hook_summary(clause, target=target)
     if not summary:
         return None
@@ -270,19 +352,7 @@ def _merge_turn_candidates(raw_candidates: list[HookCandidate]) -> list[HookCand
     for cand in raw_candidates:
         matched_idx: int | None = None
         for idx, prev in enumerate(merged):
-            pseudo = UnfinishedHookItem(
-                id=str(idx),
-                user_id="tmp",
-                kind=prev.kind,
-                owner=prev.owner,
-                summary=prev.summary,
-                target=prev.target,
-                due_date=prev.due_date,
-                dedupe_key=prev.dedupe_key,
-                evidence_source=prev.evidence_source,
-                evidence_text=prev.evidence_text,
-            )
-            if hooks_are_duplicates(pseudo, cand):
+            if hooks_are_duplicates(prev, cand):
                 matched_idx = idx
                 break
         if matched_idx is None:
@@ -320,90 +390,73 @@ def _merge_turn_candidates(raw_candidates: list[HookCandidate]) -> list[HookCand
     return merged
 
 
+def _accepted_reminders(
+    requests: list[HookCandidate], reply: str, reference_date: date
+) -> list[HookCandidate]:
+    promises, generic_acceptance = extract_assistant_commitments(reply)
+    accepted: list[HookCandidate] = []
+    if generic_acceptance and len(requests) == 1:
+        accepted.append(requests[0].model_copy(update={"evidence_source": "both"}))
+    for seg in promises:
+        if not has_named_followup_matter(seg, lex.ASSISTANT_FOLLOWUP_REPLY_RE):
+            if len(promises) == len(requests) == 1:
+                accepted.append(requests[0].model_copy(update={"evidence_source": "both"}))
+            continue
+        promise = _make_candidate(
+            kind="assistant_followup", clause=seg, evidence_source="assistant", reference_date=reference_date
+        )
+        if promise is None:
+            continue
+        matches = [req for req in requests if hooks_are_duplicates(req, promise)]
+        if len(matches) == 1:
+            accepted.append(matches[0].model_copy(update={"evidence_source": "both"}))
+        elif not matches:
+            accepted.append(promise)
+    return accepted
+
+
 def extract_turn_hook_plan(
     open_hooks: Iterable[UnfinishedHookItem],
     turn: HookTurnInput,
 ) -> HookTurnPlan:
     """Extract closures, reschedules, and new/updated open hook candidates from one valid turn."""
     existing = [h for h in open_hooks if h.status == "open"]
-    user_text = " ".join((turn.user_text or "").split()).strip()
-    reply_text = " ".join((turn.reply_text or "").split()).strip()
-
-    closures, reschedules, touched_ids = _extract_closures_and_reschedules(
-        existing, user_text, turn.reference_date
+    closures, reschedules, unmatched_closures = _extract_closures_and_reschedules(
+        existing, turn.user_text, turn.reference_date
     )
 
-    user_date_hint = resolve_chinese_due_date(user_text, turn.reference_date)
-    user_target_hint = extract_hook_target(user_text)
-    assistant_refused = bool(lex.ASSISTANT_REFUSAL_RE.search(reply_text))
-
     candidates: list[HookCandidate] = []
+    requests: list[HookCandidate] = []
 
-    # 1) User-side extraction: pending outcomes, explicit reminder requests, and user commitments.
-    for seg in (s.strip() for s in lex.SENTENCE_SPLIT_RE.split(user_text) if s.strip()):
+    user_clauses = [
+        seg
+        for sentence in split_sentences(turn.user_text) if not is_hypothetical(sentence)
+        for seg in split_independent_clauses(sentence)
+    ]
+    for seg in user_clauses:
         if _match_unnegated(lex.ALREADY_CLOSED_RE, seg) or lex.RESCHEDULE_CUE_RE.search(seg):
             continue
         seg_date = resolve_chinese_due_date(seg, turn.reference_date)
-        seg_target = extract_hook_target(seg)
-
-        if lex.USER_REMINDER_REQUEST_RE.search(seg):
-            if not assistant_refused:
-                if cand := _make_candidate(
-                    kind="assistant_followup",
-                    clause=seg,
-                    evidence_source="user",
-                    reference_date=turn.reference_date,
-                    fallback_date=seg_date,
-                    fallback_target=seg_target,
-                ):
-                    candidates.append(cand)
-            continue
-
-        if lex.PENDING_OUTCOME_RE.search(seg):
-            if cand := _make_candidate(
-                kind="pending_outcome",
-                clause=seg,
-                evidence_source="user",
-                reference_date=turn.reference_date,
-                fallback_date=seg_date,
-                fallback_target=seg_target,
-            ):
-                candidates.append(cand)
-            continue
-
-        is_question_only = seg.endswith(("?", "？", "吗"))
-        if not is_question_only and (
-            lex.USER_TODO_RE.search(seg)
-            or (seg_date is not None and seg_date >= turn.reference_date and lex.USER_TODO_FUTURE_ACTION_RE.search(seg))
-        ):
-            if cand := _make_candidate(
-                kind="user_todo",
-                clause=seg,
-                evidence_source="user",
-                reference_date=turn.reference_date,
-                fallback_date=seg_date,
-                fallback_target=seg_target,
-            ):
-                candidates.append(cand)
-
-    # 2) Assistant-side extraction: explicit follow-up / reminder promises only.
-    if not assistant_refused:
-        for seg in (s.strip() for s in lex.SENTENCE_SPLIT_RE.split(reply_text) if s.strip()):
-            if seg.endswith(("?", "？")) or not lex.ASSISTANT_FOLLOWUP_REPLY_RE.search(seg):
+        if _match_unnegated(lex.USER_REMINDER_REQUEST_RE, seg):
+            if not has_named_followup_matter(seg, lex.USER_REMINDER_REQUEST_RE):
                 continue
-            if cand := _make_candidate(
-                kind="assistant_followup",
-                clause=seg,
-                evidence_source="assistant",
-                reference_date=turn.reference_date,
-                fallback_date=user_date_hint,
-                fallback_target=user_target_hint,
-            ):
-                candidates.append(cand)
-
+            kind: HookKind = "assistant_followup"
+        elif is_question(seg):
+            continue
+        elif lex.PENDING_OUTCOME_RE.search(seg):
+            kind = "pending_outcome"
+        elif is_valid_user_todo_clause(seg, reference_date=turn.reference_date, seg_date=seg_date):
+            kind = "user_todo"
+        else:
+            continue
+        if cand := _make_candidate(
+            kind=kind, clause=seg, evidence_source="user", reference_date=turn.reference_date
+        ):
+            (requests if kind == "assistant_followup" else candidates).append(cand)
+    candidates.extend(_accepted_reminders(requests, turn.reply_text, turn.reference_date))
     merged_candidates = _merge_turn_candidates(candidates)
     # Never re-open a hook that was just closed in this exact turn.
-    if touched_ids:
+    if closures:
         closed_hooks = [h for h in existing if h.id in {c.hook_id for c in closures}]
         merged_candidates = [
             cand
@@ -415,6 +468,7 @@ def extract_turn_hook_plan(
         candidates=tuple(merged_candidates),
         closures=tuple(closures),
         reschedules=tuple(reschedules),
+        unmatched_closures=tuple(unmatched_closures),
     )
 
 

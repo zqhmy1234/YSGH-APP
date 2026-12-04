@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, String, func, text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, ForeignKey, Index, Integer, String, func, text
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.session import Base
@@ -50,6 +50,10 @@ class ChatUnfinishedHook(Base):
     evidence_text: Mapped[str] = mapped_column(String(240), nullable=False)
     source_user_message_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False), nullable=True)
     source_reply_message_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False), nullable=True)
+    last_turn_seq: Mapped[int | None] = mapped_column(BigInteger)
+    last_turn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    previous_due_dates: Mapped[list[date] | None] = mapped_column(ARRAY(Date))
+    match_only: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     mention_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
     close_reason: Mapped[str | None] = mapped_column(String(120), nullable=True)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -11,7 +11,7 @@ Privacy boundaries:
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -343,6 +343,14 @@ def unfinished_hooks_payload_safe(port: UnfinishedHookPort, user_id: str) -> dic
         return unfinished_hooks_payload(None)
 
 
+def _local_date_from_turn_at(turn_at: datetime | None) -> date | None:
+    if turn_at is None:
+        return None
+    tz = timeutil.app_local_tz()
+    aware = turn_at.replace(tzinfo=UTC) if turn_at.tzinfo is None else turn_at
+    return aware.astimezone(tz).date()
+
+
 def record_turn_hooks_safe(
     port: UnfinishedHookPort,
     *,
@@ -352,6 +360,8 @@ def record_turn_hooks_safe(
     reply_message_id: str,
     user_text: str,
     reply_text: str,
+    turn_seq: int = 0,
+    turn_at: datetime | None = None,
     reference_date: date | None = None,
     hidden: bool = False,
     care_observation: bool = False,
@@ -360,7 +370,7 @@ def record_turn_hooks_safe(
     if hidden or care_observation:
         return
     try:
-        ref_date = reference_date or _current_local_now().date()
+        ref_date = reference_date or _local_date_from_turn_at(turn_at) or _current_local_now().date()
         port.apply_turn(
             user_id,
             conversation_id,
@@ -370,6 +380,8 @@ def record_turn_hooks_safe(
                 reference_date=ref_date,
                 user_message_id=user_message_id,
                 reply_message_id=reply_message_id,
+                turn_seq=turn_seq,
+                turn_at=turn_at,
             ),
         )
     except Exception:  # noqa: BLE001 —— 钩子账写失败不丢已落库回复
@@ -459,18 +471,21 @@ def persist_assistant_reply_with_state(
         hidden=hidden,
         care_observation=care_observation,
     )
-    hook_port = unfinished_hook_port or DbUnfinishedHookAdapter(db)
-    record_turn_hooks_safe(
-        hook_port,
-        user_id=user_id,
-        conversation_id=conversation_id,
-        user_message_id=user_message_id,
-        reply_message_id=str(reply_row.id),
-        user_text=user_text,
-        reply_text=str(reply_row.content or ""),
-        hidden=hidden,
-        care_observation=care_observation,
-    )
+    if turn_at is not None:
+        hook_port = unfinished_hook_port or DbUnfinishedHookAdapter(db)
+        record_turn_hooks_safe(
+            hook_port,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            user_message_id=user_message_id,
+            reply_message_id=str(reply_row.id),
+            user_text=user_text,
+            reply_text=str(reply_row.content or ""),
+            turn_seq=turn_seq,
+            turn_at=turn_at,
+            hidden=hidden,
+            care_observation=care_observation,
+        )
     return reply_row, state_out
 
 

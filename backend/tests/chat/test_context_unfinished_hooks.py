@@ -13,7 +13,9 @@
 from __future__ import annotations
 
 import json
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -261,6 +263,286 @@ def test_domain_300_char_whole_item_budget_projection():
     assert render_unfinished_hooks_block(closed_only) == ""
 
 
+def test_domain_closure_and_reschedule_require_target_matter_and_orig_date():
+    ref = date(2026, 12, 4)  # Friday
+    h_mom_checkup = UnfinishedHookItem(
+        id="h-mom-checkup",
+        user_id="u1",
+        kind="user_todo",
+        owner="user",
+        status="open",
+        summary="陪妈妈复查",
+        target="妈妈",
+        due_date=date(2026, 12, 9),
+        dedupe_key="妈妈|复查陪|2026-12-09",
+        evidence_source="user",
+        evidence_text="下周三陪妈妈复查",
+    )
+    h_zhang_checkup = UnfinishedHookItem(
+        id="h-zhang-checkup",
+        user_id="u1",
+        kind="user_todo",
+        owner="user",
+        status="open",
+        summary="陪张阿姨复查",
+        target="张阿姨",
+        due_date=date(2026, 12, 9),
+        dedupe_key="张阿姨|复查陪|2026-12-09",
+        evidence_source="user",
+        evidence_text="下周三陪张阿姨复查",
+    )
+    h_mom_meds = UnfinishedHookItem(
+        id="h-mom-meds",
+        user_id="u1",
+        kind="user_todo",
+        owner="user",
+        status="open",
+        summary="给妈妈买药",
+        target="妈妈",
+        due_date=date(2026, 12, 9),
+        dedupe_key="妈妈|买药|2026-12-09",
+        evidence_source="user",
+        evidence_text="下周三给妈妈买药",
+    )
+
+    # 1) 「妈妈的复查已经完成了」只关闭妈妈的复查，不误关张阿姨的复查或妈妈的买药
+    p_mom = extract_turn_hook_plan(
+        [h_mom_checkup, h_zhang_checkup, h_mom_meds],
+        HookTurnInput(user_text="妈妈的复查已经完成了。", reply_text="太好了。", reference_date=ref),
+    )
+    assert [c.hook_id for c in p_mom.closures] == ["h-mom-checkup"]
+
+    # 2) 未指明对象且存在多个同类复查时，无法确定 -> 保留原记录不关闭任何一条
+    p_ambig = extract_turn_hook_plan(
+        [h_mom_checkup, h_zhang_checkup],
+        HookTurnInput(user_text="复查已经完成了。", reply_text="好的。", reference_date=ref),
+    )
+    assert p_ambig.closures == ()
+
+    # 3) 同句分别关闭和改期不同对象
+    p_split = extract_turn_hook_plan(
+        [h_mom_checkup, h_zhang_checkup],
+        HookTurnInput(
+            user_text="妈妈的复查已经完成了，张阿姨的复查改到下周五。",
+            reply_text="好的。",
+            reference_date=ref,
+        ),
+    )
+    assert [c.hook_id for c in p_split.closures] == ["h-mom-checkup"]
+    assert [(r.hook_id, r.due_date) for r in p_split.reschedules] == [("h-zhang-checkup", date(2026, 12, 11))]
+
+    # 4) 同对象不同日期的两条复查：只改周三那条必须仅命中 2026-12-09
+    h_aunt_wed = UnfinishedHookItem(
+        id="h-aunt-wed",
+        user_id="u1",
+        kind="assistant_followup",
+        owner="assistant",
+        status="open",
+        summary="陪阿姨复查",
+        target="阿姨",
+        due_date=date(2026, 12, 9),  # Wednesday
+        dedupe_key="阿姨|复查陪|2026-12-09",
+        evidence_source="both",
+        evidence_text="下周三陪阿姨复查",
+    )
+    h_aunt_fri = UnfinishedHookItem(
+        id="h-aunt-fri",
+        user_id="u1",
+        kind="assistant_followup",
+        owner="assistant",
+        status="open",
+        summary="陪阿姨复查",
+        target="阿姨",
+        due_date=date(2026, 12, 11),  # Friday
+        dedupe_key="阿姨|复查陪|2026-12-11",
+        evidence_source="both",
+        evidence_text="下周五陪阿姨复查",
+    )
+
+    p_wed_resched = extract_turn_hook_plan(
+        [h_aunt_wed, h_aunt_fri],
+        HookTurnInput(user_text="把周三陪阿姨复查改到下周六。", reply_text="好的。", reference_date=ref),
+    )
+    assert [(r.hook_id, r.due_date) for r in p_wed_resched.reschedules] == [("h-aunt-wed", date(2026, 12, 12))]
+
+    p_wed_anaphora = extract_turn_hook_plan(
+        [h_aunt_wed, h_aunt_fri],
+        HookTurnInput(user_text="周三那条改到下周六。", reply_text="好的。", reference_date=ref),
+    )
+    assert [(r.hook_id, r.due_date) for r in p_wed_anaphora.reschedules] == [("h-aunt-wed", date(2026, 12, 12))]
+
+    # 未给原日期时无法区分两条同对象复查 -> 保留原记录
+    p_ambig_resched = extract_turn_hook_plan(
+        [h_aunt_wed, h_aunt_fri],
+        HookTurnInput(user_text="陪阿姨复查改到下周六。", reply_text="好的。", reference_date=ref),
+    )
+    assert p_ambig_resched.reschedules == ()
+
+    p_ambig_close = extract_turn_hook_plan(
+        [h_aunt_wed, h_aunt_fri],
+        HookTurnInput(user_text="陪阿姨复查已经完成了。", reply_text="好的。", reference_date=ref),
+    )
+    assert p_ambig_close.closures == ()
+
+    p_wed_close = extract_turn_hook_plan(
+        [h_aunt_wed, h_aunt_fri],
+        HookTurnInput(user_text="周三陪阿姨复查已经完成了。", reply_text="好的。", reference_date=ref),
+    )
+    assert [c.hook_id for c in p_wed_close.closures] == ["h-aunt-wed"]
+
+
+def test_domain_subject_negation_and_assistant_commitment_verification():
+    ref = date(2026, 12, 4)
+
+    # 1) 否定意图与第三人称主体不得登记为用户待办
+    for user_text in (
+        "我不打算明天去体检。",
+        "我明天不打算去体检。",
+        "我决定明天不去体检了。",
+        "我没准备下周去复查。",
+        "我同事准备明天去体检。",
+        "我的同事准备明天去体检。",
+        "张阿姨明天要去复查。",
+        "小王打算明天去面试。",
+        "同事说「我明天要去体检」。",
+        "明天医院体检通知发下来了。",
+    ):
+        plan = extract_turn_hook_plan(
+            [],
+            HookTurnInput(user_text=user_text, reply_text="好的，我知道了。", reference_date=ref),
+        )
+        assert plan.candidates == (), f"不应入账: {user_text} -> {plan.candidates}"
+
+    # 2) 助手仅建议用户设置日历/闹钟或条件式提议，不得登记为助手承诺
+    for user_text, reply_text in (
+        ("下周三提醒我陪阿姨复查。", "建议你在手机日历里设个提醒，下周三提醒你陪阿姨复查。"),
+        ("怕下周太忙忘了复查。", "你可以在日历里加个日程，到时候提醒你陪阿姨复查。"),
+        ("下周三提醒我陪阿姨复查。", "建议你在日历里设个提醒。"),
+        ("下周三提醒我陪阿姨复查。", "抱歉，我没法自动提醒你，你可以定个闹钟。"),
+        ("下周三提醒我陪阿姨复查。", "如果你需要的话，下周三我可以提醒你。"),
+    ):
+        plan = extract_turn_hook_plan(
+            [],
+            HookTurnInput(user_text=user_text, reply_text=reply_text, reference_date=ref),
+        )
+        assert plan.candidates == (), f"非助手承诺不应入账: ({user_text}, {reply_text}) -> {plan.candidates}"
+
+    # 3) 转折后本人明确意图与共同参与仍应准确入账
+    p_contrast = extract_turn_hook_plan(
+        [],
+        HookTurnInput(
+            user_text="我本来不打算明天去体检，但现在决定明天去体检。",
+            reply_text="好的，记得空腹。",
+            reference_date=ref,
+        ),
+    )
+    assert len(p_contrast.candidates) == 1
+    assert p_contrast.candidates[0].kind == "user_todo"
+    assert p_contrast.candidates[0].due_date == date(2026, 12, 5)
+
+    p_coactor = extract_turn_hook_plan(
+        [],
+        HookTurnInput(
+            user_text="我和同事打算明天一起去体检。",
+            reply_text="好的。",
+            reference_date=ref,
+        ),
+    )
+    assert len(p_coactor.candidates) == 1
+    assert p_coactor.candidates[0].kind == "user_todo"
+    assert p_coactor.candidates[0].due_date == date(2026, 12, 5)
+
+
+def test_domain_multiple_independent_items_in_one_sentence():
+    ref = date(2026, 12, 4)  # Friday -> 明天=12-05, 后天=12-06
+    plan = extract_turn_hook_plan(
+        [],
+        HookTurnInput(
+            user_text="我明天要陪阿姨复查，后天要给老爸寄材料。",
+            reply_text="好的，这两件事我都记着。",
+            reference_date=ref,
+        ),
+    )
+    assert len(plan.candidates) == 2
+    by_target = {c.target: c for c in plan.candidates}
+    assert set(by_target.keys()) == {"阿姨", "老爸"}
+    assert by_target["阿姨"].kind == "user_todo"
+    assert by_target["阿姨"].due_date == date(2026, 12, 5)
+    assert "复查" in by_target["阿姨"].summary and "老爸" not in by_target["阿姨"].summary
+    assert by_target["老爸"].kind == "user_todo"
+    assert by_target["老爸"].due_date == date(2026, 12, 6)
+    assert "寄材料" in by_target["老爸"].summary and "阿姨" not in by_target["老爸"].summary
+
+    # 同句混合第三人称与本人事项：只入账本人事项
+    plan_mixed = extract_turn_hook_plan(
+        [],
+        HookTurnInput(
+            user_text="我同事准备明天去体检，我后天要给老爸寄材料。",
+            reply_text="好的。",
+            reference_date=ref,
+        ),
+    )
+    assert len(plan_mixed.candidates) == 1
+    assert plan_mixed.candidates[0].target == "老爸"
+    assert plan_mixed.candidates[0].due_date == date(2026, 12, 6)
+
+
+def test_questions_and_hypotheses_do_not_mutate_hooks():
+    ref = date(2026, 12, 10)
+    appointment = UnfinishedHookItem(
+        id="mother-checkup", user_id="user", kind="user_todo", owner="user",
+        summary="陪妈妈复查", target="妈妈", due_date=date(2026, 12, 9),
+        dedupe_key="mother-checkup", evidence_source="user", evidence_text="周三陪妈妈复查",
+    )
+    for statement in (
+        "妈妈的复查已经完成了吗？",
+        "如果妈妈的复查已经完成了，就不用去了。",
+        "若妈妈的复查已经完成了，就不用去了。",
+        "妈妈的复查改到明天可以吗？",
+        "妈妈的复查要不要改到明天",
+        "妈妈的复查已经完成了，还是要改到明天？",
+        "不用把妈妈的复查改到明天。",
+        "我准备明天去体检？",
+    ):
+        plan = extract_turn_hook_plan([appointment], HookTurnInput(
+            user_text=statement, reply_text="我在听。", reference_date=ref
+        ))
+        assert not (plan.candidates or plan.closures or plan.reschedules), statement
+
+    # Execution today can complete an appointment originally due yesterday.
+    for statement in ("今天已经陪妈妈去复查了。", "今天已经完成了周三那条陪妈妈复查。"):
+        done = extract_turn_hook_plan([appointment], HookTurnInput(
+            user_text=statement, reply_text="知道了。", reference_date=ref
+        ))
+        assert [(c.hook_id, c.status) for c in done.closures] == [(appointment.id, "completed")]
+
+    moved = extract_turn_hook_plan([appointment], HookTurnInput(
+        user_text="请把周三那条陪妈妈复查改到明天。", reply_text="好的。", reference_date=ref
+    ))
+    assert [(r.hook_id, r.due_date) for r in moved.reschedules] == [(appointment.id, date(2026, 12, 11))]
+
+
+def test_assistant_acceptance_is_matched_to_each_reminder_request():
+    ref = date(2026, 12, 4)
+    for separator in ("。", "，"):
+        plan = extract_turn_hook_plan([], HookTurnInput(
+            user_text="明天提醒我陪阿姨复查，后天提醒我给老爸寄材料。",
+            reply_text=f"我会提醒你陪阿姨复查{separator}寄材料我不会帮你提醒。",
+            reference_date=ref,
+        ))
+        assert [(c.target, c.due_date, c.evidence_source) for c in plan.candidates] == [
+            ("阿姨", date(2026, 12, 5), "both")
+        ]
+    single = extract_turn_hook_plan([], HookTurnInput(
+        user_text="明天提醒我陪阿姨复查。", reply_text="好的。", reference_date=ref
+    ))
+    assert [(c.target, c.due_date) for c in single.candidates] == [("阿姨", date(2026, 12, 5))]
+    generic_question = extract_turn_hook_plan([], HookTurnInput(
+        user_text="你会提醒我吗？", reply_text="好的。", reference_date=ref
+    ))
+    assert generic_question.candidates == ()
+
+
 # ── 2. 鉴权 / 旧账号兼容 ──────────────────────────────────────────────────────
 
 
@@ -335,6 +617,13 @@ def test_cross_day_aunt_checkup_fixed_tz_reopen_dedup_and_close_withdrawal(
     # 固定入账时刻：2026-12-04 10:00 Asia/Shanghai（周五）-> 下周三必为 2026-12-09
     clock = {"now": datetime(2026, 12, 4, 10, 0, tzinfo=sh_tz)}
     monkeypatch.setattr("app.core.timeutil.local_now", lambda: clock["now"])
+    seq_counter = {"n": 0}
+
+    def _fixed_ingress(_db, _port, _uid, _cid):
+        seq_counter["n"] += 1
+        return seq_counter["n"], clock["now"]
+
+    monkeypatch.setattr("app.api.chat.allocate_turn_ingress", _fixed_ingress)
 
     injected_hooks_log: list[dict | None] = []
     replies = iter(
@@ -515,7 +804,15 @@ def test_sync_and_stream_paths_share_identical_hook_ledger_and_budget_cap(
     uid_stream, h_stream = auth_headers("c10_stream")
     sh_tz = ZoneInfo("Asia/Shanghai")
     monkeypatch.setattr(settings, "app_local_tz", "Asia/Shanghai")
-    monkeypatch.setattr("app.core.timeutil.local_now", lambda: datetime(2026, 12, 4, 10, 0, tzinfo=sh_tz))
+    fixed_dt = datetime(2026, 12, 4, 10, 0, tzinfo=sh_tz)
+    monkeypatch.setattr("app.core.timeutil.local_now", lambda: fixed_dt)
+    seq_counter = {"n": 0}
+
+    def _fixed_ingress(_db, _port, _uid, _cid):
+        seq_counter["n"] += 1
+        return seq_counter["n"], fixed_dt + timedelta(seconds=seq_counter["n"])
+
+    monkeypatch.setattr("app.api.chat.allocate_turn_ingress", _fixed_ingress)
 
     sync_injected: list[dict | None] = []
     stream_injected: list[dict | None] = []
@@ -623,7 +920,15 @@ def test_two_users_interleaved_hook_isolation_idor_and_purge(
     uid_b, h_b = auth_headers("c10_ub")
     sh_tz = ZoneInfo("Asia/Shanghai")
     monkeypatch.setattr(settings, "app_local_tz", "Asia/Shanghai")
-    monkeypatch.setattr("app.core.timeutil.local_now", lambda: datetime(2026, 12, 4, 10, 0, tzinfo=sh_tz))
+    fixed_dt = datetime(2026, 12, 4, 10, 0, tzinfo=sh_tz)
+    monkeypatch.setattr("app.core.timeutil.local_now", lambda: fixed_dt)
+    seq_counter = {"n": 0}
+
+    def _fixed_ingress(_db, _port, _uid, _cid):
+        seq_counter["n"] += 1
+        return seq_counter["n"], fixed_dt + timedelta(seconds=seq_counter["n"])
+
+    monkeypatch.setattr("app.api.chat.allocate_turn_ingress", _fixed_ingress)
 
     seen_by_user: dict[str, list[dict | None]] = {uid_a: [], uid_b: []}
 
@@ -698,5 +1003,414 @@ def test_two_users_interleaved_hook_isolation_idor_and_purge(
         db.rollback()
         cleanup_user(db, uid_a)
         cleanup_user(db, uid_b)
+        db.commit()
+        db.close()
+
+
+# ── 6. C-10 复审专项回归：错关/改期唯一键冲突、旧回复复活、跨午夜入站时间 ───────
+
+
+def test_api_disambiguated_closure_and_same_target_reschedule_no_unique_conflict(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.core.config import settings
+    from app.db.session import SessionLocal
+
+    uid, headers = auth_headers("c10_disambig")
+    sh_tz = ZoneInfo("Asia/Shanghai")
+    monkeypatch.setattr(settings, "app_local_tz", "Asia/Shanghai")
+    fixed_dt = datetime(2026, 12, 4, 10, 0, tzinfo=sh_tz)  # Friday
+    monkeypatch.setattr("app.core.timeutil.local_now", lambda: fixed_dt)
+    seq = {"n": 0}
+
+    def _fixed_ingress(_db, _port, _uid, _cid):
+        seq["n"] += 1
+        return seq["n"], fixed_dt + timedelta(seconds=seq["n"])
+
+    monkeypatch.setattr("app.api.chat.allocate_turn_ingress", _fixed_ingress)
+    monkeypatch.setattr(
+        "app.api.chat.call_agent_chat",
+        lambda *_a, **_kw: AgentChatResult(text="好的，我记住了。", latency_ms=10, raw={"reply": "好的，我记住了。"}),
+    )
+
+    db = SessionLocal()
+    try:
+        r1 = client.post("/api/v1/chat/messages", json={"content": "下周三我要陪妈妈复查。"}, headers=headers)
+        assert r1.status_code == 200, r1.text
+        conv_id = r1.json()["data"]["conversation_id"]
+        r2 = client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "下周三我要陪张阿姨复查。"},
+            headers=headers,
+        )
+        assert r2.status_code == 200, r2.text
+
+        # 「妈妈的复查已经完成了」只关闭妈妈，不误关张阿姨
+        r3 = client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "妈妈的复查已经完成了。"},
+            headers=headers,
+        )
+        assert r3.status_code == 200, r3.text
+        open_items = client.get("/api/v1/chat/hooks", headers=headers).json()["data"]["items"]
+        assert len(open_items) == 1
+        assert open_items[0]["target"] == "张阿姨"
+
+        # 新增第二条同对象不同日期的复查（下周五 2026-12-11）
+        r4 = client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "下周五我要陪张阿姨复查。"},
+            headers=headers,
+        )
+        assert r4.status_code == 200, r4.text
+        open_items = client.get("/api/v1/chat/hooks", headers=headers).json()["data"]["items"]
+        assert sorted(item["due_date"] for item in open_items) == ["2026-12-09", "2026-12-11"]
+
+        # 只改周三那条到下周六：仅改 12-09 -> 12-12，保留 12-11，绝不触发唯一键冲突回滚
+        r5 = client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "把周三陪张阿姨复查改到下周六。"},
+            headers=headers,
+        )
+        assert r5.status_code == 200, r5.text
+        open_items = client.get("/api/v1/chat/hooks", headers=headers).json()["data"]["items"]
+        assert sorted(item["due_date"] for item in open_items) == ["2026-12-11", "2026-12-12"]
+
+        # 若明确把 12-12 改期到已有相同事项的 12-11：干净合并，不撞唯一约束回滚
+        r6 = client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "把12月12日陪张阿姨复查改到12月11日。"},
+            headers=headers,
+        )
+        assert r6.status_code == 200, r6.text
+        open_items = client.get("/api/v1/chat/hooks", headers=headers).json()["data"]["items"]
+        assert [item["due_date"] for item in open_items] == ["2026-12-11"]
+    finally:
+        db.rollback()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()
+
+
+def test_stale_paused_duplicate_reply_cannot_resurrect_cancelled_hook(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.db.session import SessionLocal
+    from app.main import app
+    from fastapi.testclient import TestClient
+
+    uid, headers = auth_headers("c10_no_resurrect")
+
+    entered_pause = threading.Event()
+    release_pause = threading.Event()
+    call_count = {"n": 0}
+    lock = threading.Lock()
+
+    def _controlled_agent(user_id: str, message: str, conversation_id: str, **kw) -> AgentChatResult:
+        with lock:
+            call_count["n"] += 1
+            idx = call_count["n"]
+        # 第 2 次与第 4 次请求（较早进入的重复请求）在 agent 调用处暂停，等待手动取消后再放行
+        if idx in (2, 4):
+            entered_pause.set()
+            assert release_pause.wait(timeout=10), "timed out waiting for release_pause"
+        txt = "好，下周三提醒你陪阿姨复查。"
+        return AgentChatResult(text=txt, latency_ms=20, raw={"reply": txt})
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", _controlled_agent)
+
+    db = SessionLocal()
+    try:
+        # 场景 A：已有 open 事项 -> 暂停较早进入的重复请求 -> 手动取消 -> 放行旧回复，绝不复活
+        r1 = client.post("/api/v1/chat/messages", json={"content": "下周三提醒你陪阿姨复查"}, headers=headers)
+        assert r1.status_code == 200, r1.text
+        conv_id = r1.json()["data"]["conversation_id"]
+        hooks = client.get("/api/v1/chat/hooks", headers=headers).json()["data"]["items"]
+        assert len(hooks) == 1
+        hook_id = hooks[0]["id"]
+
+        def _send_dup() -> int:
+            with TestClient(app) as tc:
+                resp = tc.post(
+                    "/api/v1/chat/messages",
+                    json={"conversation_id": conv_id, "content": "下周三提醒你陪阿姨复查"},
+                    headers=headers,
+                )
+                return resp.status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_old = pool.submit(_send_dup)
+            assert entered_pause.wait(timeout=10), "duplicate request did not pause in agent"
+
+            r_cancel = client.post(
+                f"/api/v1/chat/hooks/{hook_id}/close",
+                json={"status": "cancelled", "reason": "手动取消"},
+                headers=headers,
+            )
+            assert r_cancel.status_code == 200, r_cancel.text
+            assert r_cancel.json()["data"]["status"] == "cancelled"
+
+            release_pause.set()
+            assert fut_old.result(timeout=10) == 200
+
+        after_a = client.get("/api/v1/chat/hooks", headers=headers).json()["data"]
+        assert after_a["total_open"] == 0, f"旧回复不得复活已取消事项: {after_a}"
+        assert after_a["items"] == []
+
+        # 场景 B：取消之后重新发起的新请求仍可合法创建，再复现「较早请求暂停 + 较新请求建档并取消 + 放行旧请求」
+        entered_pause.clear()
+        release_pause.clear()
+
+        # call #3: 新请求正常重新入账
+        r_new = client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "下周三提醒你陪阿姨复查"},
+            headers=headers,
+        )
+        assert r_new.status_code == 200, r_new.text
+        hooks_b = client.get("/api/v1/chat/hooks", headers=headers).json()["data"]["items"]
+        assert len(hooks_b) == 1
+        # 先取消掉，让场景 B 从 0 条 open 开始
+        assert (
+            client.post(
+                f"/api/v1/chat/hooks/{hooks_b[0]['id']}/close",
+                json={"status": "cancelled"},
+                headers=headers,
+            ).status_code
+            == 200
+        )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            # call #4 (较早入站) 暂停在 agent
+            fut_older = pool.submit(_send_dup)
+            assert entered_pause.wait(timeout=10), "older request did not pause in agent"
+
+            # call #5 (较晚入站) 先完成并创建 open 事项
+            r_newer = client.post(
+                "/api/v1/chat/messages",
+                json={"conversation_id": conv_id, "content": "下周三提醒你陪阿姨复查"},
+                headers=headers,
+            )
+            assert r_newer.status_code == 200, r_newer.text
+            open_b = client.get("/api/v1/chat/hooks", headers=headers).json()["data"]["items"]
+            assert len(open_b) == 1
+
+            # 手动取消较晚请求创建的事项
+            assert (
+                client.post(
+                    f"/api/v1/chat/hooks/{open_b[0]['id']}/close",
+                    json={"status": "cancelled", "reason": "手动取消"},
+                    headers=headers,
+                ).status_code
+                == 200
+            )
+
+            # 放行更早入站的 call #4
+            release_pause.set()
+            assert fut_older.result(timeout=10) == 200
+
+        after_b = client.get("/api/v1/chat/hooks", headers=headers).json()["data"]
+        assert after_b["total_open"] == 0, f"较早入站的旧回复不得复活已取消事项: {after_b}"
+        assert after_b["items"] == []
+    finally:
+        db.rollback()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()
+
+
+def test_late_reply_preserves_independent_open_hook(client, auth_headers, cleanup_user, monkeypatch):
+    from app.db.session import SessionLocal
+
+    uid, headers = auth_headers("c10_late_independent")
+    old_content = "我明天要陪阿姨复查。"
+    new_content = "我后天要给老爸寄材料。"
+    entered = threading.Event()
+    release = threading.Event()
+
+    def reply(user_id: str, message: str, conversation_id: str, **kwargs) -> AgentChatResult:
+        if message == old_content:
+            entered.set()
+            assert release.wait(10)
+        return AgentChatResult(text="收到，我在听。", latency_ms=20, raw={})
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", reply)
+    db = SessionLocal()
+    try:
+        seed = client.post("/api/v1/chat/messages", json={"content": "你好。"}, headers=headers)
+        assert seed.status_code == 200
+        conversation_id = seed.json()["data"]["conversation_id"]
+
+        def send(msg: str) -> int:
+            response = client.post("/api/v1/chat/messages", headers=headers,
+                                   json={"content": msg, "conversation_id": conversation_id})
+            return response.status_code
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            old = executor.submit(send, old_content)
+            try:
+                assert entered.wait(10)
+                assert send(new_content) == 200
+            finally:
+                release.set()
+            assert old.result(timeout=10) == 200
+
+        items = client.get("/api/v1/chat/hooks", headers=headers).json()["data"]["items"]
+        assert [(item["target"], item["status"]) for item in items] == [("阿姨", "open"), ("老爸", "open")]
+    finally:
+        db.rollback()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()
+
+
+def test_late_same_hook_mutations_respect_persisted_order(auth_headers, cleanup_user):
+    from app.db.session import SessionLocal
+    from app.infra.unfinished_hooks import DbUnfinishedHookAdapter
+
+    uid, _ = auth_headers("c10_late_same_hook")
+    ref = date(2026, 12, 4)
+    db = SessionLocal()
+    try:
+        def apply(seq: int, message: str) -> list[UnfinishedHookItem]:
+            return DbUnfinishedHookAdapter(db).apply_turn(uid, None, HookTurnInput(
+                user_text=message, reply_text="好的。", reference_date=ref,
+                turn_seq=seq, turn_at=datetime(2026, 12, 4, 12, seq, tzinfo=UTC),
+            ))
+
+        before = apply(2, "我下周三要陪阿姨复查。")
+        assert len(before) == 1
+        original_id = before[0].id
+        moved = apply(6, "把周三那条陪阿姨复查改到下周五。")
+        assert [(h.id, h.due_date) for h in moved] == [(original_id, date(2026, 12, 11))]
+
+        for seq, text in (
+            (3, "陪阿姨复查取消了。"),
+            (4, "陪阿姨复查改到下周六。"),
+            (5, "我下周三要陪阿姨复查。"),
+        ):
+            rows = apply(seq, text)
+            assert [(h.id, h.due_date, h.mention_count) for h in rows] == [
+                (original_id, date(2026, 12, 11), 2)
+            ]
+
+        recreated = apply(7, "我下周三要陪阿姨复查。")
+        assert [h.due_date for h in recreated] == [date(2026, 12, 9), date(2026, 12, 11)]
+    finally:
+        db.rollback()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()
+
+
+def test_close_before_first_hook_reply_stays_private_and_blocks_only_old_creation(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.db.session import SessionLocal
+
+    uid, headers = auth_headers("c10_close_before_create")
+    create = "下周三提醒我陪阿姨复查。"
+    cancel = "下周三陪阿姨复查不用提醒了。"
+    entered = threading.Event()
+    release = threading.Event()
+
+    def reply(user_id: str, message: str, conversation_id: str, **kwargs) -> AgentChatResult:
+        if message == create and not release.is_set():
+            entered.set()
+            assert release.wait(10)
+        text = "下周三我会提醒你陪阿姨复查。" if message == create else "收到，我在听。"
+        return AgentChatResult(text=text, latency_ms=20, raw={})
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", reply)
+    db = SessionLocal()
+    try:
+        seed = client.post("/api/v1/chat/messages", json={"content": "我后天要给老爸寄材料。"}, headers=headers)
+        assert seed.status_code == 200
+        conversation_id = seed.json()["data"]["conversation_id"]
+
+        def send(msg: str) -> int:
+            response = client.post("/api/v1/chat/messages", headers=headers,
+                                   json={"content": msg, "conversation_id": conversation_id})
+            return response.status_code
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            old = executor.submit(send, create)
+            try:
+                assert entered.wait(10)
+                assert send(cancel) == 200
+            finally:
+                release.set()
+            assert old.result(timeout=10) == 200
+
+        def all_targets() -> set[str]:
+            response = client.get("/api/v1/chat/hooks?status=all", headers=headers)
+            assert response.status_code == 200, response.text
+            return {item["target"] for item in response.json()["data"]["items"]}
+
+        assert all_targets() == {"老爸"}
+        assert send(create) == 200
+        assert all_targets() == {"阿姨", "老爸"}
+    finally:
+        db.rollback()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()
+
+
+def test_ingress_turn_at_resolves_relative_date_across_midnight_sync_and_stream(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.core.config import settings
+    from app.db.session import SessionLocal
+
+    uid_sync, h_sync = auth_headers("c10_mid_sync")
+    uid_stream, h_stream = auth_headers("c10_mid_stream")
+    sh_tz = ZoneInfo("Asia/Shanghai")
+    monkeypatch.setattr(settings, "app_local_tz", "Asia/Shanghai")
+
+    # 入站时刻：周日 2026-12-06 23:59 Asia/Shanghai（UTC 15:59）-> 下周三应为 2026-12-09
+    sunday_2359_utc = datetime(2026, 12, 6, 15, 59, tzinfo=UTC)
+    # 落库时刻：周一 2026-12-07 00:01 Asia/Shanghai -> 若误用落库时刻会被记到 2026-12-16
+    monday_0001_sh = datetime(2026, 12, 7, 0, 1, tzinfo=sh_tz)
+
+    monkeypatch.setattr("app.core.timeutil.local_now", lambda: monday_0001_sh)
+    seq = {"n": 0}
+
+    def _sunday_ingress(_db, _port, _uid, _cid):
+        seq["n"] += 1
+        return seq["n"], sunday_2359_utc
+
+    monkeypatch.setattr("app.api.chat.allocate_turn_ingress", _sunday_ingress)
+
+    reply_txt = "好，下周三提醒你陪阿姨复查。"
+    monkeypatch.setattr(
+        "app.api.chat.call_agent_chat",
+        lambda *_a, **_kw: AgentChatResult(text=reply_txt, latency_ms=20, raw={"reply": reply_txt}),
+    )
+
+    def _fake_stream(*_a, **_kw):
+        yield ("status", {"stage": "accepted"})
+        yield ("delta", reply_txt)
+        yield ("done", {"reply": reply_txt, "latency_ms": 20})
+
+    monkeypatch.setattr("app.api.chat.stream_agent_chat", _fake_stream)
+
+    db = SessionLocal()
+    try:
+        rs = client.post("/api/v1/chat/messages", json={"content": "下周三提醒你陪阿姨复查"}, headers=h_sync)
+        assert rs.status_code == 200, rs.text
+        sync_hooks = client.get("/api/v1/chat/hooks", headers=h_sync).json()["data"]["items"]
+        assert len(sync_hooks) == 1
+        assert sync_hooks[0]["due_date"] == "2026-12-09", f"同步路径跨午夜日期偏移: {sync_hooks}"
+
+        rt = client.post("/api/v1/chat/messages/stream", json={"content": "下周三提醒你陪阿姨复查"}, headers=h_stream)
+        assert rt.status_code == 200, rt.text
+        stream_hooks = client.get("/api/v1/chat/hooks", headers=h_stream).json()["data"]["items"]
+        assert len(stream_hooks) == 1
+        assert stream_hooks[0]["due_date"] == "2026-12-09", f"流式路径跨午夜日期偏移: {stream_hooks}"
+    finally:
+        db.rollback()
+        cleanup_user(db, uid_sync)
+        cleanup_user(db, uid_stream)
         db.commit()
         db.close()
