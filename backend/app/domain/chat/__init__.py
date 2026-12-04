@@ -1,5 +1,25 @@
-"""Chat domain package (C-12 conversation state pointer & C-10 unfinished hooks ledger)."""
+"""Chat domain package (C-09 commitment state, C-10 unfinished hooks, C-12 state pointer)."""
 
+from app.domain.chat.commitment_state import (
+    COMMITMENT_STATE_HEADER,
+    MAX_AGREEMENT_ITEM_LEN,
+    MAX_AGREEMENT_ITEMS,
+    MAX_COMMITMENT_STATE_CHARS,
+    MAX_COMMITMENT_STATE_DATA_CHARS,
+    MAX_STATUS_NOTE_LEN,
+    CommitmentItemCreate,
+    CommitmentItemPatch,
+    CommitmentSource,
+    CommitmentStateSnapshot,
+    CommitmentStateUpdate,
+    dedupe_agreements_against_promises,
+    empty_commitment_state,
+    normalize_agreements,
+    normalize_status_note,
+    project_commitment_state,
+    render_commitment_state_block,
+    render_commitment_state_data,
+)
 from app.domain.chat.state_pointer import (
     MAX_EMOTIONAL_TONE_LEN,
     MAX_STATE_POINTER_DATA_CHARS,
@@ -29,9 +49,20 @@ from app.domain.chat.unfinished_hooks import (
 )
 
 __all__ = [
+    "COMMITMENT_STATE_HEADER",
     "ChatStatePointerSnapshot",
+    "CommitmentItemCreate",
+    "CommitmentItemPatch",
+    "CommitmentSource",
+    "CommitmentStateSnapshot",
+    "CommitmentStateUpdate",
     "HookTurnInput",
+    "MAX_AGREEMENT_ITEM_LEN",
+    "MAX_AGREEMENT_ITEMS",
+    "MAX_COMMITMENT_STATE_CHARS",
+    "MAX_COMMITMENT_STATE_DATA_CHARS",
     "MAX_EMOTIONAL_TONE_LEN",
+    "MAX_STATUS_NOTE_LEN",
     "MAX_STATE_POINTER_DATA_CHARS",
     "MAX_STATE_POINTER_RENDER_CHARS",
     "MAX_TOPIC_LEN",
@@ -45,11 +76,18 @@ __all__ = [
     "UNFINISHED_HOOKS_HEADER",
     "UnfinishedHookItem",
     "compute_next_state_pointer",
+    "dedupe_agreements_against_promises",
+    "empty_commitment_state",
     "empty_state_pointer",
     "extract_turn_hook_plan",
     "format_hook_prompt_line",
+    "normalize_agreements",
+    "normalize_status_note",
+    "project_commitment_state",
     "project_state_pointer_fields",
     "project_unfinished_hooks",
+    "render_commitment_state_block",
+    "render_commitment_state_data",
     "render_unfinished_hooks_block",
     "resolve_chinese_due_date",
 ]

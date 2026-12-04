@@ -26,6 +26,11 @@ from app.api.chat_helpers import (
 from app.core import timeutil
 from app.core.timeutil import app_local_tz_name, local_now
 from app.db.models import ChatMessage
+from app.domain.chat.commitment_state import (
+    CommitmentStateSnapshot,
+    dedupe_agreements_against_promises,
+    project_commitment_state,
+)
 from app.domain.chat.state_pointer import (
     ChatStatePointerSnapshot,
     StatePointerTurnInput,
@@ -38,8 +43,10 @@ from app.domain.chat.unfinished_hooks import (
 )
 from app.domain.human import build_response_brief
 from app.domain.persona.invariants import InvariantsSnapshot
+from app.infra.commitment_state import DbCommitmentStateAdapter
 from app.infra.unfinished_hooks import DbUnfinishedHookAdapter
 from app.ports.chat_state import ChatStatePort
+from app.ports.commitment_state import CommitmentStatePort
 from app.ports.invariants import InvariantsPort
 from app.ports.memory import MemoryPort, MemorySnapshot
 from app.ports.persona import PersonaPort
@@ -292,6 +299,8 @@ def unfinished_hook_out(item: UnfinishedHookItem) -> UnfinishedHookOut:
         evidence_source=item.evidence_source,
         evidence_text=item.evidence_text,
         mention_count=item.mention_count,
+        user_edited=item.user_edited,
+        version=item.version,
         close_reason=item.close_reason,
         closed_at=item.closed_at.isoformat() if item.closed_at else None,
         created_at=item.created_at.isoformat() if item.created_at else None,
@@ -341,6 +350,54 @@ def unfinished_hooks_payload_safe(port: UnfinishedHookPort, user_id: str) -> dic
     except Exception:  # noqa: BLE001 —— 钩子账读失败不阻断对话、不编造条目
         logger.exception("未完成钩子账读取失败 user=%s", user_id)
         return unfinished_hooks_payload(None)
+
+
+def commitment_state_payload(
+    snapshot: CommitmentStateSnapshot | None,
+    open_hooks: list[UnfinishedHookItem] | None,
+    *,
+    standing_promises: list[str] | tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Project C-09 commitment state into model-visible shape (<= 400 chars; zero IDs; zero C-10/C-11 dupes)."""
+    open_only = [h for h in (open_hooks or ()) if h.status == "open"]
+    user_todo_count = sum(1 for h in open_only if h.kind == "user_todo")
+    assistant_followup_count = sum(1 for h in open_only if h.kind == "assistant_followup")
+    pending_outcome_count = sum(1 for h in open_only if h.kind == "pending_outcome")
+    raw_agreements = snapshot.agreements if snapshot is not None else ()
+    unique_agreements = dedupe_agreements_against_promises(raw_agreements, standing_promises)
+    fitted_agreements, fitted_note, _ = project_commitment_state(
+        unique_agreements,
+        snapshot.status_note if snapshot is not None else None,
+        user_todo_count=user_todo_count,
+        assistant_followup_count=assistant_followup_count,
+        pending_outcome_count=pending_outcome_count,
+    )
+    return {
+        "agreements": list(fitted_agreements),
+        "status_note": fitted_note,
+        "user_todo_count": user_todo_count,
+        "assistant_followup_count": assistant_followup_count,
+        "pending_outcome_count": pending_outcome_count,
+    }
+
+
+def commitment_state_payload_safe(
+    port: CommitmentStatePort,
+    user_id: str,
+    open_hooks: list[UnfinishedHookItem] | None,
+    *,
+    standing_promises: list[str] | tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Read user-scoped C-09 commitment state for prompt injection; errors degrade cleanly without fabricating."""
+    try:
+        return commitment_state_payload(
+            port.get(user_id),
+            open_hooks,
+            standing_promises=standing_promises,
+        )
+    except Exception:  # noqa: BLE001 —— 约定状态读失败不阻断对话、不编造条目
+        logger.exception("约定状态层读取失败 user=%s", user_id)
+        return commitment_state_payload(None, open_hooks, standing_promises=standing_promises)
 
 
 def _local_date_from_turn_at(turn_at: datetime | None) -> date | None:
@@ -400,13 +457,26 @@ def build_turn_context(
     invariants_port: InvariantsPort,
     chat_state_port: ChatStatePort,
     unfinished_hook_port: UnfinishedHookPort | None = None,
+    commitment_state_port: CommitmentStatePort | None = None,
 ) -> dict[str, Any]:
     """Assemble shared per-turn agent kwargs for both sync and stream chat paths."""
     persona = _persona_with_digest(db, user_id, _persona_payload(persona_port, user_id))
     invariants = invariants_payload_safe(invariants_port, user_id)
     state_pointer = state_pointer_payload_safe(chat_state_port, user_id, conversation_id)
     hook_port = unfinished_hook_port or DbUnfinishedHookAdapter(db)
-    unfinished_hooks = unfinished_hooks_payload_safe(hook_port, user_id)
+    try:
+        open_hooks = hook_port.list_hooks(user_id, include_closed=False)
+    except Exception:  # noqa: BLE001 —— 钩子账读失败不阻断对话、不编造条目
+        logger.exception("未完成钩子账读取失败 user=%s", user_id)
+        open_hooks = []
+    unfinished_hooks = unfinished_hooks_payload(open_hooks)
+    commit_port = commitment_state_port or DbCommitmentStateAdapter(db)
+    commitment_state = commitment_state_payload_safe(
+        commit_port,
+        user_id,
+        open_hooks,
+        standing_promises=invariants.get("promises") or (),
+    )
     response_brief = build_response_brief(content, message_id=message_id).model_dump()
     environment = environment_payload()
     try:
@@ -418,6 +488,7 @@ def build_turn_context(
         "persona": persona,
         "invariants": invariants,
         "state_pointer": state_pointer,
+        "commitment_state": commitment_state,
         "unfinished_hooks": unfinished_hooks,
         "response_brief": response_brief,
         "environment": environment,
@@ -493,6 +564,8 @@ __all__ = [
     "allocate_turn_ingress",
     "allocate_turn_seq_safe",
     "build_turn_context",
+    "commitment_state_payload",
+    "commitment_state_payload_safe",
     "environment_payload",
     "invariants_payload",
     "invariants_payload_safe",

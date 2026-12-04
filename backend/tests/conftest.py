@@ -155,6 +155,7 @@ def cleanup_user_data(db, user_id: str) -> list[str]:
         ("profile_dimension_pending", "DELETE FROM profile_dimension_pending WHERE user_id = :uid"),
         ("profile_dimension_history", "DELETE FROM profile_dimension_history WHERE user_id = :uid"),
         ("user_profile", "DELETE FROM user_profile WHERE user_id = :uid"),
+        ("chat_commitment_states", "DELETE FROM chat_commitment_states WHERE user_id = :uid"),
         ("user_context_invariants", "DELETE FROM user_context_invariants WHERE user_id = :uid"),
         ("sensitive_words", "DELETE FROM sensitive_words WHERE user_id = :uid"),
         ("devices", "DELETE FROM devices WHERE user_id = :uid"),

@@ -66,6 +66,14 @@
 			}
 		},
 		{
+			"path": "pages/commitments/commitments",
+			"style": {
+				"navigationBarTitleText": "我们的约定",
+				"navigationStyle": "custom",
+				"enablePullDownRefresh": false
+			}
+		},
+		{
 			"path": "pages/account/security",
 			"style": {
 				"navigationBarTitleText": "账号与安全",

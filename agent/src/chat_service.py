@@ -303,6 +303,18 @@ class StatePointerInjection(BaseModel):
     unanswered_items: list[str] = Field(default_factory=list, max_length=10)
 
 
+class CommitmentStateInjection(BaseModel):
+    """C-09 约定状态层（可选）：用户可查可改的双方现行约定与 C-10 计数引用，不含内部 ID。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    agreements: list[str] = Field(default_factory=list, max_length=12)
+    status_note: str | None = Field(None, max_length=120)
+    user_todo_count: int = Field(0, ge=0, le=500)
+    assistant_followup_count: int = Field(0, ge=0, le=500)
+    pending_outcome_count: int = Field(0, ge=0, le=500)
+
+
 class UnfinishedHookItemInjection(BaseModel):
     """C-10 单条未完成钩子（仅模型可见字段，不含内部 ID）。"""
 
@@ -336,6 +348,9 @@ class ChatRequest(BaseModel):
     persona: PersonaInjection | None = Field(None, description="本轮角色卡快照；只追加注入，不重建角色卡")
     invariants: InvariantsInjection | None = Field(None, description="C-11 用户确认不变量表；每轮常驻注入")
     state_pointer: StatePointerInjection | None = Field(None, description="C-12 会话状态指针；每轮按需覆盖注入")
+    commitment_state: CommitmentStateInjection | None = Field(
+        None, description="C-09 约定状态层；每轮整条投影注入 <=400 字（不重复展开 C-10/C-11）"
+    )
     unfinished_hooks: UnfinishedHooksInjection | None = Field(
         None, description="C-10 未完成钩子账；每轮按完整条目注入 <=300 字"
     )
@@ -408,6 +423,7 @@ def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
         persona=persona_ctx,
         invariants=req.invariants.model_dump() if req.invariants is not None else None,
         state_pointer=req.state_pointer.model_dump() if req.state_pointer is not None else None,
+        commitment_state=req.commitment_state.model_dump() if req.commitment_state is not None else None,
         unfinished_hooks=req.unfinished_hooks.model_dump() if req.unfinished_hooks is not None else None,
         response_brief=brief.model_dump() if brief else None,
         role_id=role_id,

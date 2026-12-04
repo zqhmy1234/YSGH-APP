@@ -83,6 +83,9 @@ class UnfinishedHookItem(BaseModel):
     source_user_message_id: str | None = None
     source_reply_message_id: str | None = None
     mention_count: int = 1
+    user_edited: bool = False
+    user_edited_at: datetime | None = None
+    version: int = 1
     close_reason: str | None = None
     closed_at: datetime | None = None
     created_at: datetime | None = None

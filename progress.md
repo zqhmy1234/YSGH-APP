@@ -1168,3 +1168,11 @@ ShareSheet（须真机验"保存到相册"）。
 - 按事项记录入站顺序。隔离 PostgreSQL 验证两条独立并发事项都能入账，旧请求无法覆盖较新的同一事项。明确取消先于首次建档时，拦住对应旧请求并保留其他事项，后续明确重提可以重新入账。
 - 复验疑问和假设不改账、在预约日之后明确完成可关闭、按原预约日改期和助手只接受其中一项的场景。独立定向 93 项及额外探针通过，命令入口为 `backend/tests/chat/test_context_unfinished_hooks.py`、`backend/tests/chat/test_context_state_pointer.py`、`backend/tests/persona/test_context_invariants.py`、`backend/tests/test_chat.py`、`backend/tests/test_chat_stream.py` 和 `backend/tests/test_import_boundary.py`。
 - 唯一迁移 head 为 `c10b2c3d4e5f`。空库初始化、含真实旧结构事项的 C-10 库升级及 `alembic check` 通过。本轮未跑全量门禁。
+
+## 2026-12-04 · C-09 约定状态层候选
+
+- 在 `codex/context-c09`（起点 `96b70d12a7986da9bcab94626634e71a874efb6a`）实现统一约定状态层：新增 L0 模型 `chat_commitment_states` 与迁移 `c09a1b2c3d4e`（`down_revision = c10b2c3d4e5f`，同时为 `chat_unfinished_hooks` 增加 `previous_dedupe_keys`/`user_edited`/`user_edited_at`/`version`），L1 纯域 `backend/app/domain/chat/commitment_state.py`（出站整条投影 `<= 400` 字，自动去重 C-11 常驻承诺，仅引用 C-10 未完成计数避免重复注入），L2 端口 `app/ports/commitment_state.py` 及 `DbCommitmentStateAdapter`（事务级 `pg_advisory_xact_lock` + PG `clock_timestamp()` + 单调版本号），并在 `DbUnfinishedHookAdapter` 中确保用户通过 C-09 发起的新增/更正/关闭压过晚到自动回复或旧历史。
+- 新增 `GET/PUT/PATCH /api/v1/chat/commitments`、`POST /api/v1/chat/commitments/items`、`PUT/PATCH /api/v1/chat/commitments/items/{item_id}` 与注销清理，重新导出 `docs/openapi.json`；同步与流式对话共用 `build_turn_context` 装配每轮 `commitment_state` 并经 `agent/src/agents/prompt_layers.py`（`commitment_state_rules` 优先级 26 / `commitment_state` 优先级 27、`data` 权威）与 `output_validator.py` 注入。
+- 客户端新增 `client/pages/commitments/commitments.uvue`（「我们的约定」）、`client/utils/commitments_api.uts` 与 `client/utils/contract.uts` 路径常量，在 AI 对话顶条 `ChatStateStrip.uvue` 与 `pages/settings/settings.uvue` 提供双入口，并在 `session_reset.uts` 登出/切号时清理本地缓存。
+- 隔离 PostgreSQL 迁移验证通过：唯一 head `c09a1b2c3d4e`，空库 `scripts/init_db.py` + `alembic check` 零漂移，从 `c10b2c3d4e5f` 升级保留既有钩子行（`user_edited=False, version=1`），降级再升级幂等且 `alembic check` 通过。
+- 隔离 PostgreSQL 后端定向回归 97 项全过（C-09/C-10/C-12/C-11/同步与流式聊天/导入边界），离线 Agent Prompt 层 34 项全过，Ruff 检查 0 错。客户端 HBuilderX 编译与真机验收、依赖 `langchain_core` 的 Agent 运行时测试及真实模型跨天遵循待隔离环境补测。

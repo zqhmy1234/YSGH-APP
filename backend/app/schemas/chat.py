@@ -8,10 +8,10 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # 契约枚举（客户端 TabAi 的渲染分支依据）
 ReplyKind = Literal["bubble", "plain", "cards", "confirm", "typing", "plain+chips"]
@@ -156,6 +156,8 @@ class UnfinishedHookOut(BaseModel):
     evidence_source: Literal["user", "assistant", "both"]
     evidence_text: str
     mention_count: int = 1
+    user_edited: bool = False
+    version: int = 1
     close_reason: str | None = None
     closed_at: str | None = None
     created_at: str | None = None
@@ -176,3 +178,81 @@ class UnfinishedHookCloseIn(BaseModel):
 
     status: Literal["completed", "cancelled"] = "completed"
     reason: str | None = Field(None, max_length=120, description="可选关闭说明")
+
+
+class CommitmentBudgetOut(BaseModel):
+    """C-09 与 C-10 出站预算及实际投影统计。"""
+
+    commitment_max_chars: int = 400
+    commitment_rendered_chars: int = 0
+    commitment_injected_agreements: int = 0
+    hooks_max_chars: int = 300
+    hooks_injected_count: int = 0
+
+
+class CommitmentStateOut(BaseModel):
+    """C-09 约定状态层统一视图（双方约过什么 / 谁答应做什么 / 还有什么悬着）。"""
+
+    source: Literal["user", "derived", "empty"] = "empty"
+    agreements: list[str] = Field(default_factory=list, description="用户确认的双方现行约定（C-09 自持）")
+    standing_promises: list[str] = Field(
+        default_factory=list, description="引用自不变量表（C-11）的长期承诺（只读引用，出站不重复注入）"
+    )
+    status_note: str | None = Field(None, description="用户确认的当前约定状态说明")
+    user_todos: list[UnfinishedHookOut] = Field(
+        default_factory=list, description="用户答应/要做的未完成事项（引用 C-10 真源）"
+    )
+    assistant_followups: list[UnfinishedHookOut] = Field(
+        default_factory=list, description="助手答应跟进/提醒的未完成事项（引用 C-10 真源）"
+    )
+    pending_outcomes: list[UnfinishedHookOut] = Field(
+        default_factory=list, description="悬着未决的事项（引用 C-10 真源）"
+    )
+    closed_items: list[UnfinishedHookOut] = Field(
+        default_factory=list, description="已关闭事项（仅 include_closed=true 时返回，不进模型未完成注入）"
+    )
+    version: int = 0
+    updated_at: str | None = None
+    budget: CommitmentBudgetOut = Field(default_factory=CommitmentBudgetOut)
+
+
+class CommitmentStateUpdateIn(BaseModel):
+    """整体保存用户的双方约定与当前状态说明（PUT）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agreements: list[str] = Field(default_factory=list, max_length=12)
+    status_note: str | None = Field(None, max_length=120)
+
+
+class CommitmentStatePatchIn(BaseModel):
+    """局部更正用户的双方约定或状态说明（PATCH）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agreements: list[str] | None = Field(default=None, max_length=12)
+    status_note: str | None = Field(default=None, max_length=120)
+
+
+class CommitmentItemCreateIn(BaseModel):
+    """用户主动新增一条待办/跟进/悬决约定（直接写入 C-10 真源并标记 user_edited=true）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["user_todo", "assistant_followup", "pending_outcome"] = "user_todo"
+    summary: str = Field(..., min_length=1, max_length=64)
+    target: str | None = Field(None, max_length=40)
+    due_date: date | None = None
+
+
+class CommitmentItemPatchIn(BaseModel):
+    """用户更正单条约定事项的内容、归属、日期或状态（优先级高于自动抽取）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["user_todo", "assistant_followup", "pending_outcome"] | None = None
+    summary: str | None = Field(None, min_length=1, max_length=64)
+    target: str | None = Field(None, max_length=40)
+    due_date: date | None = None
+    status: Literal["open", "completed", "cancelled"] | None = None
+    close_reason: str | None = Field(None, max_length=120)
