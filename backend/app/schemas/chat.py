@@ -141,3 +141,38 @@ class ChatConversationOut(BaseModel):
 
 class ChatConversationListOut(BaseModel):
     conversations: list[ChatConversationOut]
+
+
+class UnfinishedHookOut(BaseModel):
+    """C-10 未完成钩子账单条视图（公开读取，含归属、日期、对象与证据摘要）。"""
+
+    id: str
+    kind: Literal["user_todo", "assistant_followup", "pending_outcome"]
+    owner: Literal["user", "assistant", "shared"]
+    status: Literal["open", "completed", "cancelled"]
+    summary: str
+    target: str | None = None
+    due_date: str | None = Field(None, description="已落定的本地日期 YYYY-MM-DD；无明确日期时为 null")
+    evidence_source: Literal["user", "assistant", "both"]
+    evidence_text: str
+    mention_count: int = 1
+    close_reason: str | None = None
+    closed_at: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class UnfinishedHookListOut(BaseModel):
+    """C-10 未完成钩子账列表响应（旧账号无记录时诚实返回 source=empty、items=[]）。"""
+
+    source: Literal["ledger", "empty"] = "empty"
+    total_open: int = 0
+    injected_count: int = 0
+    items: list[UnfinishedHookOut] = Field(default_factory=list)
+
+
+class UnfinishedHookCloseIn(BaseModel):
+    """手动关闭未完成钩子（完成或取消）。"""
+
+    status: Literal["completed", "cancelled"] = "completed"
+    reason: str | None = Field(None, max_length=120, description="可选关闭说明")

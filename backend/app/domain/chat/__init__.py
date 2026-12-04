@@ -1,4 +1,4 @@
-"""Chat domain package (C-12 conversation state pointer)."""
+"""Chat domain package (C-12 conversation state pointer & C-10 unfinished hooks ledger)."""
 
 from app.domain.chat.state_pointer import (
     MAX_EMOTIONAL_TONE_LEN,
@@ -15,19 +15,41 @@ from app.domain.chat.state_pointer import (
     empty_state_pointer,
     project_state_pointer_fields,
 )
+from app.domain.chat.unfinished_hooks import (
+    MAX_UNFINISHED_HOOKS_CHARS,
+    MAX_UNFINISHED_HOOKS_DATA_CHARS,
+    UNFINISHED_HOOKS_HEADER,
+    HookTurnInput,
+    UnfinishedHookItem,
+    extract_turn_hook_plan,
+    format_hook_prompt_line,
+    project_unfinished_hooks,
+    render_unfinished_hooks_block,
+    resolve_chinese_due_date,
+)
 
 __all__ = [
     "ChatStatePointerSnapshot",
+    "HookTurnInput",
     "MAX_EMOTIONAL_TONE_LEN",
     "MAX_STATE_POINTER_DATA_CHARS",
     "MAX_STATE_POINTER_RENDER_CHARS",
     "MAX_TOPIC_LEN",
     "MAX_UNANSWERED_ITEM_LEN",
     "MAX_UNANSWERED_ITEMS",
+    "MAX_UNFINISHED_HOOKS_CHARS",
+    "MAX_UNFINISHED_HOOKS_DATA_CHARS",
     "STATE_POINTER_HEADER",
     "StatePointerSource",
     "StatePointerTurnInput",
+    "UNFINISHED_HOOKS_HEADER",
+    "UnfinishedHookItem",
     "compute_next_state_pointer",
     "empty_state_pointer",
+    "extract_turn_hook_plan",
+    "format_hook_prompt_line",
     "project_state_pointer_fields",
+    "project_unfinished_hooks",
+    "render_unfinished_hooks_block",
+    "resolve_chinese_due_date",
 ]

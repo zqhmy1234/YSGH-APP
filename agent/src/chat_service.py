@@ -303,6 +303,26 @@ class StatePointerInjection(BaseModel):
     unanswered_items: list[str] = Field(default_factory=list, max_length=10)
 
 
+class UnfinishedHookItemInjection(BaseModel):
+    """C-10 单条未完成钩子（仅模型可见字段，不含内部 ID）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    kind: str = Field("user_todo", max_length=32)
+    owner: str = Field("user", max_length=24)
+    summary: str = Field(..., min_length=1, max_length=80)
+    target: str | None = Field(None, max_length=40)
+    due_date: str | None = Field(None, max_length=16)
+
+
+class UnfinishedHooksInjection(BaseModel):
+    """C-10 未完成钩子账（可选）：每轮按完整条目注入，上限 300 字。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    items: list[UnfinishedHookItemInjection] = Field(default_factory=list, max_length=20)
+
+
 class ChatRequest(BaseModel):
     """对话请求。
 
@@ -316,6 +336,9 @@ class ChatRequest(BaseModel):
     persona: PersonaInjection | None = Field(None, description="本轮角色卡快照；只追加注入，不重建角色卡")
     invariants: InvariantsInjection | None = Field(None, description="C-11 用户确认不变量表；每轮常驻注入")
     state_pointer: StatePointerInjection | None = Field(None, description="C-12 会话状态指针；每轮按需覆盖注入")
+    unfinished_hooks: UnfinishedHooksInjection | None = Field(
+        None, description="C-10 未完成钩子账；每轮按完整条目注入 <=300 字"
+    )
     response_brief: ResponseBriefInjection | None = Field(None, description="本轮回应说明；每请求独立")
     # 动态层（2026-11-28）：全部 optional；旧调用方不发 ⇒ 不渲染，行为逐字不变。
     environment: EnvironmentInjection | None = Field(None, description="本轮日期/时区/平台/能力")
@@ -385,6 +408,7 @@ def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
         persona=persona_ctx,
         invariants=req.invariants.model_dump() if req.invariants is not None else None,
         state_pointer=req.state_pointer.model_dump() if req.state_pointer is not None else None,
+        unfinished_hooks=req.unfinished_hooks.model_dump() if req.unfinished_hooks is not None else None,
         response_brief=brief.model_dump() if brief else None,
         role_id=role_id,
         version=version,

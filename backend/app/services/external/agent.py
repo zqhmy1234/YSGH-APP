@@ -63,6 +63,7 @@ def call_agent_chat(
     persona: dict | None = None,
     invariants: dict | None = None,
     state_pointer: dict | None = None,
+    unfinished_hooks: dict | None = None,
     response_brief: dict | None = None,
     environment: dict | None = None,
     memory_snapshot: dict | None = None,
@@ -102,6 +103,8 @@ def call_agent_chat(
         payload["invariants"] = invariants
     if state_pointer is not None:
         payload["state_pointer"] = state_pointer
+    if unfinished_hooks is not None:
+        payload["unfinished_hooks"] = unfinished_hooks
     if response_brief:
         payload["response_brief"] = response_brief
     # 动态层（2026-11-28）：缺省不发送，旧调用方 payload 逐字不变。
@@ -199,6 +202,7 @@ def stream_agent_chat(
     persona: dict | None = None,
     invariants: dict | None = None,
     state_pointer: dict | None = None,
+    unfinished_hooks: dict | None = None,
     response_brief: dict | None = None,
     environment: dict | None = None,
     memory_snapshot: dict | None = None,
@@ -233,6 +237,8 @@ def stream_agent_chat(
         payload["invariants"] = invariants
     if state_pointer is not None:
         payload["state_pointer"] = state_pointer
+    if unfinished_hooks is not None:
+        payload["unfinished_hooks"] = unfinished_hooks
     if response_brief:
         payload["response_brief"] = response_brief
     # 与非流式同口径：动态层缺省不发送，旧调用方 payload 逐字不变。

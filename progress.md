@@ -1155,3 +1155,10 @@ ShareSheet（须真机验"保存到相册"）。
 
 - `codex/context-engineering` 从独立复审通过的 C-11 `e8a1e543` 快进纳入 C-12 `d6284299`，保留两项的复审提交。隔离库升级后 `alembic current` 与 `alembic heads` 均为唯一 head `c12a3b4c5d6e`，父迁移为 `c11b3c4d5e6f`。
 - C-10 从本次收口提交串行接手。当前状态和验收余项见 `STATE.md`。
+
+## 2026-12-04 · C-10 未完成钩子账候选
+
+- 在 `codex/context-c10`（起点 `4f821a65562efb383d6ece557e4f83e3feaa8522`）新增跨天未完成钩子账本（L1 域 `backend/app/domain/chat/unfinished_hooks.py` + `_hook_parsing.py` + `_hook_lexicons.py`，L2 端口 `app/ports/unfinished_hooks.py`，L0 ORM `chat_unfinished_hooks` 与迁移 `c10a1b2c3d4e`，`DbUnfinishedHookAdapter` 事务级 `pg_advisory_xact_lock` + 部分唯一索引防并发重复），并在同步/流式对话、Agent prompt 层（`unfinished_hooks_rules`/`unfinished_hooks`、`data` 权威，完整出站块严格 `<= 300` 字整条投影）、无工具重试与共情改写路径统一接线；同步补齐 `GET /api/v1/chat/hooks`、`POST /api/v1/chat/hooks/{hook_id}/close`、注销清理与 `docs/openapi.json`。
+- 隔离 PostgreSQL（临时容器，验后拆除）验证三路迁移（空库→head、C-12 旧库保留历史数据→head、降级 `c12a3b4c5d6e`→重升 head）与 `alembic check` 通过，唯一 head `c10a1b2c3d4e`。
+- 隔离 PostgreSQL 定向回归：后端 82 项（C-10/C-12/C-11/同步与流式聊天/导入边界）通过，Agent 33 项（C-10/C-12/C-11/动态块注册，含 Lingqu 与直连压缩/预算裁剪/重试/改写/双用户隔离）通过，Agent Ruff lint 与 format check 全通过。
+- 仓库全量门禁 `python scripts/review_agent.py --full` 通过：后端 2,376 项通过、7 项跳过、22 项未选入，覆盖率 84.52%，API 冒烟与研究 18 项场景通过；客户端编译缺 HBuilderX CLI 按门禁规则降级放行。真实模型跨天遵循效果待隔离环境补测，通知调度与 C-09 单列。

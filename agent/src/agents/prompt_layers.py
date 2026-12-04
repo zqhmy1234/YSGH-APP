@@ -40,6 +40,9 @@ MAX_STATE_POINTER_CHARS = 600
 MAX_STATE_POINTER_TOPIC_LEN = 120
 MAX_STATE_POINTER_TONE_LEN = 64
 MAX_STATE_POINTER_ITEM_LEN = 80
+MAX_UNFINISHED_HOOKS_CHARS = 300
+MAX_UNFINISHED_HOOK_SUMMARY_LEN = 64
+MAX_UNFINISHED_HOOK_TARGET_LEN = 40
 MAX_MEMORY_SNAPSHOT_CHARS = 1200
 MAX_TOOL_REGISTRY_CHARS = 1000
 MAX_SKILL_CATALOG_CHARS = 1200
@@ -53,6 +56,14 @@ MAX_INVARIANTS_DATA_CHARS = MAX_INVARIANTS_CHARS - len(INVARIANTS_HEADER) - 2
 
 STATE_POINTER_HEADER = "【当前会话状态指针】（此刻状态，与旧对话或旧摘要冲突时以本指针为准；标注未知的项勿自行推定）"
 MAX_STATE_POINTER_DATA_CHARS = MAX_STATE_POINTER_CHARS - len(STATE_POINTER_HEADER) - 2
+
+UNFINISHED_HOOKS_HEADER = "【未完成钩子】（跨天未闭环事项，勿压丢；已闭环后撤出）"
+MAX_UNFINISHED_HOOKS_DATA_CHARS = MAX_UNFINISHED_HOOKS_CHARS - len(UNFINISHED_HOOKS_HEADER) - 2
+_UNFINISHED_HOOK_KIND_LABELS: dict[str, str] = {
+    "user_todo": "用户待办",
+    "assistant_followup": "答应跟进",
+    "pending_outcome": "悬着未决",
+}
 
 # 软上限：超过只告警，方便观察膨胀；硬上限：超过 fail-closed。
 SOFT_PROMPT_CHARS = 14000
@@ -155,6 +166,7 @@ class PromptContext:
     care_context: Any = None
     invariants: Any = None
     state_pointer: Any = None
+    unfinished_hooks: Any = None
     environment: Any = None
     memory_snapshot: Any = None
     tool_registry: Any = None
@@ -325,6 +337,55 @@ def render_state_pointer_block(state_pointer: Any) -> str:
     return f"{STATE_POINTER_HEADER}\n\n{data}"
 
 
+def _format_unfinished_hook_line(raw: Any) -> str:
+    entry = _as_mapping(raw)
+    if not entry:
+        return ""
+    summary = _one_line(entry.get("summary"), MAX_UNFINISHED_HOOK_SUMMARY_LEN)
+    if not summary:
+        return ""
+    kind = str(entry.get("kind") or "user_todo")
+    label = _UNFINISHED_HOOK_KIND_LABELS.get(kind, "待跟进")
+    target = _one_line(entry.get("target"), MAX_UNFINISHED_HOOK_TARGET_LEN)
+    due_date = _one_line(entry.get("due_date"), 16)
+    body = summary if (not target or target in summary) else f"{target}：{summary}"
+    date_part = f"{due_date} " if due_date else ""
+    return f"- [{label}] {date_part}{body}"
+
+
+def render_unfinished_hooks_data(unfinished_hooks: Any, *, limit: int = MAX_UNFINISHED_HOOKS_DATA_CHARS) -> str:
+    """Render C-10 unfinished hooks (data authority) with whole-item <= 300-char projection."""
+    if unfinished_hooks is None:
+        return ""
+    if isinstance(unfinished_hooks, (list, tuple)):
+        raw_items = unfinished_hooks
+    else:
+        raw_items = _as_mapping(unfinished_hooks).get("items") or ()
+    if not isinstance(raw_items, (list, tuple)):
+        return ""
+
+    lines: list[str] = []
+    used = 0
+    for raw in raw_items:
+        line = _format_unfinished_hook_line(raw)
+        if not line:
+            continue
+        sep = 1 if lines else 0
+        if used + sep + len(line) > limit:
+            break
+        lines.append(line)
+        used += sep + len(line)
+    return "\n".join(lines)
+
+
+def render_unfinished_hooks_block(unfinished_hooks: Any) -> str:
+    """Render full C-10 unfinished hooks section strictly ``<= MAX_UNFINISHED_HOOKS_CHARS``."""
+    data = render_unfinished_hooks_data(unfinished_hooks, limit=MAX_UNFINISHED_HOOKS_DATA_CHARS)
+    if not data:
+        return ""
+    return f"{UNFINISHED_HOOKS_HEADER}\n\n{data}"
+
+
 def _fit_invariants_lines(entries: list[tuple[str, str]], limit: int) -> list[tuple[str, str]]:
     """Water-fill shrink longest fields first so all four fields stay present within ``limit``."""
     fixed = max(0, len(entries) - 1) + sum(len(label) for label, _ in entries)
@@ -407,6 +468,24 @@ class PromptAssembler:
                 False,
                 "clip_with_marker",
                 self._render_state_pointer_data,
+            ),
+            PromptBlock(
+                "unfinished_hooks_rules",
+                "system",
+                28,
+                None,
+                False,
+                "fail",
+                self._render_unfinished_hooks_rules,
+            ),
+            PromptBlock(
+                "unfinished_hooks",
+                "data",
+                29,
+                MAX_UNFINISHED_HOOKS_DATA_CHARS,
+                False,
+                "clip_with_marker",
+                self._render_unfinished_hooks_data,
             ),
             PromptBlock(
                 "environment",
@@ -521,6 +600,7 @@ class PromptAssembler:
         *,
         invariants: Any = None,
         state_pointer: Any = None,
+        unfinished_hooks: Any = None,
         environment: Any = None,
         memory_snapshot: Any = None,
         tool_registry: Any = None,
@@ -542,6 +622,7 @@ class PromptAssembler:
                 care_context=care_context,
                 invariants=invariants,
                 state_pointer=state_pointer,
+                unfinished_hooks=unfinished_hooks,
                 environment=environment,
                 memory_snapshot=memory_snapshot,
                 tool_registry=tool_registry,
@@ -710,6 +791,14 @@ class PromptAssembler:
     def _render_state_pointer_data(self, ctx: PromptContext) -> str:
         """C-12 会话状态指针数据值（data 权威）：用户话题原文不触发系统块泄漏误拦。"""
         return render_state_pointer_data(ctx.state_pointer)
+
+    def _render_unfinished_hooks_rules(self, ctx: PromptContext) -> str:
+        """C-10 未完成钩子固定规则（system 权威）：仅存在未闭环钩子时渲染，关闭后自动撤出。"""
+        return UNFINISHED_HOOKS_HEADER if render_unfinished_hooks_data(ctx.unfinished_hooks) else ""
+
+    def _render_unfinished_hooks_data(self, ctx: PromptContext) -> str:
+        """C-10 未完成钩子数据值（data 权威）：整条投影且合法用户文本不触发泄漏误拦。"""
+        return render_unfinished_hooks_data(ctx.unfinished_hooks)
 
     def _render_environment(self, ctx: PromptContext) -> str:
         """本轮环境：只写本轮真正给到的日期/时区/平台/能力，不猜缺失值。"""
@@ -885,9 +974,14 @@ __all__ = [
     "MAX_PROMPT_CHARS",
     "MAX_STATE_POINTER_CHARS",
     "MAX_STATE_POINTER_DATA_CHARS",
+    "MAX_UNFINISHED_HOOKS_CHARS",
+    "MAX_UNFINISHED_HOOKS_DATA_CHARS",
     "STATE_POINTER_HEADER",
+    "UNFINISHED_HOOKS_HEADER",
     "render_state_pointer_block",
     "render_state_pointer_data",
+    "render_unfinished_hooks_block",
+    "render_unfinished_hooks_data",
     "PromptAssemblyError",
     "PromptAssembler",
     "PromptBlock",

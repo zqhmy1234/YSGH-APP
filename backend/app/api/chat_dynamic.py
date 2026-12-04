@@ -11,7 +11,7 @@ Privacy boundaries:
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -23,6 +23,7 @@ from app.api.chat_helpers import (
     _recent_history,
     _reply_payload,
 )
+from app.core import timeutil
 from app.core.timeutil import app_local_tz_name, local_now
 from app.db.models import ChatMessage
 from app.domain.chat.state_pointer import (
@@ -30,13 +31,22 @@ from app.domain.chat.state_pointer import (
     StatePointerTurnInput,
     project_state_pointer_fields,
 )
+from app.domain.chat.unfinished_hooks import (
+    HookTurnInput,
+    UnfinishedHookItem,
+    project_unfinished_hooks,
+)
 from app.domain.human import build_response_brief
 from app.domain.persona.invariants import InvariantsSnapshot
+from app.infra.unfinished_hooks import DbUnfinishedHookAdapter
 from app.ports.chat_state import ChatStatePort
 from app.ports.invariants import InvariantsPort
 from app.ports.memory import MemoryPort, MemorySnapshot
 from app.ports.persona import PersonaPort
-from app.schemas.chat import ChatStatePointerOut
+from app.ports.unfinished_hooks import UnfinishedHookPort
+from app.schemas.chat import ChatStatePointerOut, UnfinishedHookListOut, UnfinishedHookOut
+
+_ORIG_LOCAL_NOW = local_now
 
 logger = logging.getLogger("yishu.api.chat_dynamic")
 
@@ -44,9 +54,16 @@ MAX_RECENT_MEMORIES = 5
 MAX_MEMORY_TEXT_CHARS = 200
 
 
+def _current_local_now() -> datetime:
+    """Resolve current local datetime, honoring monkeypatching on timeutil or chat_dynamic."""
+    raw = local_now() if local_now is not _ORIG_LOCAL_NOW else timeutil.local_now()
+    tz = timeutil.app_local_tz()
+    return raw.replace(tzinfo=tz) if raw.tzinfo is None else raw.astimezone(tz)
+
+
 def environment_payload() -> dict[str, Any]:
     """本轮环境事实：应用本地日期 + 时区（不猜平台/能力）。"""
-    now = local_now()
+    now = _current_local_now()
     return {
         "local_date": now.date().isoformat(),
         "timezone": app_local_tz_name(),
@@ -262,6 +279,103 @@ def record_chat_reply_state(
     )
 
 
+def unfinished_hook_out(item: UnfinishedHookItem) -> UnfinishedHookOut:
+    """Convert domain hook item to public API DTO."""
+    return UnfinishedHookOut(
+        id=item.id,
+        kind=item.kind,
+        owner=item.owner,
+        status=item.status,
+        summary=item.summary,
+        target=item.target,
+        due_date=item.due_date.isoformat() if item.due_date else None,
+        evidence_source=item.evidence_source,
+        evidence_text=item.evidence_text,
+        mention_count=item.mention_count,
+        close_reason=item.close_reason,
+        closed_at=item.closed_at.isoformat() if item.closed_at else None,
+        created_at=item.created_at.isoformat() if item.created_at else None,
+        updated_at=item.updated_at.isoformat() if item.updated_at else None,
+    )
+
+
+def unfinished_hooks_list_out(
+    items: list[UnfinishedHookItem],
+    *,
+    open_items: list[UnfinishedHookItem] | None = None,
+) -> UnfinishedHookListOut:
+    """Build public list response with exact whole-item injected count."""
+    open_pool = open_items if open_items is not None else [h for h in items if h.status == "open"]
+    projected = project_unfinished_hooks(open_pool)
+    return UnfinishedHookListOut(
+        source="ledger" if items else "empty",
+        total_open=len(open_pool),
+        injected_count=len(projected),
+        items=[unfinished_hook_out(h) for h in items],
+    )
+
+
+def unfinished_hooks_payload(items: list[UnfinishedHookItem] | None) -> dict[str, Any]:
+    """Project C-10 open hooks into model-visible shape (whole items <= 300 chars; zero internal IDs)."""
+    if not items:
+        return {"items": []}
+    projected = project_unfinished_hooks(items)
+    return {
+        "items": [
+            {
+                "kind": h.kind,
+                "owner": h.owner,
+                "summary": h.summary,
+                "target": h.target,
+                "due_date": h.due_date.isoformat() if h.due_date else None,
+            }
+            for h in projected
+        ]
+    }
+
+
+def unfinished_hooks_payload_safe(port: UnfinishedHookPort, user_id: str) -> dict[str, Any]:
+    """Read user-scoped open hooks for prompt injection; errors degrade to empty without blocking chat."""
+    try:
+        return unfinished_hooks_payload(port.list_hooks(user_id, include_closed=False))
+    except Exception:  # noqa: BLE001 —— 钩子账读失败不阻断对话、不编造条目
+        logger.exception("未完成钩子账读取失败 user=%s", user_id)
+        return unfinished_hooks_payload(None)
+
+
+def record_turn_hooks_safe(
+    port: UnfinishedHookPort,
+    *,
+    user_id: str,
+    conversation_id: str,
+    user_message_id: str,
+    reply_message_id: str,
+    user_text: str,
+    reply_text: str,
+    reference_date: date | None = None,
+    hidden: bool = False,
+    care_observation: bool = False,
+) -> None:
+    """Update C-10 unfinished hooks ledger after a valid user-visible turn commits."""
+    if hidden or care_observation:
+        return
+    try:
+        ref_date = reference_date or _current_local_now().date()
+        port.apply_turn(
+            user_id,
+            conversation_id,
+            HookTurnInput(
+                user_text=user_text,
+                reply_text=reply_text,
+                reference_date=ref_date,
+                user_message_id=user_message_id,
+                reply_message_id=reply_message_id,
+            ),
+        )
+    except Exception:  # noqa: BLE001 —— 钩子账写失败不丢已落库回复
+        logger.exception("未完成钩子账更新失败 user=%s conv=%s", user_id, conversation_id)
+
+
 def build_turn_context(
     db: Any,
     *,
@@ -273,11 +387,14 @@ def build_turn_context(
     memory_port: MemoryPort,
     invariants_port: InvariantsPort,
     chat_state_port: ChatStatePort,
+    unfinished_hook_port: UnfinishedHookPort | None = None,
 ) -> dict[str, Any]:
     """Assemble shared per-turn agent kwargs for both sync and stream chat paths."""
     persona = _persona_with_digest(db, user_id, _persona_payload(persona_port, user_id))
     invariants = invariants_payload_safe(invariants_port, user_id)
     state_pointer = state_pointer_payload_safe(chat_state_port, user_id, conversation_id)
+    hook_port = unfinished_hook_port or DbUnfinishedHookAdapter(db)
+    unfinished_hooks = unfinished_hooks_payload_safe(hook_port, user_id)
     response_brief = build_response_brief(content, message_id=message_id).model_dump()
     environment = environment_payload()
     try:
@@ -289,6 +406,7 @@ def build_turn_context(
         "persona": persona,
         "invariants": invariants,
         "state_pointer": state_pointer,
+        "unfinished_hooks": unfinished_hooks,
         "response_brief": response_brief,
         "environment": environment,
         "memory_snapshot": memory_snapshot,
@@ -311,8 +429,9 @@ def persist_assistant_reply_with_state(
     turn_at: datetime | None,
     hidden: bool = False,
     care_observation: bool = False,
+    unfinished_hook_port: UnfinishedHookPort | None = None,
 ) -> tuple[ChatMessage, ChatStatePointerOut | None]:
-    """Commit assistant ChatMessage and update C-12 state pointer on one shared path."""
+    """Commit assistant ChatMessage and update C-12 state pointer + C-10 unfinished hooks on one shared path."""
     reply_payload = _reply_payload(meta)
     cards = (reply_payload or {}).get("cards") or []
     chips = (reply_payload or {}).get("chips") or []
@@ -340,6 +459,18 @@ def persist_assistant_reply_with_state(
         hidden=hidden,
         care_observation=care_observation,
     )
+    hook_port = unfinished_hook_port or DbUnfinishedHookAdapter(db)
+    record_turn_hooks_safe(
+        hook_port,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        user_message_id=user_message_id,
+        reply_message_id=str(reply_row.id),
+        user_text=user_text,
+        reply_text=str(reply_row.content or ""),
+        hidden=hidden,
+        care_observation=care_observation,
+    )
     return reply_row, state_out
 
 
@@ -353,8 +484,13 @@ __all__ = [
     "memory_snapshot_payload",
     "persist_assistant_reply_with_state",
     "record_chat_reply_state",
+    "record_turn_hooks_safe",
     "record_turn_state_safe",
     "state_pointer_out",
     "state_pointer_payload",
     "state_pointer_payload_safe",
+    "unfinished_hook_out",
+    "unfinished_hooks_list_out",
+    "unfinished_hooks_payload",
+    "unfinished_hooks_payload_safe",
 ]

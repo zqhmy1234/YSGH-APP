@@ -108,7 +108,11 @@ def _rewrite_reply_only(user_text: str, reply_text: str, issue: str) -> str | No
     """
     from langchain_core.messages import HumanMessage, SystemMessage
 
-    from agents.prompt_layers import render_invariants_block, render_state_pointer_block
+    from agents.prompt_layers import (
+        render_invariants_block,
+        render_state_pointer_block,
+        render_unfinished_hooks_block,
+    )
     from yishu.context import request_context
 
     system_text = _REWRITE_SYSTEM
@@ -119,6 +123,9 @@ def _rewrite_reply_only(user_text: str, reply_text: str, issue: str) -> str | No
     state_block = render_state_pointer_block(ctx.get("state_pointer")) if ctx else ""
     if state_block:
         system_text = f"{system_text}\n\n{state_block}"
+    hooks_block = render_unfinished_hooks_block(ctx.get("unfinished_hooks")) if ctx else ""
+    if hooks_block:
+        system_text = f"{system_text}\n\n{hooks_block}"
 
     prompt = (
         f"对方刚才说的是：{user_text[:600]}\n\n"
