@@ -21,6 +21,42 @@ from app.domain.chat.state_pointer import (
 from app.ports.chat_state import ChatStatePort
 
 
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def _is_turn_eligible(
+    *,
+    stored_has_state: bool,
+    stored_seq: int,
+    stored_at: datetime | None,
+    ingress_seq: int,
+    incoming_at: datetime | None,
+) -> bool:
+    """Decide write eligibility strictly by ingress order, never completion order."""
+    if not stored_has_state:
+        return True
+    if ingress_seq > 0:
+        if stored_seq > 0 and ingress_seq <= stored_seq:
+            return False
+        if stored_at is not None and incoming_at is not None:
+            if stored_seq == 0:
+                return incoming_at > stored_at
+            if incoming_at < stored_at:
+                return False
+        return True
+    # Ingress lacked a sequence number (e.g. sequence outage): never allocate a
+    # completion-time sequence number; require an ingress timestamp strictly
+    # newer than the stored turn so late-finishing older turns never regress state.
+    if incoming_at is None:
+        return False
+    if stored_at is None:
+        return stored_seq <= 0
+    return incoming_at > stored_at
+
+
 def _row_to_snapshot(row: ChatStatePointer) -> ChatStatePointerSnapshot:
     raw_items = [
         str(item).strip()
@@ -98,23 +134,16 @@ class DbChatStateAdapter:
         conversation_id: str,
         turn: StatePointerTurnInput,
     ) -> ChatStatePointerSnapshot:
-        """Atomically overwrite the pointer if ``turn.turn_seq`` is strictly newer than stored watermark.
+        """Atomically overwrite the pointer only when the incoming turn is strictly newer by ingress order.
 
-        Concurrent or retried requests that started earlier (smaller ``turn_seq``)
-        cannot regress the pointer back to an older state: they return the fresher
-        committed snapshot untouched.
+        Concurrent or retried requests that entered earlier (smaller ingress
+        ``turn_seq``, or missing ingress ``turn_seq`` with an earlier ingress
+        ``turn_at``) cannot regress the pointer back to an older state: they
+        return the fresher committed snapshot untouched without allocating a
+        completion-time sequence number.
         """
-        effective_seq = turn.turn_seq if turn.turn_seq > 0 else self.next_turn_seq()
-        effective_turn = (
-            turn
-            if turn.turn_seq == effective_seq and turn.turn_at is not None
-            else turn.model_copy(
-                update={
-                    "turn_seq": effective_seq,
-                    "turn_at": turn.turn_at or datetime.now(UTC),
-                }
-            )
-        )
+        ingress_seq = int(turn.turn_seq or 0)
+        incoming_at = _as_utc(turn.turn_at)
         try:
             row: ChatStatePointer | None = None
             for _ in range(2):
@@ -144,12 +173,35 @@ class DbChatStateAdapter:
                     f"failed to lock chat_state_pointers row for user={user_id} conv={conversation_id}"
                 )
 
-            # Monotonic concurrency/retry guard: stale turn must NEVER overwrite fresher pointer.
-            if effective_seq <= int(row.last_turn_seq or 0):
+            stored_has_state = int(row.version or 0) > 0
+            stored_seq = int(row.last_turn_seq or 0)
+            stored_at = _as_utc(row.last_turn_at)
+
+            # Monotonic ingress-order guard: stale turn must NEVER overwrite fresher pointer.
+            if not _is_turn_eligible(
+                stored_has_state=stored_has_state,
+                stored_seq=stored_seq,
+                stored_at=stored_at,
+                ingress_seq=ingress_seq,
+                incoming_at=incoming_at,
+            ):
                 self._db.commit()
                 return _row_to_snapshot(row)
 
-            previous = _row_to_snapshot(row) if int(row.version or 0) > 0 else None
+            effective_seq = ingress_seq if ingress_seq > 0 else stored_seq
+            effective_at = incoming_at or datetime.now(UTC)
+            effective_turn = (
+                turn
+                if turn.turn_seq == effective_seq and _as_utc(turn.turn_at) == effective_at
+                else turn.model_copy(
+                    update={
+                        "turn_seq": effective_seq,
+                        "turn_at": effective_at,
+                    }
+                )
+            )
+
+            previous = _row_to_snapshot(row) if stored_has_state else None
             nxt = compute_next_state_pointer(
                 previous,
                 effective_turn,
@@ -162,7 +214,7 @@ class DbChatStateAdapter:
             row.last_user_message_id = nxt.last_user_message_id
             row.last_reply_message_id = nxt.last_reply_message_id
             row.last_turn_seq = effective_seq
-            row.last_turn_at = effective_turn.turn_at
+            row.last_turn_at = effective_at
             row.version = int(row.version or 0) + 1
             row.updated_at = datetime.now(UTC)
             self._db.commit()

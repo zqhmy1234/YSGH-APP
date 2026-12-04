@@ -22,6 +22,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.chat import _lexicons as lex
+from app.domain.chat._emotion import extract_explicit_emotional_tone
 
 MAX_TOPIC_LEN = 120
 MAX_EXTRACTED_TOPIC_LEN = 48
@@ -259,89 +260,6 @@ def _distill_topic_clause(raw: str) -> str | None:
     return candidate[:MAX_EXTRACTED_TOPIC_LEN]
 
 
-def _last_subject_kind(prefix: str) -> Literal["first", "third", "none"]:
-    """Determine whether the closest subject before an emotion keyword is 1st-person or 3rd-person."""
-    matches: list[tuple[int, int, Literal["first", "third"]]] = []
-    occupied: list[tuple[int, int]] = []
-
-    def _collect(words: tuple[str, ...], kind: Literal["first", "third"]) -> None:
-        for w in words:
-            start = 0
-            while (idx := prefix.find(w, start)) >= 0:
-                end = idx + len(w)
-                if not any(s <= idx < e or s < end <= e for s, e in occupied):
-                    occupied.append((idx, end))
-                    matches.append((idx, end, kind))
-                start = end
-
-    _collect(lex.THIRD_PERSON_SUBJECTS, "third")
-    _collect(lex.FIRST_PERSON_SUBJECTS, "first")
-    if not matches:
-        return "none"
-    matches.sort(key=lambda item: item[0])
-    return matches[-1][2]
-
-
-def _clause_negates_at(prefix: str) -> bool:
-    """True if a negation phrase in ``prefix`` applies to the emotion keyword (no contrast after)."""
-    window = prefix[-14:]
-    for cue in lex.CONTRAST_CUES:
-        if (pos := window.rfind(cue)) >= 0:
-            window = window[pos + len(cue) :]
-    return any(neg in window for neg in lex.NEGATION_PHRASES)
-
-
-def _clause_is_past_or_hypothetical(prefix: str) -> bool:
-    if any(cue in prefix for cue in lex.HYPOTHETICAL_CUES):
-        return True
-    last_past = max((prefix.rfind(cue) for cue in lex.PAST_TENSE_CUES), default=-1)
-    if last_past < 0:
-        return False
-    last_present = max((prefix.rfind(cue) for cue in lex.PRESENT_ANCHOR_CUES), default=-1)
-    return last_present <= last_past
-
-
-def extract_explicit_emotional_tone(user_text: str) -> tuple[str | None, bool]:
-    """Extract user emotional tone ONLY from explicit, non-negated, present-tense user evidence."""
-    text = " ".join((user_text or "").split()).strip()
-    if not text:
-        return None, False
-
-    clauses = [c.strip() for c in lex.EMOTION_CLAUSE_SPLIT_RE.split(text) if c.strip()]
-    cleared = False
-    found_tone: str | None = None
-
-    for clause in clauses:
-        if any(cue in clause for cue in lex.EMOTION_CLEAR_CUES):
-            cleared = True
-            found_tone = None
-            continue
-        for label, keywords in lex.EMOTION_RULES:
-            matched_here = False
-            for kw in keywords:
-                start = 0
-                while (idx := clause.find(kw, start)) >= 0:
-                    prefix, after = clause[:idx], clause[idx + len(kw) :]
-                    if _clause_negates_at(prefix):
-                        cleared = True
-                        start = idx + len(kw)
-                        continue
-                    if _clause_is_past_or_hypothetical(prefix):
-                        start = idx + len(kw)
-                        continue
-                    if _last_subject_kind(prefix) == "third" and not after.startswith(("我", "得我")):
-                        start = idx + len(kw)
-                        continue
-                    found_tone, cleared, matched_here = label, False, True
-                    break
-                if matched_here:
-                    break
-            if matched_here:
-                break
-
-    return found_tone, cleared
-
-
 def _is_phatic_question(text: str) -> bool:
     cleaned = lex.TRAILING_PUNCT_RE.sub("", " ".join((text or "").split()).strip())
     return not cleaned or cleaned in lex.BACKCHANNEL_EXACT or any(c in cleaned for c in lex.PHATIC_QUESTION_CUES)
@@ -358,6 +276,15 @@ def _normalize_item(text: str) -> str | None:
     return cleaned[:MAX_UNANSWERED_ITEM_LEN]
 
 
+def _is_user_question_clause(text: str) -> bool:
+    if lex.QUESTION_END_RE.search(text) or any(m in text for m in lex.EXPLICIT_REQUEST_MARKERS):
+        return True
+    if not any(m in text for m in lex.USER_REQUEST_MARKERS):
+        return False
+    stripped = lex.DECLARATIVE_UNCERTAINTY_RE.sub("", text)
+    return any(m in stripped for m in lex.USER_REQUEST_MARKERS)
+
+
 def _extract_user_questions(user_text: str) -> list[str]:
     raw = " ".join((user_text or "").split()).strip()
     if not raw or _is_backchannel(raw):
@@ -365,13 +292,11 @@ def _extract_user_questions(user_text: str) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
     for seg in (s.strip() for s in re.split(r"(?<=[。！？!?；;\n])", raw) if s.strip()):
-        if not lex.QUESTION_END_RE.search(seg) and not any(m in seg for m in lex.USER_REQUEST_MARKERS):
+        if not _is_user_question_clause(seg):
             continue
         parts = [p.strip() for p in lex.SUBCLAUSE_SPLIT_RE.split(seg) if p.strip()]
-        req_parts = [
-            p for p in parts if lex.QUESTION_END_RE.search(p) or any(m in p for m in lex.USER_REQUEST_MARKERS)
-        ]
-        for cand in req_parts if len(req_parts) >= 2 else [seg]:
+        req_parts = [p for p in parts if _is_user_question_clause(p)]
+        for cand in req_parts if req_parts else [seg]:
             item = _normalize_item(cand)
             if item and (key := _norm_key(item)) not in seen:
                 seen.add(key)
@@ -397,7 +322,7 @@ def _extract_reply_open_questions(reply_text: str) -> list[str]:
 
 def _reply_is_deferral(reply_text: str) -> bool:
     text = " ".join((reply_text or "").split()).strip()
-    return any(cue in text for cue in lex.REPLY_DEFERRAL_CUES)
+    return any(cue in text for cue in lex.REPLY_DEFERRAL_CUES) or bool(lex.REPLY_DEFERRAL_RE.search(text))
 
 
 def _item_resolved_by_text(item: str, text: str) -> bool:
@@ -407,24 +332,112 @@ def _item_resolved_by_text(item: str, text: str) -> bool:
     return shared >= 2 or (shared >= 1 and ratio >= 0.4)
 
 
-def _reply_substantively_answers(question: str, reply_text: str) -> bool:
-    """True only when ``reply_text`` actually addresses ``question`` rather than just acknowledging."""
+def _is_ack_or_meta_clause(clause: str) -> bool:
+    """True when ``clause`` only acknowledges, defers, or frames a topic without answering."""
+    cleaned = lex.TRAILING_PUNCT_RE.sub("", " ".join((clause or "").split()).strip())
+    if not cleaned:
+        return True
+    if cleaned in lex.ACK_ONLY_CLAUSES or cleaned in lex.BACKCHANNEL_EXACT:
+        return True
+    if _reply_is_deferral(cleaned):
+        return True
+    no_particles = lex.TRAILING_PARTICLES_RE.sub("", cleaned).strip()
+    if no_particles in lex.ACK_ONLY_CLAUSES or lex.ACK_CLAUSE_END_RE.search(no_particles):
+        return True
+    return bool(lex.META_TOPIC_CLAUSE_RE.match(cleaned))
+
+
+def _non_question_declarative_clauses(reply_text: str) -> list[str]:
+    """Return non-question, non-deferral clauses from ``reply_text`` (before stripping ack)."""
+    clauses: list[str] = []
+    for seg in (s.strip() for s in re.split(r"(?<=[。！？!?；;\n])", reply_text or "") if s.strip()):
+        if lex.QUESTION_END_RE.search(seg) or _reply_is_deferral(seg):
+            continue
+        stripped_seg = lex.TRAILING_PUNCT_RE.sub("", seg).strip()
+        if lex.REPLY_ECHO_QUESTION_RE.match(stripped_seg) and stripped_seg.endswith(("吗", "呢")):
+            continue
+        for sub in lex.SUBCLAUSE_SPLIT_RE.split(seg):
+            cleaned = lex.TRAILING_PUNCT_RE.sub("", sub).strip()
+            if cleaned and not _reply_is_deferral(cleaned):
+                clauses.append(cleaned)
+    return clauses
+
+
+def _extract_substantive_answer_clauses(reply_text: str) -> list[str]:
+    return [c for c in _non_question_declarative_clauses(reply_text) if not _is_ack_or_meta_clause(c)]
+
+
+def _polar_answer_matches(question: str, reply_text: str, answer_clauses: list[str]) -> bool:
+    """True when ``reply_text`` directly answers a polar (A-not-A / yes-no) question."""
     if _reply_is_deferral(reply_text) or _is_ack_only_reply(reply_text):
         return False
-    if _item_resolved_by_text(question, reply_text):
-        return True
-    non_ack = [
-        seg.strip()
-        for seg in re.split(r"(?<=[。！？!?；;\n])", reply_text)
-        if seg.strip()
-        and not lex.QUESTION_END_RE.search(seg.strip())
-        and not _is_ack_only_reply(seg.strip())
-    ]
-    if not non_ack:
+    if any(cue in question for cue in lex.POLAR_AVAILABILITY_QUESTION_CUES):
+        if not answer_clauses:
+            return False
+        joined = " ".join(answer_clauses)
+        if lex.POLAR_AVAILABILITY_ANSWER_RE.search(joined):
+            return True
+        return any(
+            lex.TRAILING_PARTICLES_RE.sub("", c).strip() in lex.POLAR_AVAILABILITY_EXACT
+            for c in answer_clauses
+        )
+    if any(cue in question for cue in lex.POLAR_FEASIBILITY_QUESTION_CUES):
+        decl = _non_question_declarative_clauses(reply_text)
+        return any(
+            lex.TRAILING_PARTICLES_RE.sub("", c).strip() in lex.POLAR_FEASIBILITY_EXACT
+            for c in decl
+        )
+    if any(cue in question for cue in lex.POLAR_TRUTH_QUESTION_CUES):
+        decl = _non_question_declarative_clauses(reply_text)
+        return any(
+            lex.TRAILING_PARTICLES_RE.sub("", c).strip() in lex.POLAR_TRUTH_EXACT
+            for c in decl
+        )
+    return False
+
+
+def _reply_substantively_answers(question: str, reply_text: str) -> bool:
+    """True only when ``reply_text`` provides answer evidence rather than ack/echo/mention."""
+    if _is_ack_only_reply(reply_text):
         return False
-    body = " ".join(non_ack)
-    shared, _, _ = _overlap_score(question, body)
-    return shared >= 1 and len(_content_tokens(body)) >= 4
+    answer_clauses = _extract_substantive_answer_clauses(reply_text)
+    if _polar_answer_matches(question, reply_text, answer_clauses):
+        return True
+    if not answer_clauses:
+        return False
+    body = " ".join(answer_clauses)
+    shared, ratio, _ = _overlap_score(question, body)
+    has_topic_anchor = shared >= 2 or (shared >= 1 and ratio >= 0.4) or (
+        shared >= 1 and len(_content_tokens(body)) >= 4
+    )
+    if not has_topic_anchor:
+        return False
+    new_tokens = _content_tokens(body) - _content_tokens(question) - lex.META_FILLER_TOKENS
+    has_concrete_fact = bool(lex.CONCRETE_FACT_RE.search(body))
+    return len(new_tokens) >= 2 or has_concrete_fact
+
+
+def _is_reply_echo_of_pending(ai_question: str, pending_items: list[str]) -> bool:
+    """True when an assistant question merely echoes/restates an already-pending item."""
+    ai_tokens = _content_tokens(ai_question)
+    is_echo_framed = bool(lex.REPLY_ECHO_QUESTION_RE.match(ai_question))
+    for item in pending_items:
+        shared, min_ratio, _ = _overlap_score(ai_question, item)
+        if shared < 2 and min_ratio < 0.5:
+            continue
+        if is_echo_framed:
+            return True
+        novel = ai_tokens - _content_tokens(item) - lex.ECHO_FILLER_TOKENS
+        if shared >= 2 and len(novel) <= 1:
+            return True
+    return False
+
+
+def _is_covered_by_pending(candidate: str, pending_items: list[str]) -> bool:
+    cand_tokens = _content_tokens(candidate)
+    if not cand_tokens:
+        return False
+    return any(cand_tokens <= _content_tokens(item) for item in pending_items)
 
 
 def compute_next_state_pointer(
@@ -490,7 +503,7 @@ def compute_next_state_pointer(
             not is_ai_question
             and not reply_deferred
             and not reply_ack_only
-            and _item_resolved_by_text(item, reply_text)
+            and _reply_substantively_answers(item, reply_text)
         ):
             continue
         remaining.append(item)
@@ -498,13 +511,17 @@ def compute_next_state_pointer(
     user_questions = _extract_user_questions(user_text)
     if user_questions:
         if reply_deferred or reply_ack_only:
-            remaining.extend(user_questions)
+            for q in user_questions:
+                if not _is_covered_by_pending(q, remaining):
+                    remaining.append(q)
         else:
             for q in user_questions:
-                if not _reply_substantively_answers(q, reply_text):
+                if not _reply_substantively_answers(q, reply_text) and not _is_covered_by_pending(q, remaining):
                     remaining.append(q)
 
-    remaining.extend(_extract_reply_open_questions(reply_text))
+    for ai_q in _extract_reply_open_questions(reply_text):
+        if not _is_reply_echo_of_pending(ai_q, remaining):
+            remaining.append(ai_q)
     proj_topic, proj_tone, proj_items = project_state_pointer_fields(next_topic, next_tone, remaining)
     next_version = prev.version + 1 if prev.source == "conversation" else 1
 

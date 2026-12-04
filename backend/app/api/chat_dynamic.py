@@ -11,8 +11,10 @@ Privacy boundaries:
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
+
+from sqlalchemy import text
 
 from app.api.chat_helpers import (
     _kind_for,
@@ -166,9 +168,25 @@ def allocate_turn_seq_safe(port: ChatStatePort) -> int:
     """Allocate a monotonically increasing turn sequence at request ingress."""
     try:
         return port.next_turn_seq()
-    except Exception:  # noqa: BLE001 —— 序列异常时回落 0（record_turn 内部兜底）
+    except Exception:  # noqa: BLE001 —— 序列异常时回落 0（record_turn 按入站时间守卫，绝不补领新号）
         logger.exception("状态指针轮次序列分配失败")
         return 0
+
+
+def allocate_turn_ingress(db: Any, port: ChatStatePort) -> tuple[int, datetime]:
+    """Allocate ingress ``(turn_seq, turn_at)`` on the DB server clock.
+
+    Sequence failure degrades ``turn_seq`` to ``0`` without aborting the outer
+    transaction; ``turn_at`` still records the server wall-clock ingress time
+    so ``record_turn`` can enforce original ingress ordering even after recovery.
+    """
+    turn_seq = allocate_turn_seq_safe(port)
+    try:
+        with db.begin_nested():
+            turn_at = db.execute(text("SELECT clock_timestamp()")).scalar_one()
+    except Exception:  # noqa: BLE001 —— 非 PG 或时钟查询异常时回落 UTC 当前时间
+        turn_at = datetime.now(UTC)
+    return turn_seq, turn_at
 
 
 def record_turn_state_safe(
@@ -323,6 +341,7 @@ def persist_assistant_reply_with_state(
 
 
 __all__ = [
+    "allocate_turn_ingress",
     "allocate_turn_seq_safe",
     "build_turn_context",
     "environment_payload",

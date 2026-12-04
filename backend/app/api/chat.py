@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 from app.api import make_router
 from app.api.chat_care_helpers import _chat_actor, _guard_care_flags, _resolve_care_crisis_signal
 from app.api.chat_dynamic import (
-    allocate_turn_seq_safe,
+    allocate_turn_ingress,
     build_turn_context,
     persist_assistant_reply_with_state,
     record_chat_reply_state,
@@ -109,8 +109,8 @@ def post_message(
     _guard_care_flags(req, is_carescheduler)
     conversation_id = _resolve_conversation_id(db, str(user.id), req.conversation_id)
 
-    # 1) 先落用户消息并分配单调轮次序号（agent 失败也要留痕，并发/重试靠 turn_seq 防回退）
-    turn_seq = allocate_turn_seq_safe(chat_state_port)
+    # 1) 先落用户消息并分配入站轮次序号与服务器入站时钟（agent 失败也要留痕，并发/重试严格按入站顺序防回退）
+    turn_seq, turn_at = allocate_turn_ingress(db, chat_state_port)
     user_row = ChatMessage(
         user_id=str(user.id),
         conversation_id=conversation_id,
@@ -124,7 +124,6 @@ def post_message(
     db.commit()
     db.refresh(user_row)  # T29: 取 DB 分配的真实 chat_messages.id 作 evidence 锚点
     message_id = str(user_row.id)
-    turn_at = user_row.created_at
 
     # 1.5) B7-04: T2/T3 在 L3 短路 —— 固定话术、0 次 LLM、不拼角色卡。
     signal = _resolve_care_crisis_signal(req, crisis_rules.scan(req.content))
@@ -284,8 +283,8 @@ def post_message_stream(
     conversation_id = _resolve_conversation_id(db, str(user.id), req.conversation_id)
     user_id = str(user.id)
 
-    # 1) 先落用户消息并分配单调轮次序号（与非流式同口径）
-    turn_seq = allocate_turn_seq_safe(DbChatStateAdapter(db))
+    # 1) 先落用户消息并分配入站轮次序号与服务器入站时钟（与非流式同口径）
+    turn_seq, turn_at = allocate_turn_ingress(db, DbChatStateAdapter(db))
     user_row = ChatMessage(
         user_id=user_id,
         conversation_id=conversation_id,
@@ -299,7 +298,6 @@ def post_message_stream(
     db.commit()
     db.refresh(user_row)
     message_id = str(user_row.id)
-    turn_at = user_row.created_at
 
     def _frames():
         # ═══ A-1（2026-10-11 静态审查实锤）：消费+落库与**客户端连接解耦** ═══

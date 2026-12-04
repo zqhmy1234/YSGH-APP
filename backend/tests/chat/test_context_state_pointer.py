@@ -130,6 +130,23 @@ def test_domain_emotion_negation_and_pure_greeting_stay_unknown():
 def test_domain_third_person_past_and_wide_negation_never_label_user_emotion():
     for text_case in (
         "妈妈最近很担心复查结果，我想听她怎么说。",
+        "妈妈最近很担心复查结果，我在帮她整理资料。",
+        "小王今天很焦虑，我在帮她整理资料。",
+        "最近小王很焦虑。",
+        "张阿姨最近特别担心。",
+        "林志远今天很焦虑。",
+        "我觉得林志远今天很焦虑。",
+        "Bob今天很焦虑。",
+        "我朋友今天很焦虑。",
+        "我的朋友今天很焦虑。",
+        "想了解焦虑这个词是什么意思。",
+        "我想了解焦虑这个词是什么意思。",
+        "焦虑是什么意思？",
+        "焦虑一般怎么缓解？",
+        "你会焦虑吗？",
+        "她说「我今天很焦虑」。",
+        "焦虑",
+        "我不是说妈妈焦虑，我只是在问复查流程。",
         "爷爷去年去世了，我在整理旧照片。",
         "我不觉得自己焦虑。",
         "我以前很焦虑，现在已经没事了。",
@@ -142,11 +159,265 @@ def test_domain_third_person_past_and_wide_negation_never_label_user_emotion():
         )
         assert snap.emotional_tone is None, f"误标用户情绪: {text_case} -> {snap.emotional_tone}"
 
-    # 真实第一人称当前情绪与转折后的情绪仍应准确识别
-    tone_first, _ = extract_explicit_emotional_tone("我妈妈最近很担心复查结果，其实我自己现在也挺焦虑的。")
-    assert tone_first == "焦虑"
-    tone_contrast, _ = extract_explicit_emotional_tone("之前我不焦虑，但今天真的挺焦虑的。")
-    assert tone_contrast == "焦虑"
+    # 真实第一人称当前自述与转折后的情绪仍应准确识别
+    for text_case, expected in (
+        ("我今天很焦虑。", "焦虑"),
+        ("我觉得今天挺焦虑的。", "焦虑"),
+        ("我妈妈最近很担心复查结果，其实我自己现在也挺焦虑的。", "焦虑"),
+        ("之前我不焦虑，但今天真的挺焦虑的。", "焦虑"),
+        ("最近换工作好焦虑，不知道怎么选。", "焦虑"),
+        ("气死我了。", "生气"),
+    ):
+        tone, _ = extract_explicit_emotional_tone(text_case)
+        assert tone == expected, f"漏标用户自述情绪: {text_case} -> {tone}"
+
+
+def test_domain_answer_closure_distinguishes_substantive_ack_echo_and_followup():
+    q = "请帮我查一下火车票还有没有？"
+
+    # 1) 带主题的收悉 / 延后 / 仅共情：不得清除未答问题
+    for non_answer in (
+        "我听见了。",
+        "火车票这件事我记下了。",
+        "火车票这件事，我记下了。",
+        "火车票这个事情我放在心上了。",
+        "火车票这件事我回头帮你查。",
+        "关于火车票这件事，我理解你很着急。",
+    ):
+        snap = compute_next_state_pointer(
+            None,
+            StatePointerTurnInput(user_text=q, reply_text=non_answer, turn_seq=1),
+            user_id="u1",
+            conversation_id="c1",
+        )
+        assert snap.unanswered_items == ("查一下火车票还有没有",), (
+            f"非回答不应清除未答问题: {non_answer} -> {snap.unanswered_items}"
+        )
+
+    # 2) 复述疑问：不得清除原事项，也不得把原事项替换成助手的复述提问
+    s_echo = compute_next_state_pointer(
+        None,
+        StatePointerTurnInput(user_text=q, reply_text="你是问火车票还有没有吗？", turn_seq=1),
+        user_id="u1",
+        conversation_id="c1",
+    )
+    assert s_echo.unanswered_items == ("查一下火车票还有没有",)
+
+    # 3) 实质追问（需补充新信息）：保留原未答事项，同时记录追问
+    s_followup = compute_next_state_pointer(
+        None,
+        StatePointerTurnInput(user_text=q, reply_text="你想查哪一天出发的火车票？", turn_seq=1),
+        user_id="u1",
+        conversation_id="c1",
+    )
+    assert s_followup.unanswered_items == ("查一下火车票还有没有", "你想查哪一天出发的火车票？")
+
+    # 4) 实质回答（含简短极性回答与完整余票信息）：正确关闭未答问题
+    for answer in (
+        "还有。",
+        "没有了。",
+        "明天 G102 火车票还有二等座余票，可以在 12306 直接预订。",
+    ):
+        s_done = compute_next_state_pointer(
+            None,
+            StatePointerTurnInput(user_text=q, reply_text=answer, turn_seq=1),
+            user_id="u1",
+            conversation_id="c1",
+        )
+        assert s_done.unanswered_items == (), f"实质回答应关闭未答问题: {answer} -> {s_done.unanswered_items}"
+
+    # 5) 跨轮回归：上一轮已有未答问题，下一轮仅带主题收悉或复述疑问时仍须保留，直到给出实质回答
+    s_prev = compute_next_state_pointer(
+        None,
+        StatePointerTurnInput(user_text=q, reply_text="我听见了。", turn_seq=1),
+        user_id="u1",
+        conversation_id="c1",
+    )
+    s_next_ack = compute_next_state_pointer(
+        s_prev,
+        StatePointerTurnInput(user_text="火车票呢？", reply_text="火车票这件事我记下了。", turn_seq=2),
+        user_id="u1",
+        conversation_id="c1",
+    )
+    assert s_next_ack.unanswered_items == ("查一下火车票还有没有",)
+
+    s_next_echo = compute_next_state_pointer(
+        s_prev,
+        StatePointerTurnInput(user_text="火车票呢？", reply_text="你是问火车票还有没有吗？", turn_seq=2),
+        user_id="u1",
+        conversation_id="c1",
+    )
+    assert s_next_echo.unanswered_items == ("查一下火车票还有没有",)
+
+    s_next_polar = compute_next_state_pointer(
+        s_next_echo,
+        StatePointerTurnInput(user_text="嗯", reply_text="还有。", turn_seq=3),
+        user_id="u1",
+        conversation_id="c1",
+    )
+    assert s_next_polar.unanswered_items == ()
+
+
+def test_domain_ingress_order_eligibility_matrix():
+    from app.infra.chat_state import _is_turn_eligible
+
+    t0 = datetime(2026, 12, 4, 8, 0, 0, tzinfo=UTC)
+    t1 = t0 + timedelta(seconds=1)
+    t2 = t0 + timedelta(seconds=2)
+
+    # Empty row accepts both sequenced and unsequenced turns
+    assert _is_turn_eligible(stored_has_state=False, stored_seq=0, stored_at=None, ingress_seq=1, incoming_at=t0)
+    assert _is_turn_eligible(stored_has_state=False, stored_seq=0, stored_at=None, ingress_seq=0, incoming_at=t0)
+
+    # Outage turn (seq=0, t1) MUST NOT overwrite recovered turn (seq=2, t2)
+    assert not _is_turn_eligible(stored_has_state=True, stored_seq=2, stored_at=t2, ingress_seq=0, incoming_at=t1)
+    assert not _is_turn_eligible(stored_has_state=True, stored_seq=2, stored_at=t2, ingress_seq=0, incoming_at=t2)
+    assert not _is_turn_eligible(stored_has_state=True, stored_seq=2, stored_at=t2, ingress_seq=0, incoming_at=None)
+
+    # Outage turn (seq=0, t1) newer than seed (seq=1, t0) may commit without bumping seq,
+    # and later recovered turn (seq=2, t2) still wins over it
+    assert _is_turn_eligible(stored_has_state=True, stored_seq=1, stored_at=t0, ingress_seq=0, incoming_at=t1)
+    assert _is_turn_eligible(stored_has_state=True, stored_seq=1, stored_at=t1, ingress_seq=2, incoming_at=t2)
+
+    # Older sequenced turn (seq=2, t1) MUST NOT overwrite newer outage turn (seq=1 preserved, t2)
+    assert not _is_turn_eligible(stored_has_state=True, stored_seq=1, stored_at=t2, ingress_seq=2, incoming_at=t1)
+    # Stale sequenced retry (seq <= stored_seq) rejected even with newer wall-clock time
+    assert not _is_turn_eligible(stored_has_state=True, stored_seq=5, stored_at=t1, ingress_seq=4, incoming_at=t2)
+
+
+def test_domain_adapter_record_turn_never_backfills_seq_on_outage_recovery():
+    from app.api.chat_dynamic import allocate_turn_ingress
+    from app.db.models import ChatStatePointer
+    from app.infra.chat_state import DbChatStateAdapter
+
+    t0 = datetime(2026, 12, 4, 8, 0, 0, tzinfo=UTC)
+    t1 = t0 + timedelta(seconds=1)
+    t2 = t0 + timedelta(seconds=2)
+
+    row = ChatStatePointer(
+        user_id="u1",
+        conversation_id="c1",
+        current_topic="初始装修预算",
+        emotional_tone=None,
+        unanswered_items=[],
+        last_turn_seq=1,
+        last_turn_at=t0,
+        version=1,
+        updated_at=t0,
+    )
+
+    class _FakeScalarResult:
+        def __init__(self, value):
+            self._value = value
+
+        def scalar_one_or_none(self):
+            return self._value
+
+        def scalar_one(self):
+            return self._value
+
+    class _FakeNested:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    class _FakeDb:
+        def begin_nested(self):
+            return _FakeNested()
+
+        def execute(self, stmt, *_a, **_kw):
+            sql = str(stmt)
+            if "clock_timestamp" in sql:
+                return _FakeScalarResult(t1)
+            return _FakeScalarResult(row)
+
+        def commit(self):
+            return None
+
+        def refresh(self, _obj):
+            return None
+
+        def rollback(self):
+            return None
+
+    class _FailingSeqPort:
+        def next_turn_seq(self) -> int:
+            raise RuntimeError("sequence unavailable")
+
+    # 1) Outage ingress returns seq=0 + server clock timestamp without raising
+    seq_in, ts_in = allocate_turn_ingress(_FakeDb(), _FailingSeqPort())  # type: ignore[arg-type]
+    assert seq_in == 0 and ts_in == t1
+
+    # 2) Adapter MUST NOT call next_turn_seq() at completion time even after recovery
+    adapter = DbChatStateAdapter(_FakeDb())  # type: ignore[arg-type]
+
+    def _forbid_next_seq():
+        raise AssertionError("record_turn must never backfill next_turn_seq() at completion time")
+
+    adapter.next_turn_seq = _forbid_next_seq  # type: ignore[method-assign]
+
+    # Newer recovered turn (seq=2, t2) commits "海边拍照计划" first
+    snap_new = adapter.record_turn(
+        "u1",
+        "c1",
+        StatePointerTurnInput(
+            user_text="换个话题，聊海边拍照计划",
+            reply_text="海边拍照计划挺好的。",
+            turn_seq=2,
+            turn_at=t2,
+        ),
+    )
+    assert "海边拍照" in (snap_new.current_topic or "")
+    assert snap_new.last_turn_seq == 2
+
+    # Older outage turn (seq=0, t1 < t2) finishes later: rejected, no seq backfill, no regression
+    snap_old = adapter.record_turn(
+        "u1",
+        "c1",
+        StatePointerTurnInput(
+            user_text="换个话题，聊老房子租约",
+            reply_text="老房子租约我听见了。",
+            turn_seq=0,
+            turn_at=t1,
+        ),
+    )
+    assert "海边拍照" in (snap_old.current_topic or "")
+    assert "老房子" not in (snap_old.current_topic or "")
+    assert snap_old.last_turn_seq == 2
+    assert row.last_turn_seq == 2
+
+    # Reverse completion order: outage turn (seq=0, t1) finishes before recovered turn (seq=2, t2)
+    row.current_topic = "初始装修预算"
+    row.last_turn_seq = 1
+    row.last_turn_at = t0
+    row.version = 1
+    snap_mid = adapter.record_turn(
+        "u1",
+        "c1",
+        StatePointerTurnInput(
+            user_text="换个话题，聊老房子租约",
+            reply_text="老房子租约我听见了。",
+            turn_seq=0,
+            turn_at=t1,
+        ),
+    )
+    assert "老房子" in (snap_mid.current_topic or "")
+    assert snap_mid.last_turn_seq == 1  # preserved, never bumped past seq=2
+
+    snap_final = adapter.record_turn(
+        "u1",
+        "c1",
+        StatePointerTurnInput(
+            user_text="换个话题，聊海边拍照计划",
+            reply_text="海边拍照计划挺好的。",
+            turn_seq=2,
+            turn_at=t2,
+        ),
+    )
+    assert "海边拍照" in (snap_final.current_topic or "")
+    assert snap_final.last_turn_seq == 2
 
 
 def test_domain_ack_only_reply_retains_unanswered_questions():
@@ -749,6 +1020,89 @@ def test_concurrent_out_of_order_and_retry_never_regress_pointer(
         assert retried.last_turn_seq == seq2
     finally:
         db.rollback()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()
+
+
+def test_sequence_recovery_older_outage_request_never_overwrites_newer_state(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.db.session import SessionLocal
+    from app.main import app
+    from fastapi.testclient import TestClient
+
+    uid, headers = auth_headers("c12_seq_race")
+    old_entered = threading.Event()
+    release_old = threading.Event()
+
+    def _fake_sync(user_id: str, message: str, conversation_id: str, **kw) -> AgentChatResult:
+        if "老房子租约" in message:
+            old_entered.set()
+            assert release_old.wait(timeout=10.0), "timed out waiting for release_old"
+            return AgentChatResult(text="老房子租约我听见了。", latency_ms=120, raw={"reply": "老房子租约我听见了。"})
+        return AgentChatResult(text="海边拍照计划挺好的。", latency_ms=20, raw={"reply": "海边拍照计划挺好的。"})
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", _fake_sync)
+
+    db = SessionLocal()
+    renamed = False
+    try:
+        seed = client.post("/api/v1/chat/messages", json={"content": "先聊聊初始话题装修预算"}, headers=headers)
+        assert seed.status_code == 200, seed.text
+        conv_id = seed.json()["data"]["conversation_id"]
+
+        # 1) 序列不可用期间，较早请求入站（拿不到入站序号，仅记录服务器入站时钟）
+        db.execute(text("ALTER SEQUENCE chat_state_turn_seq RENAME TO chat_state_turn_seq_race_disabled"))
+        db.commit()
+        renamed = True
+
+        old_result: dict[str, object] = {}
+
+        def _run_older_outage_req():
+            c1 = TestClient(app)
+            r = c1.post(
+                "/api/v1/chat/messages",
+                json={"conversation_id": conv_id, "content": "换个话题，聊老房子租约"},
+                headers=headers,
+            )
+            old_result["status"] = r.status_code
+            old_result["body"] = r.json()
+
+        t_old = threading.Thread(target=_run_older_outage_req)
+        t_old.start()
+        assert old_entered.wait(timeout=5.0), "older outage request did not reach agent call"
+
+        # 2) 序列恢复后，较新请求入站并先提交「海边拍照」
+        db.execute(text("ALTER SEQUENCE chat_state_turn_seq_race_disabled RENAME TO chat_state_turn_seq"))
+        db.commit()
+        renamed = False
+
+        r_new = client.post(
+            "/api/v1/chat/messages",
+            json={"conversation_id": conv_id, "content": "换个话题，聊海边拍照计划"},
+            headers=headers,
+        )
+        assert r_new.status_code == 200, r_new.text
+        sp_new = r_new.json()["data"]["state_pointer"]
+        assert "海边拍照" in (sp_new["current_topic"] or "")
+        seq_new = sp_new["last_turn_seq"]
+        assert seq_new > 0
+
+        # 3) 较早请求随后完成：不得补领更大序号，更不得把「海边拍照」回滚成「老房子租约」
+        release_old.set()
+        t_old.join(timeout=10.0)
+        assert old_result["status"] == 200
+
+        stored = client.get(f"/api/v1/chat/conversations/{conv_id}/state", headers=headers).json()["data"]
+        assert "海边拍照" in (stored["current_topic"] or "")
+        assert "老房子" not in (stored["current_topic"] or "")
+        assert stored["last_turn_seq"] == seq_new
+    finally:
+        db.rollback()
+        if renamed:
+            db.execute(text("ALTER SEQUENCE chat_state_turn_seq_race_disabled RENAME TO chat_state_turn_seq"))
+            db.commit()
         cleanup_user(db, uid)
         db.commit()
         db.close()
