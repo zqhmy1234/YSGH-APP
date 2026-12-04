@@ -56,10 +56,11 @@ def _init_fetch_client():
 
 
 @tool
-def fetch_url_content(url: str) -> str:
+def fetch_url_content(url: str, preview_only: bool = False) -> str:
     """抓一个网页的正文（只取，不保存）。
     Args:
         url: 必填。
+        preview_only: 为收藏抓取时传 true。模型收到预览和 source_call_id，保存时引用该编号。
 
     Returns:
         success=true 时含 title、text_content、images、links。
@@ -67,8 +68,8 @@ def fetch_url_content(url: str) -> str:
         超时 20 秒、正文超 2MB、页面抓不到。失败就照实说抓不到，
         不要凭标题或 URL 猜内容。
 
-    正文可能很长：要保存就**完整**交给 save_knowledge_collection，不要自己截成短摘
-    （2026-11-30 口径变更：收藏按完整正文入库，后端上限 200,000 字符，超限明确拒绝）。
+    收藏网页时用 preview_only=true，再把 source_call_id 交给 save_knowledge_collection，
+    由工具读取同一份完整正文。后端上限 200,000 字符，超限明确拒绝。
     只有回复里引用时才限短句，见 sp【总闸】版权细则。
     """
     try:
@@ -115,6 +116,7 @@ def fetch_url_content(url: str) -> str:
                 "images": images,
                 "images_count": len(images),
                 "links": links,
+                **({"preview_only": True} if preview_only else {}),
             },
             ensure_ascii=False,
         )

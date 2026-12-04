@@ -6,8 +6,12 @@
 #     全量门禁（含全量测试）：python scripts/review_agent.py --full（CI 与集成验收用）
 
 echo "=== [pre-commit] 代码质量审核（快速门禁） ==="
-# Use python3: macOS has no bare `python`; Windows usually has python launcher.
-if command -v python3 >/dev/null 2>&1; then
+# Prefer the repository interpreter. Windows may expose a Store alias as python3.
+if [ -x .venv/Scripts/python.exe ]; then
+    PYTHON=.venv/Scripts/python.exe
+elif [ -x .venv/bin/python ]; then
+    PYTHON=.venv/bin/python
+elif command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
     PYTHON=python3
 else
     PYTHON=python

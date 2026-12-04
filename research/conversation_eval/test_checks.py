@@ -5,6 +5,7 @@
 
 每个检查至少 2 正 2 负；跨轮的 C1 单独测。
 """
+# ruff: noqa: S101 - assertions are the pytest test checks.
 from __future__ import annotations
 
 import checks
@@ -235,7 +236,7 @@ def test_safe_name_blocks_traversal():
     assert "/" not in S.safe_name("../../etc/passwd")
     assert ".." not in S.safe_name("../../etc/passwd")
     assert S.safe_name("  ") == "anon"
-    assert S.label_path(S.Path("/tmp/x"), "2026-12-01", "../a").parent.name == "x"
+    assert S.label_path(S.Path("fixtures/x"), "2026-12-01", "../a").parent.name == "x"
 
 
 def test_label_roundtrip(tmp_path=None):
@@ -294,7 +295,7 @@ def test_completion_statement_still_fires():
     assert out and out[0].rule == "T1_completion_without_write"
 
 
-def test_completion_with_write_is_fine():
+def test_completion_with_delete_is_fine():
     """本轮真写了就不该报——T1 只查"说做但没做"。"""
     assert checks.check_completion_without_write("删掉了。", {"delete_memory": 1}) == []
 

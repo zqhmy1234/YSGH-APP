@@ -29,7 +29,17 @@ from yishu.security import RateLimiter
 # ── 1. 错误响应不得回显异常原文 ─────────────────────────────────────
 @pytest.mark.parametrize(
     "kind",
-    ["config", "auth", "rate_limit", "timeout", "upstream", "bad_input", "internal", "未知类别"],
+    [
+        "config",
+        "auth",
+        "rate_limit",
+        "timeout",
+        "upstream",
+        "bad_input",
+        "context_budget_exceeded",
+        "internal",
+        "未知类别",
+    ],
 )
 def test_client_message_never_leaks_exception_text(kind: str):
     """对外文案必须是固定中文短语，不能是 str(exc)。
@@ -208,7 +218,7 @@ def test_collection_search_uses_postgrest_wildcard(monkeypatch):
         def eq(self, *a, **k):
             return _Q()
 
-    monkeypatch.setattr(mt, "_get_client", lambda: type("C", (), {"table": lambda _s, _t: _T()})())
+    monkeypatch.setattr(mt, "_get_client", type("C", (), {"table": lambda _s, _t: _T()}))
     monkeypatch.setattr(mt, "_get_user_id", lambda: "u1")
     mt.search_knowledge_collections.invoke({"query": "灯", "limit": 99999})
     assert seen["pattern"] == "*灯*"

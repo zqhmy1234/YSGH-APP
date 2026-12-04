@@ -22,11 +22,11 @@ import pytest
 AGENT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AGENT_ROOT / "src"))
 
-from dotenv import load_dotenv
+from dotenv import load_dotenv  # noqa: E402 - test import path configured above
 
 load_dotenv(AGENT_ROOT / ".env", override=False)
 
-from storage.database.local_client import LocalClient
+from storage.database.local_client import LocalClient  # noqa: E402 - test environment loaded above
 
 USER = f"ag3-test-{uuid.uuid4().hex[:8]}"
 

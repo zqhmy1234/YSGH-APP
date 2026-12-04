@@ -20,6 +20,7 @@
  *    新增**设备级**存储时：必须加进下面的白名单，否则会被清掉。
  */
 import { clearAllTimelineCache } from '@/utils/timeline'
+import { clearChatState } from '@/utils/chat_state_api'
 
 /** 设备级键（跨账号保留）。前缀匹配，值为原样字符串。 */
 const PRESERVE_KEYS: Array<string> = [
@@ -34,6 +35,7 @@ const PRESERVE_KEYS: Array<string> = [
 export function clearUserScopedStorage(): void {
 	// 1) 先做**内存层**清理（有些模块的缓存在内存里，光清磁盘不够）
 	clearAllTimelineCache()
+	clearChatState()
 
 	// 2) 保存设备级白名单
 	const kept: Array<string> = []

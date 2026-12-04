@@ -263,8 +263,8 @@ class TestNoToolsCacheMtimeGuard:
 
         monkeypatch.setattr(agent_core, "LLM_CONFIG", str(cfg))
         monkeypatch.setattr(agent_core, "create_agent", fake_create_agent)
-        monkeypatch.setattr(agent_core, "build_model", lambda: object())
-        monkeypatch.setattr(agent_core, "get_memory_saver", lambda: object())
+        monkeypatch.setattr(agent_core, "build_model", object)
+        monkeypatch.setattr(agent_core, "get_memory_saver", object)
         monkeypatch.setattr(agent_core, "_AGENT_NO_TOOLS", None)
 
         obj["sp"] = BASE + "\n【标记A】"

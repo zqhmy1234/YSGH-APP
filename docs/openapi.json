@@ -4716,6 +4716,194 @@
         }
       }
     },
+    "/api/v1/chat/state": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Get Primary State Pointer",
+        "description": "取当前用户主会话的状态指针（C-12；新账号/旧账号缺状态返回 source=empty，不编造默认值）。",
+        "operationId": "get_primary_state_pointer_api_v1_chat_state_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ChatStatePointerOut_"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/chat/conversations/{conversation_id}/state": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Get Conversation State Pointer",
+        "description": "取指定会话的状态指针（C-12；归属校验同历史读取，他人/畸形会话 ID 返回 404）。",
+        "operationId": "get_conversation_state_pointer_api_v1_chat_conversations__conversation_id__state_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ChatStatePointerOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat/hooks": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "List Unfinished Hooks",
+        "description": "查看当前用户的未完成钩子账（C-10；新账号/旧账号无记录时诚实返回 source=empty）。",
+        "operationId": "list_unfinished_hooks_api_v1_chat_hooks_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "open",
+                "all"
+              ],
+              "type": "string",
+              "description": "open=仅未闭环钩子；all=含已关闭记录",
+              "default": "open",
+              "title": "Status"
+            },
+            "description": "open=仅未闭环钩子；all=含已关闭记录"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_UnfinishedHookListOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat/hooks/{hook_id}/close": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Close Unfinished Hook",
+        "description": "手动关闭本人的一条未完成钩子（完成/取消后立即撤出后续模型注入；他人/畸形 ID 返回 404）。",
+        "operationId": "close_unfinished_hook_api_v1_chat_hooks__hook_id__close_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "hook_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Hook Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnfinishedHookCloseIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_UnfinishedHookOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/chat/conversations": {
       "get": {
         "tags": [
@@ -4927,6 +5115,123 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiResponse_PersonaOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/persona/invariants": {
+      "get": {
+        "tags": [
+          "persona"
+        ],
+        "summary": "Get Persona Invariants",
+        "description": "Read merged user-confirmed context invariants; missing row returns empty snapshot.",
+        "operationId": "get_persona_invariants_api_v1_persona_invariants_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_InvariantsOut_"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "persona"
+        ],
+        "summary": "Put Persona Invariants",
+        "description": "Replace user-confirmed addressing, promises, taboos, and relationship years.",
+        "operationId": "put_persona_invariants_api_v1_persona_invariants_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvariantsUpdateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_InvariantsOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "persona"
+        ],
+        "summary": "Patch Persona Invariants",
+        "description": "Partially update supplied user-confirmed invariant fields (e.g. addressing only).",
+        "operationId": "patch_persona_invariants_api_v1_persona_invariants_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvariantsPatchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_InvariantsOut_"
                 }
               }
             }
@@ -5400,6 +5705,37 @@
         "type": "object",
         "title": "ApiResponse[ChatReplyOut]"
       },
+      "ApiResponse_ChatStatePointerOut_": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatStatePointerOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[ChatStatePointerOut]"
+      },
       "ApiResponse_ClassifyJobOut_": {
         "properties": {
           "code": {
@@ -5864,6 +6200,37 @@
         },
         "type": "object",
         "title": "ApiResponse[InterviewResult]"
+      },
+      "ApiResponse_InvariantsOut_": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InvariantsOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[InvariantsOut]"
       },
       "ApiResponse_LogoutOut_": {
         "properties": {
@@ -6515,6 +6882,68 @@
         },
         "type": "object",
         "title": "ApiResponse[TrashClearOut]"
+      },
+      "ApiResponse_UnfinishedHookListOut_": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnfinishedHookListOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[UnfinishedHookListOut]"
+      },
+      "ApiResponse_UnfinishedHookOut_": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "default": "OK"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "success"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnfinishedHookOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ApiResponse[UnfinishedHookOut]"
       },
       "ApiResponse_Union_EchoCompareOut__NoneType__": {
         "properties": {
@@ -8225,6 +8654,17 @@
             "title": "Preview",
             "description": "该会话第一条用户消息的前 40 字",
             "default": ""
+          },
+          "state_pointer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatStatePointerOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本会话当前状态指针（C-12）"
           }
         },
         "type": "object",
@@ -8332,6 +8772,17 @@
             "title": "Has More",
             "description": "true = 本次窗口之外还有更早的消息",
             "default": false
+          },
+          "state_pointer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatStatePointerOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本会话当前状态指针（C-12；缺状态时返回 source=empty）"
           }
         },
         "type": "object",
@@ -8428,6 +8879,17 @@
             "type": "integer",
             "title": "Latency Ms",
             "description": "本后端观测到的端到端耗时（含 agent 单轮）"
+          },
+          "state_pointer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatStatePointerOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本轮完成后最新的会话状态指针（C-12）"
           }
         },
         "type": "object",
@@ -8492,6 +8954,103 @@
         ],
         "title": "ChatReplyOut",
         "description": "一条回复（POST 内联返回，亦可由 GET /replies/:id 取回）。"
+      },
+      "ChatStatePointerOut": {
+        "properties": {
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id",
+            "description": "所属会话 ID；无会话时为 null"
+          },
+          "current_topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Topic",
+            "description": "当前话题；缺依据时为 null（未知）"
+          },
+          "emotional_tone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emotional Tone",
+            "description": "情绪基调；无明确用户证据时为 null（不推定）"
+          },
+          "unanswered_items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unanswered Items",
+            "description": "尚未回应的事项列表"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "conversation",
+              "empty"
+            ],
+            "title": "Source",
+            "description": "conversation=已有有效对话更新；empty=新账号或旧账号尚无状态",
+            "default": "empty"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version",
+            "description": "状态指针单调版本号",
+            "default": 0
+          },
+          "last_turn_seq": {
+            "type": "integer",
+            "title": "Last Turn Seq",
+            "description": "最后一次生效轮次序号（并发防回退水位）",
+            "default": 0
+          },
+          "last_turn_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Turn At",
+            "description": "最后一次生效对话时间（ISO-8601）"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At",
+            "description": "状态指针更新时间（ISO-8601）"
+          }
+        },
+        "type": "object",
+        "title": "ChatStatePointerOut",
+        "description": "C-12 会话状态指针：当前话题 / 情绪基调 / 尚未回应的事项（缺依据时保留 null/空）。"
       },
       "ClassScore": {
         "properties": {
@@ -10433,6 +10992,223 @@
         ],
         "title": "InterviewResult"
       },
+      "InvariantsOut": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "address_user": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address User"
+          },
+          "address_people": {
+            "items": {
+              "$ref": "#/components/schemas/PersonAddressItem"
+            },
+            "type": "array",
+            "title": "Address People",
+            "default": []
+          },
+          "promises": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Promises",
+            "default": []
+          },
+          "taboos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Taboos",
+            "default": []
+          },
+          "relationship_years": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relationship Years"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version",
+            "default": 0
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "user_id",
+          "source"
+        ],
+        "title": "InvariantsOut"
+      },
+      "InvariantsPatchIn": {
+        "properties": {
+          "address_user": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address User"
+          },
+          "address_people": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PersonAddressItem"
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address People"
+          },
+          "promises": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 120
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promises"
+          },
+          "taboos": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 120
+                },
+                "type": "array",
+                "maxItems": 30
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Taboos"
+          },
+          "relationship_years": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relationship Years"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "InvariantsPatchIn"
+      },
+      "InvariantsUpdateIn": {
+        "properties": {
+          "address_user": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address User"
+          },
+          "address_people": {
+            "items": {
+              "$ref": "#/components/schemas/PersonAddressItem"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Address People"
+          },
+          "promises": {
+            "items": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Promises"
+          },
+          "taboos": {
+            "items": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Taboos"
+          },
+          "relationship_years": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relationship Years"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "InvariantsUpdateIn"
+      },
       "LogoutOut": {
         "properties": {
           "ok": {
@@ -10658,6 +11434,29 @@
           "items"
         ],
         "title": "Page[MessageOut]"
+      },
+      "PersonAddressItem": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "call_as": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Call As"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "call_as"
+        ],
+        "title": "PersonAddressItem"
       },
       "PersonaChoiceQuestionOut": {
         "properties": {
@@ -12044,6 +12843,204 @@
         ],
         "title": "TrashItemOut",
         "description": "回收站条目（GET /api/v1/trash；W2-1）"
+      },
+      "UnfinishedHookCloseIn": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "default": "completed"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "可选关闭说明"
+          }
+        },
+        "type": "object",
+        "title": "UnfinishedHookCloseIn",
+        "description": "手动关闭未完成钩子（完成或取消）。"
+      },
+      "UnfinishedHookListOut": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "ledger",
+              "empty"
+            ],
+            "title": "Source",
+            "default": "empty"
+          },
+          "total_open": {
+            "type": "integer",
+            "title": "Total Open",
+            "default": 0
+          },
+          "injected_count": {
+            "type": "integer",
+            "title": "Injected Count",
+            "default": 0
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UnfinishedHookOut"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "title": "UnfinishedHookListOut",
+        "description": "C-10 未完成钩子账列表响应（旧账号无记录时诚实返回 source=empty、items=[]）。"
+      },
+      "UnfinishedHookOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user_todo",
+              "assistant_followup",
+              "pending_outcome"
+            ],
+            "title": "Kind"
+          },
+          "owner": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant",
+              "shared"
+            ],
+            "title": "Owner"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "completed",
+              "cancelled"
+            ],
+            "title": "Status"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "due_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due Date",
+            "description": "已落定的本地日期 YYYY-MM-DD；无明确日期时为 null"
+          },
+          "evidence_source": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant",
+              "both"
+            ],
+            "title": "Evidence Source"
+          },
+          "evidence_text": {
+            "type": "string",
+            "title": "Evidence Text"
+          },
+          "mention_count": {
+            "type": "integer",
+            "title": "Mention Count",
+            "default": 1
+          },
+          "close_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close Reason"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "owner",
+          "status",
+          "summary",
+          "evidence_source",
+          "evidence_text"
+        ],
+        "title": "UnfinishedHookOut",
+        "description": "C-10 未完成钩子账单条视图（公开读取，含归属、日期、对象与证据摘要）。"
       },
       "UploadChunkOut": {
         "properties": {

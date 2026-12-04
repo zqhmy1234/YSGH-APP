@@ -76,6 +76,17 @@ $env:PYTHONPATH = "src"
 测试失败时不要用
 “历史 194 passed”替代当日结果。
 
+在 `agent/` 目录运行 `python -m pytest tests/chat/test_context_compaction.py -q`
+可重跑上下文压缩回归。模型请求由测试桩接收，无需模型凭证。设置上面的隔离
+`DATABASE_URL` 后，同一命令还会验证压缩开关两组在重新连接 PostgreSQL 后的
+checkpoint 恢复与工具执行次数。
+
+运行 `python -m pytest tests/chat/test_context_compaction.py -k default_budget -q -s`
+可查看默认阈值、旧历史压缩和近期大工具结果的离线预算数据。
+
+运行 `python -m pytest tests/chat/test_tool_context_sizes.py -q -s` 可查看工具输出进入
+模型历史时的大小。测试用合成输入执行工具代码，估算值沿用上下文压缩的计数方法。
+
 ## 接口
 
 | 方法 | 路径 | 说明 |

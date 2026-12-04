@@ -92,7 +92,8 @@ def test_save_memory_is_idempotent_for_same_content(monkeypatch):
 def test_db_value_normalizes_datetime():
     from datetime import datetime
 
-    v = _db_value({"created_at": datetime(2026, 10, 4, 12, 30, 15), "n": 1})
+    stamp = datetime(2026, 10, 4, 12, 30, 15)  # noqa: DTZ001 - naive timestamp serialization fixture
+    v = _db_value({"created_at": stamp, "n": 1})
     assert isinstance(v["created_at"], str)
     assert v["created_at"].startswith("2026-10-04")
     assert v["n"] == 1

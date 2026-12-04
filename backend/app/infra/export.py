@@ -31,6 +31,7 @@ from app.db.models import (
     MemoryEntry,
     Person,
     ProfileSensitive,
+    UserContextInvariants,
     UserProfile,
 )
 from app.db.session import get_db
@@ -154,6 +155,23 @@ def _profile_out(db: Session, user_id: str) -> dict:
         .where(ProfileSensitive.user_id == user_id)
         .order_by(ProfileSensitive.updated_at.desc())
     ).scalars().all()
+    invariants = db.execute(
+        select(UserContextInvariants).where(UserContextInvariants.user_id == user_id)
+    ).scalar_one_or_none()
+    invariants_out = (
+        {
+            "address_user": invariants.address_user,
+            "address_people": list(invariants.address_people or []),
+            "promises": list(invariants.promises or []),
+            # 导出给用户本人备份/迁移：与 sensitive.topic 同口径解密为明文，导入时重加密。
+            "taboos": list(invariants.taboos),
+            "relationship_years": invariants.relationship_years,
+            "version": invariants.version,
+            "updated_at": invariants.updated_at,
+        }
+        if invariants is not None
+        else None
+    )
     return {
         "dimensions": profile.dimensions if profile else {},
         "version": profile.version if profile else 0,
@@ -171,6 +189,7 @@ def _profile_out(db: Session, user_id: str) -> dict:
             }
             for s in sensitive
         ],
+        "invariants": invariants_out,
     }
 
 

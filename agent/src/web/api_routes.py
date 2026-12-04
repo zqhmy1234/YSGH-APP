@@ -104,20 +104,8 @@ router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
 
 
 def _get_user_id_from_request(request: Request) -> str:
-    """取 user_id：header → 查询参数 →（已由 require_auth 注入的）上下文。
-
-    ⚠️ 2026-10-04 删除了原来的 `os.getenv("COZE_USER_ID", "default")` 兜底。
-    那个兜底与 `memory_tools` / `url_fetch_tools` 的同款漏洞一致：上下文缺失时
-    落到**全局共享**身份，于是「拿不到用户」不是报错，而是**读到别人数据**。
-    现在缺失即由 `validate_user_id` 返 400 —— fail-closed。
-    """
-    user_id = request.headers.get("X-User-Id") or request.query_params.get("user_id")
-    if user_id:
-        return user_id.strip()
-    ctx = request_context.get()
-    if ctx and ctx.user_id:
-        return ctx.user_id
-    return ""
+    """只从当前请求取身份；缺失由 validate_user_id 返回 400。"""
+    return (request.headers.get("X-User-Id") or request.query_params.get("user_id") or "").strip()
 
 
 def _ensure_ctx(user_id: str):

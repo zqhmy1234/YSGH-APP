@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from app.api.rules.crisis import scan, t2_reply, t3_reply
 from app.domain.guard.empathy import GLOBAL_TABOO, check_empathy
 
@@ -115,8 +116,6 @@ def test_crisis_fixed_script_skips_positive_axes():
 
 
 # ── 2026-11-30：真实误判回归（四条好回复被拦，两条冷回复该拦）──────────────
-import pytest
-
 
 @pytest.mark.parametrize(
     "user_text,reply_text",

@@ -11,12 +11,14 @@ import re
 import time
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
 
 from langchain.tools import tool
+from langgraph.prebuilt import InjectedState
 
 from clients.backend_client import BackendError, BackendUnavailable, get_backend_client
 from tools.tag_rules import coerce_str_list, validate_collection_tags, validate_memory_tags
+from tools.web_context import resolve_fetched_page
 from yishu import degradation
 from yishu.context import new_context, request_context
 from yishu.db_errors import APIError
@@ -1483,7 +1485,7 @@ def delete_memory(entry_id: str, superseded_by: str | None = None) -> str:
 
 @tool
 def save_knowledge_collection(
-    content: str,
+    content: str = "",
     content_type: str = "文章",
     title: str | None = None,
     author: str | None = None,
@@ -1492,6 +1494,8 @@ def save_knowledge_collection(
     image_url: str | None = None,
     mood: str | None = None,
     content_format: str | None = None,
+    source_call_id: str | None = None,
+    web_history: Annotated[list[Any] | None, InjectedState("messages")] = None,
 ) -> str:
     """收藏一条外部信息（文章、帖子、观点、数据、图片）。
     存的是网址或文章正文时，先 `read_skill('manage-collection')`——里面有正文长度上限
@@ -1499,7 +1503,8 @@ def save_knowledge_collection(
     什么时候用：内容来自外部，不是对方自己的经历。
 
     Args:
-        content: 正文，必填。
+        content: 用户直接提供的完整正文。与 source_call_id 二选一。
+        source_call_id: fetch_url_content(preview_only=true) 返回的编号，用同一会话中的原文入库。
         content_type: 文章、帖子、观点、数据、图片、其他，默认文章。
         title / author / source / image_url: 可选。
         topics: 主题一至两个，可选。mood: 情绪，可选。
@@ -1510,6 +1515,17 @@ def save_knowledge_collection(
     注意：收藏进的是本应用自己存的那一份，App 时间线里看不到——
     不要跟用户说「已经出现在你的时间线里」。同一条重复调用会产生多条，没有自动去重。
     """
+    if source_call_id is not None:
+        if content.strip():
+            return json.dumps({"success": False, "message": "正文和网页编号请只传一项。"}, ensure_ascii=False)
+        page = resolve_fetched_page(web_history or (), source_call_id)
+        if page is None:
+            return json.dumps({"success": False, "message": "找不到这次抓取的正文，请重新抓取。"}, ensure_ascii=False)
+        content = page["text_content"]
+        source = source or page.get("url")
+        title = title or page.get("title")
+    elif not content.strip():
+        return json.dumps({"success": False, "message": "请提供要收藏的正文或网页编号。"}, ensure_ascii=False)
     client = _get_client()
 
     # 参数宽松化（2026-10-05）：同 save_memory，模型会把数组传成 JSON 字符串

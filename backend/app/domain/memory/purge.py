@@ -28,6 +28,8 @@ from app.db.models import (
     CareFallbackCooldown,
     CareSignal,
     ChatMessage,
+    ChatStatePointer,
+    ChatUnfinishedHook,
     ConsentGrant,
     Content,
     ContentPerson,
@@ -38,6 +40,7 @@ from app.db.models import (
     Person,
     ProfileSensitive,
     User,
+    UserContextInvariants,
     VaultEntry,
 )
 from app.db.models.memory import (
@@ -185,9 +188,12 @@ def purge_memory_layers(db: Session, user_id: str) -> dict[str, int]:
         ("consent_grant", ConsentGrant),
         ("vault_entry", VaultEntry),
         ("chat_messages", ChatMessage),
+        ("chat_state_pointers", ChatStatePointer),
+        ("chat_unfinished_hooks", ChatUnfinishedHook),
         ("messages", Message),
         ("care_signals", CareSignal),
         ("care_fallback_cooldown", CareFallbackCooldown),
+        ("user_context_invariants", UserContextInvariants),
         ("audit_log", AuditLog),
     ):
         result = db.execute(delete(model).where(model.user_id == user_id))

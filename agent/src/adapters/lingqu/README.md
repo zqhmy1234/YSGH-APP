@@ -9,7 +9,7 @@
 - `engine.py`：唯一 import `litellm` 的地方；`FakeEngine` 供测试。
 - `router.py`：按 Agent purpose 选 profile；只在 429/5xx/timeout 时 fallback，**一次调用最多 1 次 fallback**。
 - `gateway.py`：模型调用唯一门面；契约与端口异常自持（不再依赖已删除的 `harness` / `ports`）。
-- `admin.py` / `cli.py`：`list` / `use` / `probe` / `doctor` / `catalog-check` / `routes`。
+- `admin.py` / `cli.py`：`list` / `use` / `probe` / `cache-check` / `doctor` / `catalog-check` / `routes`。
 - `../lingqu_chat_model.py`：LangChain `BaseChatModel` 适配器；主链 `purpose=chat`，整段返回 ≥1 chunk。
 
 ## 快速命令
@@ -23,7 +23,11 @@ PYTHONPATH=src .venv/bin/python -m adapters.lingqu.cli list
 PYTHONPATH=src .venv/bin/python -m adapters.lingqu.cli doctor
 PYTHONPATH=src .venv/bin/python -m adapters.lingqu.cli routes
 LINGQU_LIVE=1 PYTHONPATH=src .venv/bin/python -m adapters.lingqu.cli probe qwen/qwen3.8-flash
+PYTHONPATH=src infisical run --env=dev -- .venv/bin/python -m adapters.lingqu.cli cache-check qwen/qwen3.8-flash
 ```
+
+`cache-check` 在同一路由发送两条共享合成前缀的真实请求。两次请求各报告输入 token 与 `cached_prompt_tokens`。
+`null` 表示响应缺少命中字段，`0` 表示上游报告零命中。
 
 ## 环境变量
 

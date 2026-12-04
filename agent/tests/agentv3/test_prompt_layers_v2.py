@@ -328,7 +328,7 @@ class TestLayerOrder:
         assert "工具面" in prompt and "记录族：save_memory" in prompt
         # Assert —— 严格递增（人格 → 不可协商 → 这一轮 → 每请求段；无收尾元话语）
         order = ("人格", "不可协商", "这一轮", "关于对方", "关系", "brief")
-        for earlier, later in zip(order, order[1:]):
+        for earlier, later in zip(order, order[1:], strict=False):
             assert positions[earlier] < positions[later], (
                 f"层序错误：{earlier}({positions[earlier]}) 应早于 {later}({positions[later]})"
             )
@@ -383,7 +383,7 @@ class TestBriefOrderAndCoverageDeclaration:
         for key, pos in positions.items():
             assert pos >= 0, f"brief 段 {key} 未出现"
         # Assert —— 组内新序 heard→sure→sees→need→avoids→begins→how_much
-        for earlier, later in zip(_BRIEF_ORDER, _BRIEF_ORDER[1:]):
+        for earlier, later in zip(_BRIEF_ORDER, _BRIEF_ORDER[1:], strict=False):
             assert positions[earlier] < positions[later], f"brief 顺序错误：{earlier} 应早于 {later}（设计 §5.1）"
 
     def test_no_meta_coverage_declaration_and_structure_takes_over(self, v2: SimpleNamespace) -> None:
@@ -517,7 +517,7 @@ class TestNoToolsRetryCacheGuard:
             built.append(obj)
             return obj
 
-        monkeypatch.setattr(agent_mod, "build_model", lambda: _FakeModel())
+        monkeypatch.setattr(agent_mod, "build_model", _FakeModel)
         monkeypatch.setattr(agent_mod, "create_agent", _fake_create_agent)
         if hasattr(agent_mod, "get_memory_saver"):
             monkeypatch.setattr(agent_mod, "get_memory_saver", lambda: None)

@@ -22,6 +22,8 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, AnyMessage
 
+from yishu.turn_markers import current_turn_start, is_validation_feedback, validation_feedback_metadata
+
 logger = logging.getLogger(__name__)
 
 # 重试所需的最小剩余预算（秒）：低于它就不值得再跑一轮——
@@ -106,6 +108,25 @@ def _rewrite_reply_only(user_text: str, reply_text: str, issue: str) -> str | No
     """
     from langchain_core.messages import HumanMessage, SystemMessage
 
+    from agents.prompt_layers import (
+        render_invariants_block,
+        render_state_pointer_block,
+        render_unfinished_hooks_block,
+    )
+    from yishu.context import request_context
+
+    system_text = _REWRITE_SYSTEM
+    ctx = request_context.get()
+    inv_block = render_invariants_block(ctx.get("invariants")) if ctx else ""
+    if inv_block:
+        system_text = f"{system_text}\n\n{inv_block}"
+    state_block = render_state_pointer_block(ctx.get("state_pointer")) if ctx else ""
+    if state_block:
+        system_text = f"{system_text}\n\n{state_block}"
+    hooks_block = render_unfinished_hooks_block(ctx.get("unfinished_hooks")) if ctx else ""
+    if hooks_block:
+        system_text = f"{system_text}\n\n{hooks_block}"
+
     prompt = (
         f"对方刚才说的是：{user_text[:600]}\n\n"
         f"你原本的回复：{reply_text[:600]}\n\n"
@@ -114,7 +135,7 @@ def _rewrite_reply_only(user_text: str, reply_text: str, issue: str) -> str | No
         '不要给建议清单，不要评判，不要说"记好了/已保存"。只输出改写后的正文。'
     )
     text = _invoke_with_budget(
-        [SystemMessage(content=_REWRITE_SYSTEM), HumanMessage(content=prompt)],
+        [SystemMessage(content=system_text), HumanMessage(content=prompt)],
         _EMPATHY_REWRITE_BUDGET_S,
     )
     return text[:_EMPATHY_REWRITE_CHARS] if text else None
@@ -273,7 +294,7 @@ class OutputValidator:
         names: list[str] = []
         for m in reversed(messages):
             if getattr(m, "type", "") == "human":
-                if "[校验反馈]" in str(getattr(m, "content", "")):
+                if is_validation_feedback(m):
                     continue
                 break
             for call in getattr(m, "tool_calls", None) or []:
@@ -285,7 +306,7 @@ class OutputValidator:
     def _delete_payloads(self, messages: list[AnyMessage]) -> list[dict]:
         """本轮删除类工具的返回体（ToolMessage.content 就是 JSON 原文）。"""
         out: list[dict] = []
-        for m in messages:
+        for m in messages[current_turn_start(messages) :]:
             if getattr(m, "type", "") != "tool":
                 continue
             if str(getattr(m, "name", "")) not in self._DELETE_TOOLS:
@@ -348,10 +369,10 @@ class OutputValidator:
         reply = ai_reply or ""
         if not any(w in reply for w in self._COMPLETION_WORDS):
             return ""
-        # 只看本轮（末尾往前，遇到真正的用户消息即停；反馈消息跳过）
+        # 只看本轮（末尾往前，遇到真正的用户消息即停；服务端标记的反馈消息跳过）
         for m in reversed(messages):
             if getattr(m, "type", "") == "human":
-                if "[校验反馈]" in str(getattr(m, "content", "")):
+                if is_validation_feedback(m):
                     continue
                 break
             if getattr(m, "type", "") == "tool" and any(
@@ -612,7 +633,13 @@ def _history_seed() -> list:
     return out
 
 
-def _input_messages(current_agent, config, input_content: str) -> list:
+def _input_messages(
+    current_agent,
+    config,
+    input_content: str,
+    *,
+    response_metadata: dict[str, Any] | None = None,
+) -> list:
     """本轮送进图的消息：图里已有历史就只送这一句，图是空的才播种。
 
     守卫很关键：播种只允许发生在**状态为空**时。否则每轮都会把历史再插一遍，
@@ -620,20 +647,21 @@ def _input_messages(current_agent, config, input_content: str) -> list:
     """
     from langchain_core.messages import HumanMessage
 
+    msg = HumanMessage(content=input_content, response_metadata=dict(response_metadata or {}))
     seed = _history_seed()
     if not seed:
-        return [HumanMessage(content=input_content)]
+        return [msg]
     try:
         state = current_agent.get_state(config)
         existing = (getattr(state, "values", None) or {}).get("messages") or []
     except Exception:  # noqa: BLE001 —— 读不到状态就不播种，宁可不补也不重复
-        return [HumanMessage(content=input_content)]
+        return [msg]
     if existing:
-        return [HumanMessage(content=input_content)]
+        return [msg]
     from yishu.observability import log_event
 
     log_event("context_history_seeded", round=len(seed), note="checkpoint 为空，用业务表历史播种")
-    return [*seed, HumanMessage(content=input_content)]
+    return [*seed, msg]
 
 
 def _budget_summary() -> dict:
@@ -763,23 +791,23 @@ def run_agent_with_validation(
             tools_enabled=use_tools,
         )
 
-        # 构造输入：第2轮起附带校验反馈
+        # 构造输入：第2轮起附带校验反馈（写服务端标记，不靠正文匹配）
         if feedback:
             input_content = (
                 f"{query}\n\n"
                 f"[校验反馈] 上一次回复存在以下问题：{feedback}。"
                 f"请修正这些问题后重新回复用户，不要提及校验过程。"
             )
+            input_metadata = validation_feedback_metadata()
         else:
             input_content = query
+            input_metadata = None
 
         # 调用 Agent（耗时/token/工具数在此归因）
         try:
             with timed("agent_invoke", log_ok=False, round=round_num) as t:
-                result = current_agent.invoke(
-                    {"messages": _input_messages(current_agent, config, input_content)},
-                    config,
-                )
+                msgs_in = _input_messages(current_agent, config, input_content, response_metadata=input_metadata)
+                result = current_agent.invoke({"messages": msgs_in}, config)
         except GraphRecursionError as exc:
             # 兜底而不是让它冒成 500（2026-10-05）：撞 recursion_limit 时对话里
             # **通常已经有可用的 AI 回复**（工具链跑了几轮，回复在最后一条
@@ -879,7 +907,7 @@ def run_agent_with_validation(
                     # 用改写结果替换最后一条 AI 消息（下游按 messages 取文本）
                     try:
                         last_msg.content = rewritten
-                    except Exception:  # noqa: BLE001 —— 消息不可变时退回复制
+                    except Exception:  # noqa: S110 - retry with a copy for immutable messages
                         pass
                     log_event(
                         "empathy_rewrite_ok",
@@ -1421,7 +1449,10 @@ def stream_agent_with_validation(
         f"{query}\n\n[校验反馈] 上一次回复存在以下问题：{issues}。请修正这些问题后重新回复用户，不要提及校验过程。"
     )
     log_event("stream_retry_round_start", round=2, has_feedback=True)
-    result2 = retry_agent.invoke({"messages": [HumanMessage(content=input_content)]}, config)
+    result2 = retry_agent.invoke(
+        {"messages": [HumanMessage(content=input_content, response_metadata=validation_feedback_metadata())]},
+        config,
+    )
     messages2 = list(result2.get("messages") or [])
     _accumulate_round(messages2)
     text2 = _last_ai_text(messages2)

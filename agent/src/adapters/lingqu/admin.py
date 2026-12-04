@@ -10,8 +10,9 @@ import json
 import os
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-from .contracts import Health, ModelProfile
+from .contracts import Health, LLMRequest, ModelProfile
 from .gateway import LingquGateway
 
 
@@ -60,6 +61,36 @@ def doctor(gateway: LingquGateway) -> list[dict[str, str]]:
 
 def probe(gateway: LingquGateway, profile_id: str | None = None) -> Health:
     return gateway.probe(profile_id)
+
+
+def cache_check(gateway: LingquGateway) -> dict[str, Any]:
+    """Issue two chat requests with the same synthetic system prefix."""
+    route = gateway.route("chat")
+    if route.fallback_enabled:
+        raise ValueError("cache-check requires fallback to be disabled")
+    profile = route.primary
+    gateway_path = gateway._resolver.resolve(profile).gateway  # noqa: SLF001 - only the transport kind is exposed
+    prefix = f"缓存验证批次 {uuid4().hex}。读完这些合成记录后只回复 OK。\n"
+    prefix += "\n".join(f"合成记录 {index:03d}。白云映着湖面，街边的钟在整点敲响。" for index in range(128))
+    samples = []
+    for index in (1, 2):
+        reply = gateway.complete(
+            LLMRequest(purpose="chat", system=prefix, user=f"探针 {index}，只回复 OK。", max_tokens=64)
+        )
+        samples.append(
+            {
+                "model": reply.model,
+                "prompt_tokens": reply.usage.prompt_tokens,
+                "cached_prompt_tokens": reply.usage.cached_prompt_tokens,
+            }
+        )
+    return {
+        "profile": profile.id,
+        "via_company_gateway": gateway_path,
+        "shared_prefix_bytes": len(prefix.encode("utf-8")),
+        "requests": samples,
+        "second_request_cache_hit": (samples[1]["cached_prompt_tokens"] or 0) > 0,
+    }
 
 
 class SelectionStore:

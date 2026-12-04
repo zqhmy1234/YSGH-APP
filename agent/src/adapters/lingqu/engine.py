@@ -7,7 +7,10 @@ catalog/router/credential logic stays testable without network or keys.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Protocol, runtime_checkable
+
+from yishu.context_budget import fit_chat_context
 
 from .contracts import ModelReply, ModelRequest, ModelToolCall, ProviderId, Usage
 from .credentials import Credential
@@ -45,6 +48,14 @@ class LiteLLMEngine:
                 {"role": "system", "content": request.system},
                 {"role": "user", "content": request.user},
             ]
+        )
+        messages = fit_chat_context(
+            messages,
+            request.tools,
+            model=profile.id,
+            input_limit=max(0, profile.context_window - request.max_tokens),
+            output_reserve=request.max_tokens,
+            non_boundary_indices=request.non_boundary_indices if request.messages else (),
         )
         kwargs: dict = {
             "model": model,
@@ -89,6 +100,7 @@ class LiteLLMEngine:
                 prompt_tokens=int(getattr(raw_usage, "prompt_tokens", 0) or 0),
                 completion_tokens=int(getattr(raw_usage, "completion_tokens", 0) or 0),
                 total_tokens=int(getattr(raw_usage, "total_tokens", 0) or 0),
+                cached_prompt_tokens=_cached_prompt_tokens(raw_usage),
             )
             finish = str(getattr(choice, "finish_reason", "stop") or "stop")
             if finish not in {"stop", "tool_calls", "length"}:
@@ -126,6 +138,22 @@ class FakeEngine:
         if self.replies:
             return self.replies.pop(0)
         return ModelReply(text="我在听。", profile_id=profile.id, model=profile.model)
+
+
+def _usage_field(value: object, key: str) -> object:
+    return value.get(key) if isinstance(value, Mapping) else getattr(value, key, None)
+
+
+def _cached_prompt_tokens(usage: object) -> int | None:
+    details = _usage_field(usage, "prompt_tokens_details")
+    for count in (
+        _usage_field(details, "cached_tokens"),
+        _usage_field(usage, "prompt_cache_hit_tokens"),
+        _usage_field(usage, "cache_read_input_tokens"),
+    ):
+        if type(count) is int and count >= 0:
+            return count
+    return None
 
 
 def _json_args(value: object) -> dict:

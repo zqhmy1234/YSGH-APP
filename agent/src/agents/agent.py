@@ -8,15 +8,15 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NotRequired
 
-from langchain.agents import create_agent
+from langchain.agents import AgentState as LangChainAgentState, create_agent
 from langchain.agents.middleware import dynamic_prompt, wrap_tool_call
-from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
-from langgraph.graph import MessagesState
-from langgraph.graph.message import add_messages
+from langchain_core.messages import AIMessage, AnyMessage, RemoveMessage, ToolMessage, convert_to_messages
+from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
 
 from agents import artifacts, metrics, run_budget
+from agents.context_compaction import HistoryCompaction, HistorySummary
 from agents.prompt_layers import PromptAssembler, PromptPersonaView
 from agents.skills import read_skill, reset_read_skills
 
@@ -77,27 +77,44 @@ _ASSEMBLER = PromptAssembler()
 # 截断日志的节流：窗口一满，之后每轮都会截，不做节流会把日志刷爆
 _TRUNC_LOGGED_AT = 0.0
 _TRUNC_LOG_INTERVAL_S = 300.0
+_HISTORY_OMITTED = "history_window_omitted"
+
+
+def _history_omitted(messages: list[AnyMessage]) -> int:
+    return messages[0].response_metadata.get(_HISTORY_OMITTED, 0) if messages else 0
 
 
 def _windowed_messages(old, new):
-    """滑动窗口：只保留最近 MAX_MESSAGES 条消息。
-
-    2026-12-01：原来截断是**无声的**——历史被丢，用户只觉得"它忘了"，
-    日志里一个字都没有，没法判断是模型记性差还是我们丢了。
-    现在一旦发生截断就记一条 `context_window_truncated`（5 分钟最多一条），
-    带上丢了多少、还剩多少、总量多少。
-
-    为什么这件事在"单会话"模型下更要紧：一个用户只有一段会话，
-    轮数只增不减，按实测节奏（每轮约 10 条消息）**约 120 轮就会开始丢开头**。
-    压缩（另立任务）之前，至少要让"开始丢"这件事可观测。
-    """
-    global _TRUNC_LOGGED_AT
+    """裁剪历史，把累计省略量保存在新窗口首条消息的 checkpoint 元数据中。"""
+    global _TRUNC_LOGGED_AT  # noqa: PLW0603 - existing process-wide log rate limit
     merged = add_messages(old, new)
-    if len(merged) <= MAX_MESSAGES:
-        return merged  # type: ignore[return-value]
-    dropped = len(merged) - MAX_MESSAGES
+    omitted = _history_omitted(old)
+    if omitted and any(
+        isinstance(message, RemoveMessage) and message.id == REMOVE_ALL_MESSAGES
+        for message in convert_to_messages(new if isinstance(new, list) else [new])
+    ):
+        omitted = 0
+    dropped = max(len(merged) - MAX_MESSAGES, 0)
+    if dropped and isinstance(merged[dropped], ToolMessage):
+        end = dropped
+        while end < len(merged) and isinstance(merged[end], ToolMessage):
+            end += 1
+        if end == len(merged):
+            # 工具结果尚在写入，保留当前调用，等下一条模型消息落盘后再裁剪。
+            while dropped > 0 and isinstance(merged[dropped], ToolMessage):
+                dropped -= 1
+        else:
+            dropped = end
+
+    retained = merged[dropped:] if dropped else merged
+    omitted += dropped
+    if retained and _history_omitted(retained) != omitted:
+        first = retained[0]
+        metadata = {**first.response_metadata, _HISTORY_OMITTED: omitted}
+        retained[0] = first.model_copy(update={"response_metadata": metadata})
+
     now = time.monotonic()
-    if now - _TRUNC_LOGGED_AT >= _TRUNC_LOG_INTERVAL_S:
+    if dropped and now - _TRUNC_LOGGED_AT >= _TRUNC_LOG_INTERVAL_S:
         _TRUNC_LOGGED_AT = now
         from yishu.observability import log_event
 
@@ -105,14 +122,15 @@ def _windowed_messages(old, new):
             "context_window_truncated",
             level=logging.WARNING,
             dropped=dropped,
-            kept=MAX_MESSAGES,
+            kept=len(retained),
             total=len(merged),
         )
-    return merged[-MAX_MESSAGES:]  # type: ignore[return-value]
+    return retained
 
 
-class AgentState(MessagesState):
+class AgentState(LangChainAgentState):
     messages: Annotated[list[AnyMessage], _windowed_messages]
+    history_summary: NotRequired[HistorySummary | None]
 
 
 @wrap_tool_call
@@ -198,6 +216,9 @@ def handle_tool_errors(request, handler):
         _text, artifact_id = artifacts.maybe_offload(tool_name, str(_clean))
         if artifact_id:
             metrics.observe_artifact()
+            if isinstance(result, ToolMessage):
+                meta = {**getattr(result, "response_metadata", {}), "artifact_id": artifact_id}
+                result = result.model_copy(update={"response_metadata": meta})
 
     # ── H-07：失败分四类，回灌的话术跟着变 ─────────────────────
     # 原来一律回「请检查入参后重试」：参数错、没权限、网络抖、真出故障
@@ -226,6 +247,7 @@ def handle_tool_errors(request, handler):
         # 整段入参回显进日志。
         err_head=result_text[-200:].replace("\n", " ") if is_error else "",
         failure_kind=failure_kind,
+        artifact_id=artifact_id,
         # 默认空。排查"工具到底返回了什么"时才设 AGENT_DEBUG_TOOL_RESULT=1——
         # 隐私纪律要求默认不落内容，但这一个开关的缺失曾让"空 ToolMessage"
         # 这类事实无法确认，只能靠 result_len 反推。
@@ -321,18 +343,22 @@ def _assemble_prompt(
     response_brief: Any,
     care_context: Any = None,
     *,
+    invariants: Any = None,
+    state_pointer: Any = None,
+    unfinished_hooks: Any = None,
     environment: Any = None,
     memory_snapshot: Any = None,
     tool_registry: Any = None,
     skill_catalog: Any = None,
     mcp_instructions: Any = None,
+    omitted_history_messages: int = 0,
 ) -> str:
     """真实装配入口（可被单测直接调用）：只接渲染字段，不接触审计字段。
 
     第 6 项：`care_context` 来自 `ctx.extra` 的 care_observation/crisis_level/
     cadence_tier（chat_service._chat_context 写入），走装配器第 4.3 位渲染。
-    动态层：environment / memory_snapshot / tool_registry / skill_catalog /
-    mcp_instructions 都从本轮 ctx 取；缺省不渲染，旧调用方输出不变。
+    动态层：invariants / state_pointer / environment / memory_snapshot / tool_registry /
+    skill_catalog / mcp_instructions 都从本轮 ctx 取；缺省不渲染，旧调用方输出不变。
     """
     view = PromptPersonaView.from_mapping(persona)
     return _ASSEMBLER.assemble(
@@ -342,17 +368,21 @@ def _assemble_prompt(
         persona.get("profile_digest") if isinstance(persona, dict) else None,
         response_brief,
         care_context,
+        invariants=invariants,
+        state_pointer=state_pointer,
+        unfinished_hooks=unfinished_hooks,
         environment=environment,
         memory_snapshot=memory_snapshot,
         tool_registry=tool_registry,
         skill_catalog=skill_catalog,
         mcp_instructions=mcp_instructions,
+        omitted_history_messages=omitted_history_messages,
     )
 
 
 @dynamic_prompt
 def inject_turn_context(request) -> str:
-    """按 §1 层序装配：在场的人 → 界线/行为/知识 → 画像 → 关系 → 七段 → 声明。
+    """按 §1 层序装配：在场的人 → 界线/行为/知识 → 不变量表 → 画像 → 关系 → 七段 → 声明。
 
     设计 v2 M3：这里不再做 `f"{base}{injection}"` 纯追加，而是把人格片放在
     **第 1 段整块**；role_id/version/message_id 没有入参，装配后 fail-closed 断言。
@@ -364,12 +394,22 @@ def inject_turn_context(request) -> str:
         ctx.get("persona") if ctx else None,
         ctx.get("response_brief") if ctx else None,
         _care_context_from_ctx(ctx),
+        invariants=ctx.get("invariants") if ctx else None,
+        state_pointer=ctx.get("state_pointer") if ctx else None,
+        unfinished_hooks=ctx.get("unfinished_hooks") if ctx else None,
         environment=ctx.get("environment") if ctx else None,
         memory_snapshot=ctx.get("memory_snapshot") if ctx else None,
         tool_registry=ctx.get("tool_registry") if ctx else None,
         skill_catalog=ctx.get("skill_catalog") if ctx else None,
         mcp_instructions=ctx.get("mcp_instructions") if ctx else None,
+        omitted_history_messages=_history_omitted(request.state["messages"]),
     )
+
+
+# create_agent 会合并中间件与图的状态定义。统一 schema，保留自定义 messages reducer。
+handle_tool_errors.state_schema = AgentState
+inject_turn_context.state_schema = AgentState
+HistoryCompaction.state_schema = AgentState
 
 
 def build_agent(ctx=None):
@@ -411,7 +451,7 @@ def build_agent(ctx=None):
         model=llm,
         system_prompt=cfg.get("sp"),
         tools=[*tools, read_skill],  # skill 读取工具不入 _TOOL_LIST / parity
-        middleware=[handle_tool_errors, inject_turn_context],
+        middleware=[handle_tool_errors, inject_turn_context, HistoryCompaction(llm)],
         checkpointer=get_memory_saver(),
         state_schema=AgentState,
     )
@@ -472,7 +512,7 @@ def build_agent_no_tools(ctx=None):
         tools=[],  # 关键：无工具（重试轮连 read_skill 也不给）
         # 重试轮无工具（连 read_skill 也不给），技能目录也不再额外注入；
         # PromptAssembler 的 skill_catalog 层仍按 ctx 渲染，调用方不传就不出现。
-        middleware=[handle_tool_errors, inject_turn_context],
+        middleware=[handle_tool_errors, inject_turn_context, HistoryCompaction()],
         checkpointer=get_memory_saver(),
         state_schema=AgentState,
     )
@@ -554,7 +594,8 @@ def _prepare_run(user_id: str, ctx):
         recursion_limit = 10
     config = {
         "configurable": {"thread_id": thread_id},
-        "recursion_limit": recursion_limit,
+        # The before_agent compaction hook uses one graph step.
+        "recursion_limit": recursion_limit + 1,
     }
     heal_dangling_tool_calls(agent, config)
     return agent, config

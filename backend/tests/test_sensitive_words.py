@@ -12,6 +12,7 @@ H3/R8#5（2026-08-27）：同构单断言用例表驱动参数化（中文场景
 """
 
 
+from os import utime
 from pathlib import Path
 
 import pytest
@@ -257,8 +258,10 @@ class TestWordListHotReload:
         word_file.write_text("甲字脏词", encoding="utf-8")
         assert sw.check_sensitive("这是甲字脏词的变体")["action"] == "reject"
 
-        # 覆盖为另一个词：mtime_ns 与 size 双变，必须重载
+        # 等长覆盖时主动推进 mtime，避免文件系统将两次写入记为同一时间。
+        previous = word_file.stat()
         word_file.write_text("乙字脏词", encoding="utf-8")
+        utime(word_file, ns=(previous.st_atime_ns, previous.st_mtime_ns + 2_000_000_000))
         assert sw.check_sensitive("这是乙字脏词的变体")["action"] == "reject"
         # 旧词随之失效（没被缓存粘住）
         assert sw.check_sensitive("这是甲字脏词的变体")["action"] != "reject"
@@ -276,7 +279,9 @@ class TestWordListHotReload:
         event_file = data_dir / "事件类_分手.txt"
         event_file.write_text("甲别离", encoding="utf-8")
         assert "甲别离" in sw.check_event_sensitive("甲别离之后")["matched"]
+        previous = event_file.stat()
         event_file.write_text("乙别离", encoding="utf-8")
+        utime(event_file, ns=(previous.st_atime_ns, previous.st_mtime_ns + 2_000_000_000))
         r = sw.check_event_sensitive("乙别离之后")
         assert "乙别离" in r["matched"], r
 

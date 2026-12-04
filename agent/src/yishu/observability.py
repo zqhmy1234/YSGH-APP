@@ -133,6 +133,23 @@ def _reject_sensitive(key: str) -> None:
 # request_id
 # ---------------------------------------------------------------------------
 _request_id: contextvars.ContextVar[str] = contextvars.ContextVar("yishu_request_id", default="-")
+_suppress_model_body_logs: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "yishu_suppress_model_body_logs", default=False
+)
+
+
+@contextmanager
+def suppress_model_body_logs() -> Iterator[None]:
+    """Suppress debug request bodies for the current model operation."""
+    token = _suppress_model_body_logs.set(True)
+    try:
+        yield
+    finally:
+        _suppress_model_body_logs.reset(token)
+
+
+def model_body_logs_suppressed() -> bool:
+    return _suppress_model_body_logs.get()
 
 
 def new_request_id() -> str:

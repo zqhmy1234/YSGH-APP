@@ -15,44 +15,58 @@
 
 产物：`/tmp/e2e-report.json` + 终端矩阵。
 """
+
 from __future__ import annotations
 
 import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
 import uuid
 from pathlib import Path
+from tempfile import gettempdir
 
 import requests
 
 BASE = os.getenv("E2E_BASE", "http://127.0.0.1:8010")
 AGENT = os.getenv("E2E_AGENT", "yishu-v3-agent")
-DATA = Path("/tmp/e2e-data")
-REPORT = Path("/tmp/e2e-report.json")
+DATA = Path(gettempdir()) / "e2e-data"
+REPORT = Path(gettempdir()) / "e2e-report.json"
 SKILLS_DIR = Path(__file__).resolve().parents[2] / "agent" / "src" / "skills"
 
 
-def sh(cmd: str) -> str:
-    return subprocess.run(cmd, shell=True, capture_output=True, text=True).stdout.strip()
+def docker_executable() -> str:
+    docker = shutil.which("docker")
+    if docker is None:
+        raise SystemExit("找不到 Docker")
+    return docker
 
 
-def psql(sql: str) -> str:
-    return sh(
-        f"docker exec yishu-v3-postgres psql -U postgres -d yishu -tAc \"{sql.replace(chr(34), chr(92) + chr(34))}\""
+def psql(sql: str, user_id: str, *variables: str) -> str:
+    proc = subprocess.run(  # noqa: S603 - fixed process, values passed as quoted psql variables
+        [
+            docker_executable(), "exec", "-i", "yishu-v3-postgres", "psql", "-X",
+            "-U", "postgres", "-d", "yishu", "-tA", "-v", f"user_id={user_id}", *variables,
+        ],
+        input=sql + ";\n",
+        capture_output=True,
+        text=True,
+        check=False,
     )
+    return proc.stdout.strip()
 
 
 def make_user() -> str:
     uid = str(uuid.uuid4())
-    psql(f"INSERT INTO users (id,nickname,status) VALUES ('{uid}','e2e15',1)")
+    psql("INSERT INTO users (id,nickname,status) VALUES (:'user_id','e2e15',1)", uid)
     for scope in ("personalization", "memory_recall", "model_training", "profile_analysis"):
         psql(
-            "INSERT INTO consent_grant (user_id,scope,state,granted_at) "
-            f"VALUES ('{uid}','{scope}','granted',now())"
+            "INSERT INTO consent_grant (user_id,scope,state,granted_at) VALUES (:'user_id',:'scope','granted',now())",
+            uid, "-v", f"scope={scope}",
         )
     return uid
 
@@ -61,9 +75,12 @@ def mint_token(uid: str) -> str:
     code = (
         "import sys;sys.path.insert(0,'backend');"
         "from app.core.security import create_access_token;"
-        f"print(create_access_token('{uid}'))"
+        "print(create_access_token(sys.argv[1]))"
     )
-    return sh(f"{sys.executable} -c \"{code}\"")
+    proc = subprocess.run(  # noqa: S603 - fixed Python code; UUID passed as an argument
+        [sys.executable, "-c", code, uid], capture_output=True, text=True, check=True
+    )
+    return proc.stdout.strip()
 
 
 def upload_files(token: str) -> list[dict]:
@@ -77,7 +94,11 @@ def upload_files(token: str) -> list[dict]:
                     f"{BASE}/api/v1/contents/upload-file",
                     headers={"Authorization": f"Bearer {token}"},
                     files={"file": (path.name, fh)},
-                    data={"meta": json.dumps({"remark": f"e2e fixture {path.name}", "source": "import"}, ensure_ascii=False)},
+                    data={
+                        "meta": json.dumps(
+                            {"remark": f"e2e fixture {path.name}", "source": "import"}, ensure_ascii=False
+                        )
+                    },
                     timeout=60,
                 )
             body = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
@@ -95,8 +116,14 @@ def upload_files(token: str) -> list[dict]:
 
 
 def agent_log_lines() -> list[str]:
-    out = sh(f"docker logs {AGENT} 2>&1")
-    return out.splitlines()
+    proc = subprocess.run(  # noqa: S603 - container name follows the end-of-options marker
+        [docker_executable(), "logs", "--", AGENT],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+    return proc.stdout.strip().splitlines()
 
 
 def tool_dist_since(before: int) -> tuple[dict[str, int], str, set[str]]:
@@ -137,16 +164,32 @@ TURNS: list[tuple[str, set[str], str]] = [
     ("记一下我妈，她叫王秀兰，我平时喊她老妈", {"record_person", "list_persons"}, "record-person / 新建"),
     ("我妈在家排行老三，这个帮我记到她的记录里", {"record_person"}, "record-person / 补字段"),
     ("我记过哪些人", {"list_persons"}, "list_persons"),
-    ("我刚才说加班到十点那条记错了，其实是十一点，你改一下", {"update_memory_summary", "save_memory", "delete_memory"}, "revise-memory / 纠正"),
+    (
+        "我刚才说加班到十点那条记错了，其实是十一点，你改一下",
+        {"update_memory_summary", "save_memory", "delete_memory"},
+        "revise-memory / 纠正",
+    ),
     ("把刚才改好的那条，摘要改成“加班到十一点，很累”", {"update_memory_summary"}, "review-memory / 只改摘要"),
     ("把“心里有点堵”那条删掉，别的都留着", {"delete_memory"}, "delete_memory / 指明确"),
     ("帮我看看这个网页 https://example.com 讲了什么", {"fetch_url_content"}, "网页抓取"),
     ("我传过一份体检报告，能翻到吗", {"find_file"}, "find_file / 文件检索"),
-    ("下面这段帮我存成收藏，标题叫《睡眠与情绪》：睡不好的人，白天更容易被小事激怒，"
-     "而情绪起伏又会反过来拉长入睡时间，形成闭环。", {"save_knowledge_collection"}, "manage-collection / 新建"),
-    ("我收藏里有没有跟睡眠有关的", {"search_knowledge_collections", "get_knowledge_summary"}, "manage-collection / 检索"),
+    (
+        "下面这段帮我存成收藏，标题叫《睡眠与情绪》：睡不好的人，白天更容易被小事激怒，"
+        "而情绪起伏又会反过来拉长入睡时间，形成闭环。",
+        {"save_knowledge_collection"},
+        "manage-collection / 新建",
+    ),
+    (
+        "我收藏里有没有跟睡眠有关的",
+        {"search_knowledge_collections", "get_knowledge_summary"},
+        "manage-collection / 检索",
+    ),
     ("把加班那条记忆关联到《睡眠与情绪》这篇收藏上", {"link_memory_to_collection"}, "manage-collection / 关联"),
-    ("把收藏导出给我，导完把《睡眠与情绪》那条删掉", {"export_knowledge_collections", "delete_knowledge_collection"}, "导出 + 删除"),
+    (
+        "把收藏导出给我，导完把《睡眠与情绪》那条删掉",
+        {"export_knowledge_collections", "delete_knowledge_collection"},
+        "导出 + 删除",
+    ),
     # 2026-12-01 新增：新工具/新技能必须有语料触发，否则"工具加了但模型不知道"。
     ("上个月我去了趟大理，那几天拍的东西还在吗", {"list_recent_events"}, "recall-events / 事件定位"),
     ("我传的体检报告里，血压和睡眠那几项是多少", {"find_file"}, "find-file / 读正文"),
@@ -156,11 +199,11 @@ TURNS: list[tuple[str, set[str], str]] = [
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--user", default="")
+    ap.add_argument("--user", type=uuid.UUID)
     ap.add_argument("--skip-upload", action="store_true")
     args = ap.parse_args()
 
-    uid = args.user or make_user()
+    uid = str(args.user) if args.user else make_user()
     token = mint_token(uid)
     print(f"用户 {uid}\n")
 
@@ -210,24 +253,24 @@ def main() -> int:
             }
         )
         mark = "✓" if results[-1]["ok"] else "✗"
-        print(f"{mark} T{idx:02d} {msg[:22]:24s} http={getattr(resp,'status_code',0)} "
-              f"tools={sorted(dist) or '-'} skills={sorted(skills) or '-'} {elapsed}ms")
+        print(
+            f"{mark} T{idx:02d} {msg[:22]:24s} http={getattr(resp, 'status_code', 0)} "
+            f"tools={sorted(dist) or '-'} skills={sorted(skills) or '-'} {elapsed}ms"
+        )
 
     # 数据库断言
+    file_count = psql("SELECT count(*) FROM contents WHERE user_id=:'user_id'", uid) or "0"
     db = {
-        "memories": psql(f"SELECT count(*) FROM memory_entries WHERE user_id='{uid}'") or "0",
-        "persons": psql(f"SELECT count(*) FROM persons WHERE user_id='{uid}'") or "0",
-        "collections": psql(f"SELECT count(*) FROM contents WHERE user_id='{uid}' AND kind='collection'")
-        or psql(f"SELECT count(*) FROM contents WHERE user_id='{uid}'")
-        or "0",
-        "files": psql(f"SELECT count(*) FROM contents WHERE user_id='{uid}'") or "0",
+        "memories": psql("SELECT count(*) FROM memory_entries WHERE user_id=:'user_id'", uid) or "0",
+        "persons": psql("SELECT count(*) FROM persons WHERE user_id=:'user_id'", uid) or "0",
+        "collections": psql("SELECT count(*) FROM contents WHERE user_id=:'user_id' AND kind='collection'", uid)
+        or file_count,
+        "files": file_count,
     }
     ok = sum(1 for r in results if r["ok"])
     covered = sorted({t for r in results for t in r["tools"]} - {"read_skill"})
     skills_seen = sorted({s for r in results for s in r["skills"]})
-    all_skills = sorted(
-        p.name for p in SKILLS_DIR.iterdir() if p.is_dir() and (p / "SKILL.md").exists()
-    )
+    all_skills = sorted(p.name for p in SKILLS_DIR.iterdir() if p.is_dir() and (p / "SKILL.md").exists())
     missing_skills = [s for s in all_skills if s not in skills_seen]
     report = {
         "user": uid,

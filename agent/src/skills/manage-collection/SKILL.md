@@ -6,19 +6,20 @@ description: 用户发来链接、文章、帖子并想"存起来""收藏一下"
 # 处理一条外来内容
 
 ## 做什么
-`fetch_url_content(url)` 取正文 → `save_knowledge_collection(...)` 存。
+`fetch_url_content(url, preview_only=true)` 返回预览和 `source_call_id`，再调用
+`save_knowledge_collection(source_call_id=该编号)` 保存同一份完整正文。
 用户说"这是我的经历"就改用 `save_memory`，不进收藏。
 
 ## 取正文
 只有拿到 url 才调 `fetch_url_content`。用户只贴了文字、没给链接，就不调抓取，直接按文字处理。
 
-`fetch_url_content` 只回 `title / publish_time / filetype / text_content / images / links`，
-**没有 author / source**。这两个字段只能从正文里逐字摘到才填，摘不到就空着。
+`text_content` 是预览，`preview_truncated` 表示还存在后文。`author` 从正文逐字摘，
+摘不到就空着。按 `source_call_id` 保存时会自动填写抓取地址。
 抓取失败或 `text_content` 为空：问用户要原文。
 
 ## 参数怎么填
 
-`content`：传完整正文，不自己截成短摘（产品口径是完整入库）。
+`content`：用于用户直接贴出的完整正文。有网页编号时传 `source_call_id`，两项二选一。
 后端上限 200,000 字符，超了会拒绝。正文长到明显超出一次能处理的范围，就说"这篇太长，存不进去"。
 
 `title`：用原文标题；没有就问用户。
@@ -65,7 +66,7 @@ description: 用户发来链接、文章、帖子并想"存起来""收藏一下"
 ## 怎么说
 
 **用户：（贴了一条链接）这篇讲睡眠的，存一下**
-→ `fetch_url_content(url)` → `save_knowledge_collection(content=<完整正文>, title=<原题>, topics=["健康"])`
+→ `fetch_url_content(url, preview_only=true)` → `save_knowledge_collection(source_call_id=<编号>, topics=["健康"])`
 → 回：「存好了，《睡眠与情绪》。要我把里面讲入睡那部分摘两句给你吗？」
 
 **用户：我收藏里有没有跟睡眠有关的**

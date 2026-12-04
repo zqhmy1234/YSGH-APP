@@ -271,7 +271,7 @@ print(json.dumps(out))
 """
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
-    proc = subprocess.run(
+    proc = subprocess.run(  # noqa: S603 - fixed test command and UUID fixture
         [sys.executable, "-c", script],
         cwd=str(_REPO_ROOT / "backend"),
         env=env,
@@ -296,7 +296,7 @@ print(json.dumps(out))
         )
 
     # Idempotent: calling twice must not duplicate the path entry.
-    proc2 = subprocess.run(
+    proc2 = subprocess.run(  # noqa: S603 - fixed test command and UUID fixture
         [sys.executable, "-c", script.replace(
             "root = fj._ensure_repo_root_on_path()",
             "fj._ensure_repo_root_on_path(); root = fj._ensure_repo_root_on_path()",

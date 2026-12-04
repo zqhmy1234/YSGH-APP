@@ -33,11 +33,37 @@ MAX_DIGEST_CHARS = 600
 MAX_BASE_PROMPT_CHARS = 13500
 
 MAX_ENVIRONMENT_CHARS = 400
+MAX_INVARIANTS_CHARS = 500
+MAX_INVARIANTS_ADDRESS_LEN = 80
+MAX_INVARIANTS_ITEM_LEN = 120
+MAX_STATE_POINTER_CHARS = 600
+MAX_STATE_POINTER_TOPIC_LEN = 120
+MAX_STATE_POINTER_TONE_LEN = 64
+MAX_STATE_POINTER_ITEM_LEN = 80
+MAX_UNFINISHED_HOOKS_CHARS = 300
+MAX_UNFINISHED_HOOK_SUMMARY_LEN = 64
+MAX_UNFINISHED_HOOK_TARGET_LEN = 40
 MAX_MEMORY_SNAPSHOT_CHARS = 1200
 MAX_TOOL_REGISTRY_CHARS = 1000
 MAX_SKILL_CATALOG_CHARS = 1200
 MAX_MCP_INSTRUCTIONS_CHARS = 2000
 MAX_CARE_CHARS = 800
+
+INVARIANTS_HEADER = "【不变量表】（用户确认，每轮常驻；与旧对话、旧摘要或检索结果冲突时，一律以本表为准；缺项勿编造）"
+# 固定规则块（system）与用户数据块（data）在 PromptAssembler 中以 "\n\n" 分隔，
+# 合起来不超过 MAX_INVARIANTS_CHARS（500 字），与后端写入预算口径逐字一致。
+MAX_INVARIANTS_DATA_CHARS = MAX_INVARIANTS_CHARS - len(INVARIANTS_HEADER) - 2
+
+STATE_POINTER_HEADER = "【当前会话状态指针】（此刻状态，与旧对话或旧摘要冲突时以本指针为准；标注未知的项勿自行推定）"
+MAX_STATE_POINTER_DATA_CHARS = MAX_STATE_POINTER_CHARS - len(STATE_POINTER_HEADER) - 2
+
+UNFINISHED_HOOKS_HEADER = "【未完成钩子】（跨天未闭环事项，勿压丢；已闭环后撤出）"
+MAX_UNFINISHED_HOOKS_DATA_CHARS = MAX_UNFINISHED_HOOKS_CHARS - len(UNFINISHED_HOOKS_HEADER) - 2
+_UNFINISHED_HOOK_KIND_LABELS: dict[str, str] = {
+    "user_todo": "用户待办",
+    "assistant_followup": "答应跟进",
+    "pending_outcome": "悬着未决",
+}
 
 # 软上限：超过只告警，方便观察膨胀；硬上限：超过 fail-closed。
 SOFT_PROMPT_CHARS = 14000
@@ -138,11 +164,15 @@ class PromptContext:
     profile_digest: Any = None
     response_brief: Any = None
     care_context: Any = None
+    invariants: Any = None
+    state_pointer: Any = None
+    unfinished_hooks: Any = None
     environment: Any = None
     memory_snapshot: Any = None
     tool_registry: Any = None
     skill_catalog: Any = None
     mcp_instructions: Any = None
+    omitted_history_messages: int = 0
 
 
 @dataclass(frozen=True)
@@ -199,6 +229,187 @@ def _clip_with_marker(text: str, limit: int) -> str:
     return text[: limit - len(_TRUNCATION_MARKER)] + _TRUNCATION_MARKER
 
 
+def render_invariants_data(invariants: Any, *, limit: int = MAX_INVARIANTS_DATA_CHARS) -> str:
+    """Render user-filled C-11 invariant values (data authority); returns empty only when None."""
+    if invariants is None:
+        return ""
+    inv = _as_mapping(invariants)
+    address_user = _one_line(inv.get("address_user"), MAX_INVARIANTS_ADDRESS_LEN)
+    people_items: list[str] = []
+    raw_people = inv.get("address_people") or ()
+    if isinstance(raw_people, (list, tuple)):
+        for item in raw_people[:20]:
+            entry = _as_mapping(item)
+            name = _one_line(entry.get("name") or entry.get("display_name"), MAX_INVARIANTS_ADDRESS_LEN)
+            call_as = _one_line(entry.get("call_as") or entry.get("kin_term"), MAX_INVARIANTS_ADDRESS_LEN)
+            if name and call_as:
+                people_items.append(f"{name}称「{call_as}」")
+    address_parts: list[str] = []
+    if address_user:
+        address_parts.append(f"称呼用户「{address_user}」")
+    if people_items:
+        address_parts.append("人物：" + "、".join(people_items))
+    address_body = "；".join(address_parts) if address_parts else "未知"
+
+    raw_promises = inv.get("promises") or ()
+    promises = (
+        [text for item in raw_promises[:20] if (text := _one_line(item, MAX_INVARIANTS_ITEM_LEN))]
+        if isinstance(raw_promises, (list, tuple))
+        else []
+    )
+    promises_body = "；".join(promises) if promises else "空"
+
+    raw_taboos = inv.get("taboos") or ()
+    taboos = (
+        [text for item in raw_taboos[:30] if (text := _one_line(item, MAX_INVARIANTS_ITEM_LEN))]
+        if isinstance(raw_taboos, (list, tuple))
+        else []
+    )
+    taboos_body = "；".join(taboos) if taboos else "空"
+
+    relationship_years = _one_line(inv.get("relationship_years"), MAX_INVARIANTS_ADDRESS_LEN)
+    years_body = relationship_years if relationship_years else "未知"
+
+    entries = [
+        ("称呼：", address_body),
+        ("承诺：", promises_body),
+        ("禁忌：", taboos_body),
+        ("关系年限：", years_body),
+    ]
+    fitted = _fit_invariants_lines(entries, limit)
+    return "\n".join(f"{label}{body}" for label, body in fitted)
+
+
+def render_invariants_block(invariants: Any) -> str:
+    """Render full C-11 invariants section (fixed rules + user data); empty only when None."""
+    if invariants is None:
+        return ""
+    data = render_invariants_data(invariants, limit=MAX_INVARIANTS_DATA_CHARS)
+    return f"{INVARIANTS_HEADER}\n\n{data}"
+
+
+def render_state_pointer_data(state_pointer: Any, *, limit: int = MAX_STATE_POINTER_DATA_CHARS) -> str:
+    """Render C-12 state pointer values (data authority) with whole-item projection.
+
+    Matches backend ``project_state_pointer_fields`` identically: never slices an
+    unanswered item mid-sentence, keeping only complete items that fit within ``limit``
+    so user-visible state and model outbound state stay 1:1 aligned.
+    """
+    if state_pointer is None:
+        return ""
+    sp = _as_mapping(state_pointer)
+    topic = _one_line(sp.get("current_topic"), MAX_STATE_POINTER_TOPIC_LEN)
+    tone = _one_line(sp.get("emotional_tone"), MAX_STATE_POINTER_TONE_LEN)
+    topic_body = topic if topic else "未知"
+    tone_body = tone if tone else "未知"
+    prefix = f"当前话题：{topic_body}\n情绪基调：{tone_body}\n尚未回应："
+    if len(prefix) + 1 > limit:
+        fitted_head = _fit_invariants_lines(
+            [("当前话题：", topic_body), ("情绪基调：", tone_body), ("尚未回应：", "无")],
+            limit,
+        )
+        return "\n".join(f"{label}{body}" for label, body in fitted_head)
+
+    remaining_budget = max(0, limit - len(prefix))
+    raw_items = sp.get("unanswered_items") or ()
+    fitted_items: list[str] = []
+    used = 0
+    if isinstance(raw_items, (list, tuple)):
+        for raw in raw_items:
+            item = _one_line(raw, MAX_STATE_POINTER_ITEM_LEN)
+            if not item:
+                continue
+            sep = 1 if fitted_items else 0
+            if used + sep + len(item) > remaining_budget:
+                break
+            fitted_items.append(item)
+            used += sep + len(item)
+            if len(fitted_items) >= 5:
+                break
+    return f"{prefix}{'；'.join(fitted_items) if fitted_items else '无'}"
+
+
+def render_state_pointer_block(state_pointer: Any) -> str:
+    """Render full C-12 state pointer section (fixed rules + data); empty only when None."""
+    if state_pointer is None:
+        return ""
+    data = render_state_pointer_data(state_pointer, limit=MAX_STATE_POINTER_DATA_CHARS)
+    return f"{STATE_POINTER_HEADER}\n\n{data}"
+
+
+def _format_unfinished_hook_line(raw: Any) -> str:
+    entry = _as_mapping(raw)
+    if not entry:
+        return ""
+    summary = _one_line(entry.get("summary"), MAX_UNFINISHED_HOOK_SUMMARY_LEN)
+    if not summary:
+        return ""
+    kind = str(entry.get("kind") or "user_todo")
+    label = _UNFINISHED_HOOK_KIND_LABELS.get(kind, "待跟进")
+    target = _one_line(entry.get("target"), MAX_UNFINISHED_HOOK_TARGET_LEN)
+    due_date = _one_line(entry.get("due_date"), 16)
+    body = summary if (not target or target in summary) else f"{target}：{summary}"
+    date_part = f"{due_date} " if due_date else ""
+    return f"- [{label}] {date_part}{body}"
+
+
+def render_unfinished_hooks_data(unfinished_hooks: Any, *, limit: int = MAX_UNFINISHED_HOOKS_DATA_CHARS) -> str:
+    """Render C-10 unfinished hooks (data authority) with whole-item <= 300-char projection."""
+    if unfinished_hooks is None:
+        return ""
+    if isinstance(unfinished_hooks, (list, tuple)):
+        raw_items = unfinished_hooks
+    else:
+        raw_items = _as_mapping(unfinished_hooks).get("items") or ()
+    if not isinstance(raw_items, (list, tuple)):
+        return ""
+
+    lines: list[str] = []
+    used = 0
+    for raw in raw_items:
+        line = _format_unfinished_hook_line(raw)
+        if not line:
+            continue
+        sep = 1 if lines else 0
+        if used + sep + len(line) > limit:
+            break
+        lines.append(line)
+        used += sep + len(line)
+    return "\n".join(lines)
+
+
+def render_unfinished_hooks_block(unfinished_hooks: Any) -> str:
+    """Render full C-10 unfinished hooks section strictly ``<= MAX_UNFINISHED_HOOKS_CHARS``."""
+    data = render_unfinished_hooks_data(unfinished_hooks, limit=MAX_UNFINISHED_HOOKS_DATA_CHARS)
+    if not data:
+        return ""
+    return f"{UNFINISHED_HOOKS_HEADER}\n\n{data}"
+
+
+def _fit_invariants_lines(entries: list[tuple[str, str]], limit: int) -> list[tuple[str, str]]:
+    """Water-fill shrink longest fields first so all four fields stay present within ``limit``."""
+    fixed = max(0, len(entries) - 1) + sum(len(label) for label, _ in entries)
+    budget = max(len(entries), limit - fixed)
+    caps = [len(body) for _, body in entries]
+    if sum(caps) <= budget:
+        return entries
+    while sum(caps) > budget:
+        longest = max(caps)
+        if longest <= 1:
+            break
+        idx = max(range(len(caps)), key=lambda i: caps[i])
+        caps[idx] -= 1
+    fitted: list[tuple[str, str]] = []
+    for (label, body), cap in zip(entries, caps, strict=True):
+        if len(body) <= cap:
+            fitted.append((label, body))
+        elif cap <= 1:
+            fitted.append((label, "…"[:cap]))
+        else:
+            fitted.append((label, body[: cap - 1] + "…"))
+    return fitted
+
+
 class PromptAssembler:
     """按注册表顺序把静态基座与每请求动态字段拼成一份 system prompt。"""
 
@@ -221,6 +432,60 @@ class PromptAssembler:
                 False,
                 "fail",
                 lambda ctx: str(ctx.sp_base or "").strip(),
+            ),
+            PromptBlock(
+                "invariants_rules",
+                "system",
+                24,
+                None,
+                False,
+                "fail",
+                self._render_invariants_rules,
+            ),
+            PromptBlock(
+                "invariants",
+                "data",
+                25,
+                MAX_INVARIANTS_DATA_CHARS,
+                False,
+                "clip_with_marker",
+                self._render_invariants_data,
+            ),
+            PromptBlock(
+                "state_pointer_rules",
+                "system",
+                26,
+                None,
+                False,
+                "fail",
+                self._render_state_pointer_rules,
+            ),
+            PromptBlock(
+                "state_pointer",
+                "data",
+                27,
+                MAX_STATE_POINTER_DATA_CHARS,
+                False,
+                "clip_with_marker",
+                self._render_state_pointer_data,
+            ),
+            PromptBlock(
+                "unfinished_hooks_rules",
+                "system",
+                28,
+                None,
+                False,
+                "fail",
+                self._render_unfinished_hooks_rules,
+            ),
+            PromptBlock(
+                "unfinished_hooks",
+                "data",
+                29,
+                MAX_UNFINISHED_HOOKS_DATA_CHARS,
+                False,
+                "clip_with_marker",
+                self._render_unfinished_hooks_data,
             ),
             PromptBlock(
                 "environment",
@@ -303,6 +568,20 @@ class PromptAssembler:
                 "clip_with_marker",
                 lambda ctx: self._render_care(ctx.care_context),
             ),
+            PromptBlock(
+                "history_notice",
+                "system",
+                120,
+                None,
+                False,
+                "fail",
+                lambda ctx: (
+                    f"【历史省略】更早的 {ctx.omitted_history_messages} 条对话消息已省略。"
+                    "需要时查询可用记录，仍无法确认时说明当前只能看到近期内容。"
+                    if ctx.omitted_history_messages
+                    else ""
+                ),
+            ),
         )
 
     @property
@@ -319,11 +598,15 @@ class PromptAssembler:
         response_brief: Any = None,
         care_context: Any = None,
         *,
+        invariants: Any = None,
+        state_pointer: Any = None,
+        unfinished_hooks: Any = None,
         environment: Any = None,
         memory_snapshot: Any = None,
         tool_registry: Any = None,
         skill_catalog: Any = None,
         mcp_instructions: Any = None,
+        omitted_history_messages: int = 0,
     ) -> str:
         """装配并返回完整 prompt；任一泄漏命中或契约破坏即 fail-closed。
 
@@ -337,11 +620,15 @@ class PromptAssembler:
                 profile_digest=profile_digest,
                 response_brief=response_brief,
                 care_context=care_context,
+                invariants=invariants,
+                state_pointer=state_pointer,
+                unfinished_hooks=unfinished_hooks,
                 environment=environment,
                 memory_snapshot=memory_snapshot,
                 tool_registry=tool_registry,
                 skill_catalog=skill_catalog,
                 mcp_instructions=mcp_instructions,
+                omitted_history_messages=omitted_history_messages,
             )
         )
 
@@ -362,7 +649,7 @@ class PromptAssembler:
         self._assert_no_leak(prompt, rendered)
         # H-04：指纹 + 每块字数。没有指纹就只能猜"这轮是哪版 prompt"，
         # 有了之后同一条回复可以反查到具体装配结果（含块顺序与各块大小）。
-        fp = hashlib.sha1(prompt.encode("utf-8", "ignore")).hexdigest()[:12]
+        fp = hashlib.sha1(prompt.encode("utf-8", "ignore"), usedforsecurity=False).hexdigest()[:12]
         sizes = ",".join(f"{block.name}={len(text)}" for block, text in rendered)[:400]
         log_event(
             "prompt_assembled",
@@ -380,7 +667,7 @@ class PromptAssembler:
             if ctx_now is not None and isinstance(getattr(ctx_now, "extra", None), dict):
                 ctx_now.extra["assembly_fp"] = fp
                 ctx_now.extra["assembly_chars"] = len(prompt)
-        except Exception:  # noqa: BLE001 —— 记不上指纹不影响出话
+        except Exception:  # noqa: S110 —— 记不上指纹不影响出话
             pass
         return prompt
 
@@ -488,6 +775,30 @@ class PromptAssembler:
         return "\n".join(lines)
 
     # ── 动态块渲染 ──────────────────────────────────────────────────────
+
+    def _render_invariants_rules(self, ctx: PromptContext) -> str:
+        """C-11 不变量表固定规则（system 权威）：只在注入 invariants 时输出，继续参与泄漏扫描。"""
+        return INVARIANTS_HEADER if ctx.invariants is not None else ""
+
+    def _render_invariants_data(self, ctx: PromptContext) -> str:
+        """C-11 不变量表用户值（data 权威）：合法用户文本（如含 role_id）不触发系统块泄漏误拦。"""
+        return render_invariants_data(ctx.invariants)
+
+    def _render_state_pointer_rules(self, ctx: PromptContext) -> str:
+        """C-12 会话状态指针固定规则（system 权威）：只在注入 state_pointer 时输出。"""
+        return STATE_POINTER_HEADER if ctx.state_pointer is not None else ""
+
+    def _render_state_pointer_data(self, ctx: PromptContext) -> str:
+        """C-12 会话状态指针数据值（data 权威）：用户话题原文不触发系统块泄漏误拦。"""
+        return render_state_pointer_data(ctx.state_pointer)
+
+    def _render_unfinished_hooks_rules(self, ctx: PromptContext) -> str:
+        """C-10 未完成钩子固定规则（system 权威）：仅存在未闭环钩子时渲染，关闭后自动撤出。"""
+        return UNFINISHED_HOOKS_HEADER if render_unfinished_hooks_data(ctx.unfinished_hooks) else ""
+
+    def _render_unfinished_hooks_data(self, ctx: PromptContext) -> str:
+        """C-10 未完成钩子数据值（data 权威）：整条投影且合法用户文本不触发泄漏误拦。"""
+        return render_unfinished_hooks_data(ctx.unfinished_hooks)
 
     def _render_environment(self, ctx: PromptContext) -> str:
         """本轮环境：只写本轮真正给到的日期/时区/平台/能力，不猜缺失值。"""
@@ -653,13 +964,30 @@ class PromptAssembler:
 __all__ = [
     "BRIEF_FIELDS",
     "BRIEF_HEADER",
+    "INVARIANTS_HEADER",
     "MAX_BASE_PROMPT_CHARS",
+    "MAX_INVARIANTS_ADDRESS_LEN",
+    "MAX_INVARIANTS_CHARS",
+    "MAX_INVARIANTS_DATA_CHARS",
+    "MAX_INVARIANTS_ITEM_LEN",
     "MAX_PERSONA_PROMPT_CHARS",
     "MAX_PROMPT_CHARS",
+    "MAX_STATE_POINTER_CHARS",
+    "MAX_STATE_POINTER_DATA_CHARS",
+    "MAX_UNFINISHED_HOOKS_CHARS",
+    "MAX_UNFINISHED_HOOKS_DATA_CHARS",
+    "STATE_POINTER_HEADER",
+    "UNFINISHED_HOOKS_HEADER",
+    "render_state_pointer_block",
+    "render_state_pointer_data",
+    "render_unfinished_hooks_block",
+    "render_unfinished_hooks_data",
     "PromptAssemblyError",
     "PromptAssembler",
     "PromptBlock",
     "PromptContext",
     "PromptPersonaView",
     "SOFT_PROMPT_CHARS",
+    "render_invariants_block",
+    "render_invariants_data",
 ]

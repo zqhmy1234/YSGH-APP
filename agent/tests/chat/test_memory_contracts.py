@@ -31,6 +31,7 @@ _ENTRY_ID_RE = re.compile(r"^m_[0-9a-f]{12}$")
 def backend(monkeypatch):
     monkeypatch.setenv("AGENT_BACKEND_BASE_URL", "http://127.0.0.1:8010")
     monkeypatch.setenv("AGENT_BACKEND_TOKEN", "test-token")
+    monkeypatch.setenv("AGENT_BACKEND_SEARCH", "1")
     monkeypatch.setenv("AGENT_MIRROR_TO_APP", "0")
     monkeypatch.setattr(bc.httpx, "Client", StubBackendHTTP)
     StubBackendHTTP.reset()

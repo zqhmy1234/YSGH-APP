@@ -11,6 +11,7 @@
 
 组件库：Pico CSS v2（classless，MIT），取自本地 assets，渲染时内联，保持单文件离线可用。
 """
+
 from __future__ import annotations
 
 import json
@@ -255,7 +256,10 @@ function statusOf(c) {
 
 function renderCards() {
   const shown = DATA.cases.filter(c => !onlyPending || isPending(c));
-  if (!shown.length) { $("cards").innerHTML = `<div class="empty" style="padding:16px 24px">没有待评回合</div>`; return; }
+  if (!shown.length) {
+    $("cards").innerHTML = `<div class="empty" style="padding:16px 24px">没有待评回合</div>`;
+    return;
+  }
   if (!shown.includes(DATA.cases[cur])) cur = DATA.cases.indexOf(shown[0]);
   $("cards").innerHTML = shown.map(c => {
     const i = DATA.cases.indexOf(c);
@@ -300,8 +304,11 @@ function renderDetail() {
 
   const checks = (c.findings || []).length
     ? `<ul class="findings">${c.findings.map(f => `<li>
-        <span class="sev ${f.severity === "violation" ? "v" : ""}">${f.severity === "violation" ? "违规" : "提示"}</span>
-        <span><q>${esc(f.evidence)}</q>${f.note ? ` <span style="color:var(--ink-3)">— ${esc(f.note)}</span>` : ""}</span>
+        <span class="sev ${f.severity === "violation" ? "v" : ""}">${f.severity === "violation" ? "违规" : "提示"
+        }</span>
+        <span><q>${esc(f.evidence)}</q>${
+          f.note ? ` <span style="color:var(--ink-3)">— ${esc(f.note)}</span>` : ""
+        }</span>
         <span class="rule">${esc(f.rule)}</span>
       </li>`).join("")}</ul>`
     : `<div class="empty">自动检查未命中</div>`;

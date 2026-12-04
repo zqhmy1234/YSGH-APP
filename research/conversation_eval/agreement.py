@@ -76,8 +76,8 @@ def load(labels_dir: Path) -> dict[tuple[str, str], list[dict]]:
         if not who:
             date, who = "undated", stem
         rows = []
-        for line in p.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
+        for raw_line in p.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
             if not line:
                 continue
             try:

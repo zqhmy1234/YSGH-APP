@@ -34,30 +34,38 @@ from langchain_core.messages import AIMessage
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 
-from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import (  # noqa: E402 - configure the agent environment before importing
+    FastAPI,
+    Header,
+    HTTPException,
+    Request,
+)
+from fastapi.responses import (  # noqa: E402 - configure the agent environment before importing
+    JSONResponse,
+    StreamingResponse,
+)
+from pydantic import BaseModel, ConfigDict, Field  # noqa: E402 - configure the agent environment before importing
 
-from agents.agent import run_agent, run_agent_stream
-from agents.skills import skill_catalog_payload
-from lingqu_chat_model import active_model_info
-from storage.memory.memory_saver import (
+from agents.agent import run_agent, run_agent_stream  # noqa: E402 - configure the agent environment before importing
+from agents.skills import skill_catalog_payload  # noqa: E402 - configure the agent environment before importing
+from lingqu_chat_model import active_model_info  # noqa: E402 - configure the agent environment before importing
+from storage.memory.memory_saver import (  # noqa: E402 - configure the agent environment before importing
     MemoryManager,
     close_memory_pool,
     current_checkpointer_kind,
 )
-from yishu import degradation
-from yishu.context import new_context, request_context
-from yishu.errors import classify_error
-from yishu.logging_setup import setup_logging
-from yishu.observability import (
+from yishu import degradation  # noqa: E402 - configure the agent environment before importing
+from yishu.context import new_context, request_context  # noqa: E402 - configure the agent environment before importing
+from yishu.errors import classify_error  # noqa: E402 - configure the agent environment before importing
+from yishu.logging_setup import setup_logging  # noqa: E402 - configure the agent environment before importing
+from yishu.observability import (  # noqa: E402 - configure the agent environment before importing
     bind_request_id,
     log_audit,
     log_event,
     new_request_id,
     reset_request_id,
 )
-from yishu.security import (
+from yishu.security import (  # noqa: E402 - configure the agent environment before importing
     RateLimiter,
     assert_production_token_config,
     backend_channel_token,
@@ -264,6 +272,57 @@ class MemorySnapshotInjection(BaseModel):
     recent: list[MemoryRecentInjection] = Field(default_factory=list, max_length=10)
 
 
+class InvariantsPersonAddressInjection(BaseModel):
+    """用户确认的人物称呼：只含姓名与称呼，不含任何内部 ID。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = Field(..., min_length=1, max_length=80)
+    call_as: str = Field(..., min_length=1, max_length=80)
+
+
+class InvariantsInjection(BaseModel):
+    """C-11 不变量表（可选）：用户确认的称呼/承诺/禁忌/关系年限，不含侧信道字段。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    address_user: str | None = Field(None, max_length=80)
+    address_people: list[InvariantsPersonAddressInjection] = Field(default_factory=list, max_length=20)
+    promises: list[str] = Field(default_factory=list, max_length=20)
+    taboos: list[str] = Field(default_factory=list, max_length=30)
+    relationship_years: str | None = Field(None, max_length=80)
+
+
+class StatePointerInjection(BaseModel):
+    """C-12 会话状态指针（可选）：当前话题 / 情绪基调 / 尚未回应的事项，不含内部 ID。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    current_topic: str | None = Field(None, max_length=120)
+    emotional_tone: str | None = Field(None, max_length=64)
+    unanswered_items: list[str] = Field(default_factory=list, max_length=10)
+
+
+class UnfinishedHookItemInjection(BaseModel):
+    """C-10 单条未完成钩子（仅模型可见字段，不含内部 ID）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    kind: str = Field("user_todo", max_length=32)
+    owner: str = Field("user", max_length=24)
+    summary: str = Field(..., min_length=1, max_length=80)
+    target: str | None = Field(None, max_length=40)
+    due_date: str | None = Field(None, max_length=16)
+
+
+class UnfinishedHooksInjection(BaseModel):
+    """C-10 未完成钩子账（可选）：每轮按完整条目注入，上限 300 字。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    items: list[UnfinishedHookItemInjection] = Field(default_factory=list, max_length=20)
+
+
 class ChatRequest(BaseModel):
     """对话请求。
 
@@ -275,6 +334,11 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=8000)
     thread_id: str | None = Field(None, max_length=128, description="缺省=user_id（上游语义：按用户隔离上下文）")
     persona: PersonaInjection | None = Field(None, description="本轮角色卡快照；只追加注入，不重建角色卡")
+    invariants: InvariantsInjection | None = Field(None, description="C-11 用户确认不变量表；每轮常驻注入")
+    state_pointer: StatePointerInjection | None = Field(None, description="C-12 会话状态指针；每轮按需覆盖注入")
+    unfinished_hooks: UnfinishedHooksInjection | None = Field(
+        None, description="C-10 未完成钩子账；每轮按完整条目注入 <=300 字"
+    )
     response_brief: ResponseBriefInjection | None = Field(None, description="本轮回应说明；每请求独立")
     # 动态层（2026-11-28）：全部 optional；旧调用方不发 ⇒ 不渲染，行为逐字不变。
     environment: EnvironmentInjection | None = Field(None, description="本轮日期/时区/平台/能力")
@@ -342,6 +406,9 @@ def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
         user_id=user_id,
         run_id=thread_id,
         persona=persona_ctx,
+        invariants=req.invariants.model_dump() if req.invariants is not None else None,
+        state_pointer=req.state_pointer.model_dump() if req.state_pointer is not None else None,
+        unfinished_hooks=req.unfinished_hooks.model_dump() if req.unfinished_hooks is not None else None,
         response_brief=brief.model_dump() if brief else None,
         role_id=role_id,
         version=version,
@@ -461,6 +528,7 @@ def _client_message(classified) -> str:
         "timeout": "处理超时，请稍后重试",
         "upstream": "上游服务暂时不可用，请稍后重试",
         "bad_input": "请求内容不合法",
+        "context_budget_exceeded": "本轮对话上下文超出预算上限，请缩短内容或开启新话题后重试",
         "internal": "服务内部错误，请稍后重试",
     }
     return messages.get(classified.kind, "服务内部错误，请稍后重试")
@@ -759,7 +827,7 @@ def chat(req: ChatRequest, x_agent_token: str | None = Header(default=None)) -> 
                 stop_reason=str(_budget.get("stopped") or ""),
                 variant=str(_budget.get("variant") or ""),
             )
-        except Exception:  # noqa: BLE001 —— 指标不能打断对话
+        except Exception:  # noqa: S110 - metrics are best effort
             pass
 
         meta = result.get("_meta") if isinstance(result, dict) else None

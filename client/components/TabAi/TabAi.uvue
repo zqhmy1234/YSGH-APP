@@ -30,6 +30,7 @@
 		<view v-if="USE_MOCK_CHAT" class="demo-note">
 			<text class="demo-note-text">内测演示数据 · 智能体尚未接入后端</text>
 		</view>
+		<ChatStateStrip v-if="!USE_MOCK_CHAT" />
 		<!-- 2026-09-23 编译门修复：`scroll-y` 在 uni-app x 的 <scroll-view> 上**不是受支持属性**
 		     （编译器原话：Property 'scroll-y' is not supported），正确写法是 `direction`。
 		     uni-app x 的 scroll-view 只定义 direction（none/vertical/horizontal/all）+ refresherEnabled
@@ -204,6 +205,7 @@
 	import { onMounted, onUnmounted, watch } from 'vue'
 	import { aiAttachOpen } from '@/utils/shell_state'
 	import { sendChatMessage, fetchChatHistory, chatHistoryFetchFailed, cancelChatStream, ChatSendResult, ChatHistoryItem, chatStreamText, chatStreamTool, chatStreamActive, CHAT_CONV_STORAGE_KEY } from '@/utils/chat_api'
+	import { fetchChatState, ChatStatePointer } from '@/utils/chat_state_api'
 	// 2026-10-31（走查 5.x）：**消息模型与历史回填合并**整体进 `utils/ai_messages.uts`，
 	// **流式预览的消息级绑定**进 `composables/useChatStream.uts`（D-3 / D-9 的修复落点）。
 	// 抽出的理由不是"让文件变短"，而是回填与流式两条管线必须产出逐字一致的视图模型
@@ -348,6 +350,7 @@
 								applyHistory(items, true)
 								if (messages.value.length > before) {
 									messages.value = removeMessageById(messages.value, failMsg.id)
+									refreshChatState()
 									console.log('[yishu] 断连补拉成功：已用服务端回复替换失败卡')
 								}
 							})
@@ -362,6 +365,7 @@
 				const ai = mkAi(r.reply.kind, r.reply.text, [], r.reply.chips, r.reply.bullets, toMemCards(r.reply.cards))
 				messages.value.push(ai)
 				scrollToBottom(ai.id)
+				refreshChatState()
 			}
 			sendChatMessage(conversationId.value, t).then((r: ChatSendResult | null) => {
 				onStreamDone(r)
@@ -734,10 +738,29 @@
 	/**
 	 * 2026-10-30（P2 D-10）：历史加载失败后的重试入口（复用 applyHistory 合并口径，不覆盖本地）。
 	 */
+	function refreshChatState(): void {
+		if (USE_MOCK_CHAT) {
+			return
+		}
+		fetchChatState(conversationId.value).then((st: ChatStatePointer | null) => {
+			if (st != null && st.conversationId != '' && conversationId.value == '') {
+				conversationId.value = st.conversationId
+				uni.setStorageSync(CHAT_CONV_KEY, st.conversationId)
+				fetchChatHistory(st.conversationId).then((items: Array<ChatHistoryItem> | null) => {
+					historyFailed.value = chatHistoryFetchFailed()
+					if (items != null && items.length > 0) {
+						applyHistory(items, true)
+					}
+				})
+			}
+		})
+	}
+
 	function retryHistory(): void {
 		const cid = conversationId.value
 		if (cid == '') {
 			historyFailed.value = false
+			refreshChatState()
 			return
 		}
 		uni.showLoading({ title: '重新加载…' })
@@ -751,6 +774,7 @@
 				return
 			}
 			applyHistory(items, true)
+			refreshChatState()
 		})
 	}
 
@@ -761,15 +785,10 @@
 		if (USE_MOCK_CHAT) {
 			seedMockMessages()
 		} else {
-			// 接续上次会话（多轮上下文）；空串 ⇒ 首轮由后端新建会话
+			// 接续上次会话（多轮上下文）；空串 ⇒ 由 GET /chat/state 尝试恢复主会话，否则首轮新建
 			const saved = uni.getStorageSync(CHAT_CONV_KEY) as string
 			if (saved != null && saved != '') {
 				conversationId.value = saved
-				// 2026-09-25（接线补完）：**回填历史**。后端 docstring 明确要求"客户端进入会话时
-				// 回填"，而此前只恢复了会话 ID ⇒ 重启后会话虽接续、界面却空白（像丢了历史）。
-				// 失败/空保持空列表 —— **不伪造历史**（同 onSend 的失败口径）。
-				// 2026-10-30（P2 D-10）：失败信号来自模块级标记（`fetchChatHistory` 是 resolve-only，
-				// 失败给 null 与"没有历史"同态；`<script setup>` 顶层状态随实例销毁，只有 uts 模块能跨实例）
 				fetchChatHistory(saved).then((items: Array<ChatHistoryItem> | null) => {
 					historyFailed.value = chatHistoryFetchFailed()
 					if (items == null || items.length == 0) {
@@ -778,6 +797,7 @@
 					applyHistory(items, true)
 				})
 			}
+			refreshChatState()
 		}
 		prefillDraftFrom(props.prefillTitle, props.prefillSummary)
 	})
@@ -805,6 +825,7 @@
 	// `prefillDraftFrom('','')` 在无存储时早退，故本 watch 幂等（不会覆盖用户草稿）。
 	watch((): number => props.shownSeq, (): void => {
 		prefillDraftFrom('', '')
+		refreshChatState()
 	})
 </script>
 

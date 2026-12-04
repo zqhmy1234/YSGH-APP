@@ -156,7 +156,7 @@ class RunBudget:
 def signature(tool: str, args: object) -> str:
     """同名同参的指纹。只取摘要，不落参数值（隐私纪律同 observability）。"""
     raw = f"{tool}|{args!r}"
-    return f"{tool}:{hashlib.sha1(raw.encode('utf-8', 'ignore')).hexdigest()[:12]}"
+    return f"{tool}:{hashlib.sha1(raw.encode('utf-8', 'ignore'), usedforsecurity=False).hexdigest()[:12]}"
 
 
 # ── 存放位置：挂在请求上下文上，而不是单独的 ContextVar ──────────────
@@ -165,8 +165,6 @@ def signature(tool: str, args: object) -> str:
 # ContextVar 被**复制**到子线程，子线程里的 `record()` 改的是副本，
 # 回不到主线程。改成"对象挂在 request_context.extra 上"：ContextVar 复制的是
 # **引用**，改对象字段处处可见。
-import threading
-
 _LOCAL = threading.local()
 
 
@@ -191,7 +189,6 @@ def _current_user() -> str:
 
 def start_run() -> RunBudget:
     """每轮开头重置。参数从环境变量读，便于按环境调。"""
-    global _FALLBACK
     from agents.rollout import variant_for
 
     v = variant_for(_current_user())
@@ -212,7 +209,7 @@ def start_run() -> RunBudget:
         if ctx is not None and isinstance(getattr(ctx, "extra", None), dict):
             ctx.extra["run_budget"] = b
             return b
-    except Exception:  # noqa: BLE001 —— 没有上下文时退回模块级实例（测试/脚本）
+    except Exception:  # noqa: BLE001, S110 - optional context lookup falls back to thread-local state
         pass
     _LOCAL.budget = b
     return b
@@ -226,7 +223,7 @@ def current() -> RunBudget | None:
         b = (getattr(ctx, "extra", None) or {}).get("run_budget") if ctx else None
         if isinstance(b, RunBudget):
             return b
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001, S110 - optional context lookup falls back to thread-local state
         pass
     return _fallback()
 
@@ -240,7 +237,7 @@ def reset() -> None:
         ctx = request_context.get()
         if ctx is not None and isinstance(getattr(ctx, "extra", None), dict):
             ctx.extra.pop("run_budget", None)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001, S110 - thread-local state has already been cleared
         pass
 
 
