@@ -1,22 +1,23 @@
 """Remove duplicated recall text from the model's view of tool history."""
 
+from __future__ import annotations
+
 import json
 from collections.abc import Sequence
-
-from langchain_core.messages import BaseMessage, ToolMessage
+from typing import Any
 
 _RECALL_TEXT_FIELDS = ("content", "text", "snippet", "summary")
 
 
-def project_recall_history(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
+def project_recall_history(messages: Sequence[Any]) -> list[Any]:
     return [_project_result(message) for message in messages]
 
 
-def _project_result(message: BaseMessage) -> BaseMessage:
+def _project_result(message: Any) -> Any:
     if (
-        not isinstance(message, ToolMessage)
-        or message.name != "search_memories"
-        or not isinstance(message.content, str)
+        getattr(message, "type", None) != "tool"
+        or getattr(message, "name", None) != "search_memories"
+        or not isinstance(getattr(message, "content", None), str)
     ):
         return message
     try:

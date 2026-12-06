@@ -620,13 +620,21 @@ def _history_seed() -> list:
         from yishu.context import request_context
 
         ctx = request_context.get()
-        raw = getattr(ctx, "extra", {}).get("history") if ctx else None
+        extra = getattr(ctx, "extra", {}) if ctx else {}
+        raw = extra.get("history")
+        raw_omitted = extra.get("history_omitted", 0)
     except Exception:  # noqa: BLE001 —— 取不到历史不能影响主流程
         return []
     if not isinstance(raw, list):
         return []
     from langchain_core.messages import AIMessage, HumanMessage
 
+    omitted = (
+        raw_omitted
+        if isinstance(raw_omitted, int) and not isinstance(raw_omitted, bool) and raw_omitted > 0
+        else 0
+    )
+    omitted += max(0, len(raw) - 40)
     out: list = []
     for item in raw[-40:]:  # 最多 40 条，再长就交给压缩那套处理
         if not isinstance(item, dict):
@@ -635,7 +643,12 @@ def _history_seed() -> list:
         if not text:
             continue
         role = str(item.get("role") or "").strip()
-        out.append(AIMessage(content=text) if role == "assistant" else HumanMessage(content=text))
+        meta = {"history_window_omitted": omitted} if (not out and omitted > 0) else {}
+        out.append(
+            AIMessage(content=text, response_metadata=meta)
+            if role == "assistant"
+            else HumanMessage(content=text, response_metadata=meta)
+        )
     return out
 
 

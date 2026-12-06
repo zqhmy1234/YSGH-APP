@@ -16,6 +16,7 @@ from typing import Annotated, Any
 from langchain.tools import tool
 from langgraph.prebuilt import InjectedState
 
+from agents.fidelity import classify_recall_fidelity
 from clients.backend_client import BackendError, BackendUnavailable, get_backend_client
 from tools.tag_rules import coerce_str_list, validate_collection_tags, validate_memory_tags
 from tools.web_context import resolve_fetched_page
@@ -753,6 +754,7 @@ def _degraded_search(
         {
             "success": False,
             "status": "unavailable",
+            "fidelity_state": "source_unavailable",
             "degraded": True,
             "mode": "local_ilike_fallback",
             "reason": reason,
@@ -1116,19 +1118,21 @@ def search_memories(
     gap = list(data.get("gap") or [])
     if not gap and data.get("gaps"):
         gap = list(data.get("gaps") or [])
-    hint = ""
-    if status == "partial":
-        hint = "只召回到了部分记忆（有通道缺口），说「记得不太全」就行。"
-    elif data.get("clarify"):
-        hint = f"查询较模糊，请先向用户澄清：{data.get('clarify')}"
-    elif status == "empty":
-        hint = "已确认没有匹配记忆，可以如实告诉用户。"
+    fidelity_state, hint = classify_recall_fidelity(
+        status=status,
+        hits=hits,
+        summaries=summaries,
+        gap=gap,
+        clarify=data.get("clarify"),
+        degraded=bool(data.get("degraded")),
+    )
 
     from yishu.observability import log_event
 
     log_event(
         "recall_kernel_ok",
         status=status,
+        fidelity_state=fidelity_state,
         hits=len(hits),
         summaries=len(summaries),
         alternates=len(payload["alternates"]),
@@ -1138,6 +1142,7 @@ def search_memories(
         {
             "success": True,
             "status": status,
+            "fidelity_state": fidelity_state,
             "count": len(memories),
             "memories": memories,
             "hits": hits,

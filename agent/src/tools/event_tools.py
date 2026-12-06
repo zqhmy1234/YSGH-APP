@@ -76,6 +76,7 @@ def list_recent_events(days: int = 30, limit: int = 20) -> str:
         return json.dumps(
             {
                 "status": "unavailable",
+                "fidelity_state": "source_unavailable",
                 "success": False,
                 "events": [],
                 "message": "事件服务暂不可用，请稍后重试；不要说成「你没有事件」",
@@ -90,6 +91,7 @@ def list_recent_events(days: int = 30, limit: int = 20) -> str:
         return json.dumps(
             {
                 "status": "empty",
+                "fidelity_state": "empty",
                 "success": True,
                 "events": [],
                 "days": data.get("days", days),
@@ -105,13 +107,14 @@ def list_recent_events(days: int = 30, limit: int = 20) -> str:
     return json.dumps(
         {
             "status": "ok",
+            "fidelity_state": "summary_only",
             "success": True,
             "events": events,
             "days": data.get("days", days),
             "total": len(events),
             "message": (
-                "这些是应用归成的事件（只有标题/时间/条数）。"
-                "要回答「那天怎么样」需按 event_id 再看事件项；"
+                "这些是应用归成的事件卡（只有标题/时间/条数/状态，不含原话或正文细节）。"
+                "需要原话或精确细节请再查 search_memories，查不到时说明目前只看到事件摘要；"
                 "status=draft 表示还没确认，转述时留余地。"
             ),
         },

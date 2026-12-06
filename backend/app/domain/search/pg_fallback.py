@@ -98,7 +98,7 @@ def _pg_exact_search(
     try:
         content_rows = db.execute(stmt).scalars().all()
         title_stmt = (
-            select(EventItem.content_id, Event.title)
+            select(EventItem.content_id, Event.id, Event.title)
             .join(Event, Event.id == EventItem.event_id)
             .where(
                 Event.user_id == str(user_id),
@@ -107,12 +107,12 @@ def _pg_exact_search(
             )
         )
         event_rows = db.execute(title_stmt).all()
-        event_title_by_content = {
-            str(row.content_id): row.title or "" for row in event_rows
+        event_by_content = {
+            str(row.content_id): (str(row.id), row.title or "") for row in event_rows
         }
-        if event_title_by_content:
+        if event_by_content:
             event_content_stmt = select(Content).where(
-                Content.id.in_(list(event_title_by_content)),
+                Content.id.in_(list(event_by_content)),
                 Content.user_id == str(user_id),
                 alive_clause(Content),
                 Content.status == "done",
@@ -141,7 +141,8 @@ def _pg_exact_search(
     for cid, content in by_id.items():
         text = content.text or ""
         tag_blob = str(content.tags_json or "") + " " + str((content.extra or {}).get("ci_tags") or "")
-        title = event_title_by_content.get(cid, "")
+        event_info = event_by_content.get(cid)
+        title = event_info[1] if event_info else ""
         matched_fields: list[str] = []
         score = 0.0
 
@@ -183,6 +184,11 @@ def _pg_exact_search(
             "dense_score": 0.0,
             "sparse_score": 0.0,
             "text": content.text,
+            "taken_at": content.taken_at,
+            "content_type": content.content_type or "text",
+            "place": content.place,
+            "event_id": event_by_content[cid][0] if cid in event_by_content else None,
+            "event_title": event_by_content[cid][1] or None if cid in event_by_content else None,
             "pg": True,
             "exact_score": score,
             "matched_fields": fields,

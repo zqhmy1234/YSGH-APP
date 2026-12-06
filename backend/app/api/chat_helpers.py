@@ -10,7 +10,7 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.rules.crisis import t2_reply, t3_reply
@@ -220,41 +220,66 @@ _SEED_HISTORY_MAX_ITEMS = 40
 _SEED_HISTORY_MAX_CHARS = 6000
 
 
-def _recent_history(
+def _recent_history_with_omitted(
     db: Session, user_id: str, conversation_id: str, *, exclude_id: str
-) -> list[dict]:
-    """取该会话最近若干条消息（时间正序），供 agent 在**图状态为空**时播种。
+) -> tuple[list[dict], int]:
+    """取该会话最近若干条消息（最新优先保留、时间正序输出）及被裁剪的较早消息条数。
 
     为什么要传：模型看到的历史在 agent 的 checkpoint 里，而业务表是另一份。
     checkpoint 一丢（首轮 agent 挂了、DB 抖动降级成内存、运维清理），
     界面上的历史还在、模型却失忆。业务表这份是最后一道兜底。
 
+    C-13 近场保真修正：按时间倒序累加字数上限，保证超 6,000 字时保留的是
+    **最近几轮原文与用户最后一次纠正**，而不是截掉最近消息留下最早消息；
+    同时返回被条数/字数上限裁掉的较早可见消息数，供 agent 标注【历史省略】。
+
     `exclude_id` 是本轮刚落库的那条用户消息——它会被当前请求单独送进去，
     不排除就会在历史里再出现一次。
     """
+    base_filters = (
+        ChatMessage.user_id == user_id,
+        ChatMessage.conversation_id == conversation_id,
+        ChatMessage.hidden.is_(False),
+        ChatMessage.id != exclude_id,
+        ChatMessage.content.isnot(None),
+        func.length(func.trim(ChatMessage.content)) > 0,
+    )
+    total_visible = int(
+        db.execute(select(func.count()).select_from(ChatMessage).where(*base_filters)).scalar_one() or 0
+    )
+    if total_visible <= 0:
+        return [], 0
+
     rows = db.execute(
         select(ChatMessage.role, ChatMessage.content)
-        .where(
-            ChatMessage.user_id == user_id,
-            ChatMessage.conversation_id == conversation_id,
-            ChatMessage.hidden.is_(False),
-            ChatMessage.id != exclude_id,
-        )
+        .where(*base_filters)
         .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
         .limit(_SEED_HISTORY_MAX_ITEMS)
     ).all()
 
-    out: list[dict] = []
+    selected_newest_first: list[dict] = []
     used = 0
-    for role, content in reversed(rows):          # 取最近 N 条后翻回时间正序
+    for role, content in rows:
         text = (content or "").strip()
         if not text:
             continue
-        used += len(text)
-        if used > _SEED_HISTORY_MAX_CHARS:
+        if selected_newest_first and used + len(text) > _SEED_HISTORY_MAX_CHARS:
             break
-        out.append({"role": str(role), "content": text})
-    return out
+        used += len(text)
+        selected_newest_first.append({"role": str(role), "content": text})
+    selected_newest_first.reverse()  # 翻回时间正序，最近轮与最后一次纠正完整留在尾部
+    omitted = max(0, total_visible - len(selected_newest_first))
+    return selected_newest_first, omitted
+
+
+def _recent_history(
+    db: Session, user_id: str, conversation_id: str, *, exclude_id: str
+) -> list[dict]:
+    """向后兼容包装：返回最新优先裁剪后按时间正序排列的历史消息列表。"""
+    history, _ = _recent_history_with_omitted(
+        db, user_id, conversation_id, exclude_id=exclude_id
+    )
+    return history
 
 
 def _assert_owns_conversation(db: Session, user_id: str, conversation_id: str) -> str:

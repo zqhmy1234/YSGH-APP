@@ -88,7 +88,7 @@ def _windowed_messages(old, new):
     """裁剪历史，把累计省略量保存在新窗口首条消息的 checkpoint 元数据中。"""
     global _TRUNC_LOGGED_AT  # noqa: PLW0603 - existing process-wide log rate limit
     merged = add_messages(old, new)
-    omitted = _history_omitted(old)
+    omitted = _history_omitted(old) if old else _history_omitted(merged)
     if omitted and any(
         isinstance(message, RemoveMessage) and message.id == REMOVE_ALL_MESSAGES
         for message in convert_to_messages(new if isinstance(new, list) else [new])
