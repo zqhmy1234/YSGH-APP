@@ -10,7 +10,7 @@
 
 ## 正在做什么
 
-**2026-12-06 · C-09 约定状态层**：已合并入 `codex/context-engineering` 并完成三轮复审返修。统一约定状态层（`chat_commitment_states` + `chat_unfinished_hooks` 用户更正权威字段 `user_edited`/`user_edited_at`/`previous_dedupe_keys`/`version`）提供 `/api/v1/chat/commitments` 与 `/items` 可查可改接口及客户端「我们的约定」页面（聊天顶条与设置页双入口）。明确区分 C-11（常驻承诺）、C-12（当下焦点）、C-10（单源未完成事项，`<= 300` 字）与 C-09（用户确认共同约定与状态备注，`<= 400` 字整条投影，去重 C-11 常驻承诺、不复制 C-10 事项正文）。三轮返修已落定：① `previous_dedupe_keys` 保留 `v1|target|summary|date` 更正前特征并在迟到回合严格按每条历史记录实际保存的 `(summary, target, due_date)` 匹配，同时兼容初版 C-09 混合旧格式行（仅在无 `v1|` 条目时把未覆盖的 `previous_due_dates` 绑定旧键匹配，绝不套用更正后日期，零新增迁移）；② 客户端首次成功加载前禁用保存（`loaded` 守卫），首次加载返回时把加载期间新增的草稿合并到服务端已有约定之后（`mergePreloadAgreements`），且后续加载/保存迟到响应仅在字段未被继续编辑时回填表单、事项增改关仅刷新事项列表；③ `CommitmentStateUpdateIn`/`CommitmentStatePatchIn` 约束单条约定 `<= 80` 字（超长返回 422 并在 `docs/openapi.json` 声明 `maxLength: 80`）；④ 移除 Agent `CommitmentStateInjection` 的 `le=500` 计数上限与后端对齐。Alembic 唯一 head 保持 `c09a1b2c3d4e`（父迁移 `c10b2c3d4e5f`），隔离临时 PostgreSQL 上 `alembic upgrade head`、`alembic check` 与 103 项后端定向回归全过，离线 Agent Prompt 层 33 项（含 C-09 2 项）全过。客户端 HBuilderX CLI 编译/真机、依赖 `langchain_core` 的 2 项 Agent 集成测试及真实模型跨天遵循待隔离环境补测；通知调度（C-13）另计。
+**2026-12-06 · C-09 约定状态层**：已纳入 `codex/context-engineering`，多次改期和首次加载边界的修复通过独立定向复验。共同约定与状态备注由用户查改，C-09 每轮最多注入 400 字，C-10 仍是未完成事项的权威来源且最多注入 300 字，C-11 常驻承诺去重，C-12 保留当前会话指针。旧日期只有在归属可确定时才随旧事项保存。多次改期后无法判明归属的历史日期按已记录的确切事项和日期匹配，以免吞掉独立预约。客户端首次加载失败可原地重试，加载成功后才开放添加和保存，备注与新约定输入保留。Alembic head 为 `c09a1b2c3d4e`。隔离 PostgreSQL 后端定向 107 项、Agent 提示词 35 项通过，独立历史与客户端请求顺序探针通过。HBuilderX 编译、真机、依赖 LangChain 的两项 Agent 集成测试及真实模型跨天遵循待补测。
 
 **2026-12-04 · OpenAPI 门禁修复**：用固定的后端 Web 框架版本重导契约快照，补齐 FastAPI 为 7 个上传字段生成的 `format: binary`。OpenAPI 字节级校验、本地静态门禁及隔离环境全量门禁通过。GitHub Actions 结果待集成分支触发核验。
 

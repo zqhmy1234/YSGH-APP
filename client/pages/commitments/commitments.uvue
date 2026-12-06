@@ -12,7 +12,11 @@
 			<!-- 1. 双方约过什么（C-09 用户自持，可增删改） -->
 			<view class="section">
 				<text class="section-title">双方约过什么</text>
-				<view v-if="agreements.length == 0" class="empty-box">
+				<view v-if="!loaded" class="empty-box">
+					<text class="empty-text">{{ loading ? '正在加载已有约定…' : '已有约定加载失败' }}</text>
+					<text v-if="!loading" class="retry-action" @tap="reload">重试加载</text>
+				</view>
+				<view v-else-if="agreements.length == 0" class="empty-box">
 					<text class="empty-text">还没有写下双方约定，可以在下面添一条。</text>
 				</view>
 				<view v-for="(item, idx) in agreements" :key="idx" class="row-card">
@@ -26,7 +30,7 @@
 						placeholder="例如：每周日晚上一起复盘这一周"
 						maxlength="80"
 					/>
-					<view class="mini-btn" @tap="addAgreement">
+					<view :class="loaded ? 'mini-btn' : 'mini-btn disabled'" @tap="addAgreement">
 						<text class="mini-btn-text">添加</text>
 					</view>
 				</view>
@@ -38,8 +42,8 @@
 					maxlength="120"
 					@input="onStatusNoteInput"
 				/>
-				<view class="save" :class="(saving || !loaded) ? 'save disabled' : 'save'" @tap="onSaveAgreements">
-					<text class="save-text">{{ saving ? '保存中…' : (!loaded ? '加载中…' : '保存约定') }}</text>
+				<view :class="(saving || !loaded) ? 'save disabled' : 'save'" @tap="onSaveAgreements">
+					<text class="save-text">{{ saving ? '保存中…' : '保存约定' }}</text>
 				</view>
 			</view>
 
@@ -54,7 +58,7 @@
 			<!-- 3. 谁答应做什么 & 还有什么悬着（引用 C-10 真源，可直接更正或关闭） -->
 			<view class="section">
 				<text class="section-title">谁答应做什么 / 还有什么悬着</text>
-				<view v-if="allOpenItems.length == 0" class="empty-box">
+				<view v-if="loaded && allOpenItems.length == 0" class="empty-box">
 					<text class="empty-text">当前没有未完成的待办、跟进或悬决事项。</text>
 				</view>
 				<view v-for="item in allOpenItems" :key="item.id" class="hook-card">
@@ -149,6 +153,7 @@
 	let pendingOutcomes = ref<Array<CommitmentItem>>([])
 	let saving = ref(false)
 	let loaded = ref(false)
+	let loading = ref(false)
 	let agreementsRevision: number = 0
 	let statusNoteRevision: number = 0
 	let itemsRequestSeq: number = 0
@@ -197,30 +202,6 @@
 		return true
 	}
 
-	function mergePreloadAgreements(serverList: Array<string>, draftList: Array<string>): Array<string> {
-		const out: Array<string> = []
-		const seen: Array<string> = []
-		for (let i = 0; i < serverList.length; i++) {
-			const s = serverList[i].trim()
-			if (s == '') continue
-			const key = s.toLowerCase()
-			if (seen.indexOf(key) < 0 && out.length < 12) {
-				seen.push(key)
-				out.push(s)
-			}
-		}
-		for (let i = 0; i < draftList.length; i++) {
-			const d = draftList[i].trim()
-			if (d == '') continue
-			const key = d.toLowerCase()
-			if (seen.indexOf(key) < 0 && out.length < 12) {
-				seen.push(key)
-				out.push(d)
-			}
-		}
-		return out
-	}
-
 	function onStatusNoteInput(): void {
 		statusNoteRevision = statusNoteRevision + 1
 	}
@@ -232,13 +213,11 @@
 		pendingOutcomes.value = v.pendingOutcomes.slice(0)
 	}
 
-	function applyView(v: CommitmentStateView): void {
-		loaded.value = true
-		agreements.value = v.agreements.slice(0)
-		agreementsRevision = agreementsRevision + 1
-		statusNote.value = v.statusNote
-		statusNoteRevision = statusNoteRevision + 1
-		applyItemsView(v)
+	function applyItemsIfCurrent(v: CommitmentStateView, reqItemsSeq: number): void {
+		if (reqItemsSeq >= appliedItemsSeq) {
+			appliedItemsSeq = reqItemsSeq
+			applyItemsView(v)
+		}
 	}
 
 	function applyViewIfUnchanged(
@@ -249,18 +228,9 @@
 		reqStatusNoteRev: number,
 		reqStatusNote: string
 	): void {
-		const isInitialHydration = !loaded.value
-		loaded.value = true
-		if (reqItemsSeq >= appliedItemsSeq) {
-			appliedItemsSeq = reqItemsSeq
-			applyItemsView(v)
-		}
+		applyItemsIfCurrent(v, reqItemsSeq)
 		if (agreementsRevision == reqAgreementsRev && sameStringList(agreements.value, reqAgreements)) {
 			agreements.value = v.agreements.slice(0)
-			agreementsRevision = agreementsRevision + 1
-		} else if (isInitialHydration) {
-			// 首次 GET 返回前用户已添草稿：把草稿合并到服务端已有约定之后，避免后续 PUT 删掉旧约定
-			agreements.value = mergePreloadAgreements(v.agreements, agreements.value)
 			agreementsRevision = agreementsRevision + 1
 		}
 		if (statusNoteRevision == reqStatusNoteRev && statusNote.value == reqStatusNote) {
@@ -270,16 +240,19 @@
 	}
 
 	function reload(): void {
+		if (loading.value || loaded.value) return
+		loading.value = true
 		itemsRequestSeq = itemsRequestSeq + 1
 		const reqItemsSeq = itemsRequestSeq
-		const reqAgreementsRev = agreementsRevision
-		const reqAgreements = agreements.value.slice(0)
-		const reqStatusNoteRev = statusNoteRevision
-		const reqStatusNote = statusNote.value
 		fetchCommitments().then((v: CommitmentStateView | null) => {
-			if (v != null) {
-				applyViewIfUnchanged(v, reqItemsSeq, reqAgreementsRev, reqAgreements, reqStatusNoteRev, reqStatusNote)
+			loading.value = false
+			if (v == null) return
+			agreements.value = v.agreements.slice(0)
+			if (statusNoteRevision == 0 && statusNote.value == '') {
+				statusNote.value = v.statusNote
 			}
+			applyItemsIfCurrent(v, reqItemsSeq)
+			loaded.value = true
 		})
 	}
 
@@ -287,14 +260,14 @@
 		itemsRequestSeq = itemsRequestSeq + 1
 		const reqItemsSeq = itemsRequestSeq
 		fetchCommitments().then((v: CommitmentStateView | null) => {
-			if (v != null && reqItemsSeq >= appliedItemsSeq) {
-				appliedItemsSeq = reqItemsSeq
-				applyItemsView(v)
+			if (v != null) {
+				applyItemsIfCurrent(v, reqItemsSeq)
 			}
 		})
 	}
 
 	function addAgreement(): void {
+		if (!loaded.value) return
 		const txt = newAgreement.value.trim()
 		if (txt == '') return
 		if (agreements.value.length >= 12) {
@@ -318,11 +291,7 @@
 	}
 
 	function onSaveAgreements(): void {
-		if (saving.value) return
-		if (!loaded.value) {
-			uni.showToast({ title: '正在加载已有约定，请稍候再保存', icon: 'none' })
-			return
-		}
+		if (saving.value || !loaded.value) return
 		saving.value = true
 		itemsRequestSeq = itemsRequestSeq + 1
 		const reqItemsSeq = itemsRequestSeq
@@ -472,6 +441,11 @@
 		font-size: 24rpx;
 		color: var(--c-ink-500, #8A7A6A);
 	}
+	.retry-action {
+		margin-top: 8rpx;
+		font-size: 24rpx;
+		color: var(--c-ink-900, #3A2E25);
+	}
 	.row-card {
 		padding: 20rpx;
 		border-radius: 12rpx;
@@ -615,7 +589,7 @@
 		align-items: center;
 		justify-content: center;
 	}
-	.save.disabled {
+	.disabled {
 		opacity: 0.6;
 	}
 	.save-text {

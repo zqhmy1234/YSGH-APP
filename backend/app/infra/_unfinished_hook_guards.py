@@ -49,9 +49,20 @@ def _already_applied(row: ChatUnfinishedHook, turn: HookTurnInput) -> bool:
 
 
 def _mark_mutation(row: ChatUnfinishedHook, turn: HookTurnInput, now: datetime) -> None:
+    _preserve_legacy_schedule(row)
     row.last_turn_seq = turn.turn_seq if turn.turn_seq > 0 else None
     row.last_turn_at = _as_utc(turn.turn_at) or now
     row.updated_at = now
+
+
+def _mark_user_edit(row: ChatUnfinishedHook, now: datetime) -> None:
+    _preserve_legacy_schedule(row)
+    row.user_edited = True
+    row.user_edited_at = now
+    row.last_turn_seq = None
+    row.last_turn_at = now
+    row.updated_at = now
+    row.version = int(row.version or 1) + 1
 
 
 def _encode_prior_feature(
@@ -84,10 +95,6 @@ def _remember_dedupe_key(row: ChatUnfinishedHook, old_key: str | None) -> None:
     row.previous_dedupe_keys = keys[-40:]
 
 
-def _has_v1_prior_entries(entries: list[str] | tuple[str, ...] | None) -> bool:
-    return any(isinstance(e, str) and e.startswith(_PRIOR_FEATURE_PREFIX) for e in (entries or ()))
-
-
 def _legacy_key_parts(entry: str) -> tuple[str | None, str, date | None] | None:
     if not entry or entry.startswith(_PRIOR_FEATURE_PREFIX):
         return None
@@ -116,6 +123,48 @@ def _legacy_key_parts(entry: str) -> tuple[str | None, str, date | None] | None:
     return prev_target, prev_summary, prev_due
 
 
+def _single_legacy_edit_identity(row: ChatUnfinishedHook) -> tuple[str | None, str, date | None] | None:
+    """Infer ownership of older dates only immediately after the first legacy manual edit."""
+    entries = row.previous_dedupe_keys or ()
+    if (
+        len(entries) != 1
+        or row.version != 2
+        or not row.user_edited
+        or row.last_turn_seq is not None
+        or row.user_edited_at is None
+        or row.user_edited_at != row.last_turn_at
+        or row.user_edited_at != row.updated_at
+    ):
+        return None
+    return _legacy_key_parts(entries[0])
+
+
+def _archive_legacy_schedule(
+    row: ChatUnfinishedHook,
+    source: ChatUnfinishedHook,
+    summary: str | None,
+    target: str | None,
+    due_date: date | None,
+) -> None:
+    dates = source.previous_due_dates or ()
+    if not dates:
+        return
+    explicit_due = None
+    if source.previous_dedupe_keys:
+        identity = _single_legacy_edit_identity(source)
+        if identity is None:
+            return
+        target, summary, explicit_due = identity
+    for old_due in dates:
+        if old_due is not None and old_due not in (due_date, explicit_due):
+            _remember_dedupe_key(row, _encode_prior_feature(summary, target, old_due))
+
+
+def _preserve_legacy_schedule(row: ChatUnfinishedHook) -> None:
+    if row.previous_dedupe_keys:
+        _archive_legacy_schedule(row, row, row.summary, row.target, row.due_date)
+
+
 def _remember_snapshot(
     row: ChatUnfinishedHook,
     *,
@@ -124,41 +173,19 @@ def _remember_snapshot(
     due_date: date | None,
     dedupe_key: str | None = None,
 ) -> None:
-    # Seed legacy previous_due_dates into v1 records before mutating so mixed rows never lose dates.
-    if row.previous_due_dates and not _has_v1_prior_entries(row.previous_dedupe_keys):
-        existing_keys = list(row.previous_dedupe_keys or ())
-        if not existing_keys:
-            for legacy_due in row.previous_due_dates:
-                legacy_encoded = _encode_prior_feature(summary, target, legacy_due)
-                if legacy_encoded:
-                    _remember_dedupe_key(row, legacy_encoded)
-        else:
-            parsed_legacy = [p for k in existing_keys if (p := _legacy_key_parts(k)) is not None]
-            covered_dates = {p[2] for p in parsed_legacy if p[2] is not None}
-            if parsed_legacy:
-                seed_target, seed_summary, _ = parsed_legacy[0]
-                for legacy_due in row.previous_due_dates:
-                    if legacy_due is not None and legacy_due not in covered_dates:
-                        legacy_encoded = _encode_prior_feature(seed_summary, seed_target, legacy_due)
-                        if legacy_encoded:
-                            _remember_dedupe_key(row, legacy_encoded)
-    encoded = _encode_prior_feature(summary, target, due_date)
-    if encoded:
-        _remember_dedupe_key(row, encoded)
-    if dedupe_key:
-        _remember_dedupe_key(row, dedupe_key)
+    _archive_legacy_schedule(row, row, summary, target, due_date)
+    _remember_dedupe_key(row, _encode_prior_feature(summary, target, due_date))
+    _remember_dedupe_key(row, dedupe_key)
 
 
 def _merge_previous_snapshots(row: ChatUnfinishedHook, prior: ChatUnfinishedHook) -> None:
+    # Each row owns its legacy dates until the two schedules are merged.
+    _archive_legacy_schedule(row, row, row.summary, row.target, row.due_date)
+    _archive_legacy_schedule(row, prior, prior.summary, prior.target, prior.due_date)
     for key in prior.previous_dedupe_keys or ():
         _remember_dedupe_key(row, key)
-    _remember_snapshot(
-        row,
-        summary=prior.summary,
-        target=prior.target,
-        due_date=prior.due_date,
-        dedupe_key=prior.dedupe_key,
-    )
+    _remember_dedupe_key(row, _encode_prior_feature(prior.summary, prior.target, prior.due_date))
+    _remember_dedupe_key(row, prior.dedupe_key)
 
 
 def _prior_entry_to_item(base: UnfinishedHookItem, entry: str) -> UnfinishedHookItem | None:
@@ -244,46 +271,35 @@ def _matches_previous_schedule(row: ChatUnfinishedHook, cand: HookCandidate) -> 
 
 
 def _matches_prior_features(row: ChatUnfinishedHook, cand: HookCandidate) -> bool:
-    """Match a stale candidate strictly against each saved pre-edit (summary, target, due_date) record.
-
-    For mixed legacy rows produced by initial C-09 (raw non-v1 previous_dedupe_keys plus earlier
-    rescheduled dates only in previous_due_dates), also match uncovered previous_due_dates against
-    the legacy pre-edit entry—never using the rewritten row's current due_date.
-    """
+    """Match saved historical features, using older dates only with proven legacy ownership."""
     entries = row.previous_dedupe_keys or ()
     if not entries:
         return False
     base = _row_to_item(row)
-    legacy_only = not _has_v1_prior_entries(entries)
-    prior_items: list[UnfinishedHookItem] = []
-
     for entry in entries:
         if cand.dedupe_key == entry:
             return True
         prior_item = _prior_entry_to_item(base, entry)
-        if prior_item is None:
-            continue
-        if hooks_are_duplicates(prior_item, cand):
+        if prior_item is not None and hooks_are_duplicates(prior_item, cand):
             return True
-        if legacy_only:
-            prior_items.append(prior_item)
 
-    if legacy_only and cand.due_date is not None and row.previous_due_dates:
-        covered_dates = {item.due_date for item in prior_items if item.due_date is not None}
-        uncovered_prev_dates = {
-            d for d in row.previous_due_dates if d is not None and d not in covered_dates
+    if cand.due_date is None or cand.due_date == row.due_date or cand.due_date not in (row.previous_due_dates or ()):
+        return False
+    identity = _single_legacy_edit_identity(row)
+    if identity is None:
+        return False
+    target, summary, explicit_due = identity
+    if cand.due_date == explicit_due:
+        return False
+    prior_item = base.model_copy(
+        update={
+            "summary": summary,
+            "target": target,
+            "due_date": cand.due_date,
+            "dedupe_key": build_hook_dedupe_key(summary, target, cand.due_date),
         }
-        if cand.due_date in uncovered_prev_dates:
-            for prior_item in prior_items:
-                dated = prior_item.model_copy(
-                    update={
-                        "due_date": cand.due_date,
-                        "dedupe_key": build_hook_dedupe_key(prior_item.summary, prior_item.target, cand.due_date),
-                    }
-                )
-                if hooks_are_duplicates(dated, cand):
-                    return True
-    return False
+    )
+    return hooks_are_duplicates(prior_item, cand)
 
 
 def _blocked_candidate(row: ChatUnfinishedHook, cand: HookCandidate, turn: HookTurnInput) -> bool:
@@ -312,6 +328,7 @@ __all__ = [
     "_blocked_candidate",
     "_db_clock_timestamp",
     "_mark_mutation",
+    "_mark_user_edit",
     "_merge_previous_snapshots",
     "_remember_dedupe_key",
     "_remember_schedule",

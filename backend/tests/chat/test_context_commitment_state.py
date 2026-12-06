@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pytest
 from app.domain.chat.commitment_state import (
     COMMITMENT_STATE_HEADER,
     MAX_COMMITMENT_STATE_CHARS,
@@ -1046,8 +1047,9 @@ def test_corrected_hook_does_not_block_independent_dated_reminder_matching_new_d
         db.close()
 
 
+@pytest.mark.parametrize("later_mutation", ["mention", "status-only"])
 def test_mixed_legacy_c09_history_blocks_rescheduled_date_but_preserves_independent_appointments(
-    auth_headers, cleanup_user
+    auth_headers, cleanup_user, later_mutation
 ):
     """回归：初版 C-09 混合历史（12-08 改期到 12-09 后更正，旧键仅含 12-09）不丢 12-08 拦截且不误拦独立预约。"""
     from datetime import UTC
@@ -1112,6 +1114,35 @@ def test_mixed_legacy_c09_history_blocks_rescheduled_date_but_preserves_independ
             )
             assert len(hooks) == 1, f"混合旧格式历史应拦截迟到回合 {text_in!r}，实际: {hooks}"
 
+        # A mutation with no new appointment snapshot must archive provable dates before advancing the clocks.
+        if later_mutation == "mention":
+            mention_count = row.mention_count
+            (item,) = adapter.apply_turn(
+                uid,
+                conv_id,
+                HookTurnInput(
+                    user_text="2026-12-10 提醒我陪妈妈做心电图",
+                    reply_text="好，12月10日提醒你陪妈妈做心电图。",
+                    reference_date=date(2026, 12, 4),
+                    turn_at=edit_time + timedelta(minutes=1),
+                ),
+            )
+            assert item.mention_count == mention_count + 1
+        else:
+            item = adapter.update_user_hook(uid, str(row.id), fields_set=frozenset({"status"}), status="open")
+            assert item is not None and item.version == 3
+        hooks = adapter.apply_turn(
+            uid,
+            conv_id,
+            HookTurnInput(
+                user_text="2026-12-08 提醒我陪阿姨复查",
+                reply_text="好，12月8日提醒你陪阿姨复查。",
+                reference_date=date(2026, 12, 4),
+                turn_at=stale_time,
+            ),
+        )
+        assert len(hooks) == 1, hooks
+
         # 2) 明确约在 12-10 的独立「陪阿姨复查」与 12-08 的独立「陪妈妈做心电图」不得误拦
         adapter.apply_turn(
             uid,
@@ -1163,3 +1194,75 @@ def test_mixed_legacy_c09_history_blocks_rescheduled_date_but_preserves_independ
         cleanup_user(db, uid)
         db.commit()
         db.close()
+
+
+@pytest.mark.parametrize(
+    ("edit_count", "later_reschedule", "current_due_day"),
+    [(1, False, 10), (1, True, 11), (2, False, 12)],
+    ids=["current-date", "rescheduled-after-edit", "several-legacy-identities"],
+)
+def test_ambiguous_legacy_dates_are_not_assigned_to_a_past_identity(edit_count, later_reschedule, current_due_day):
+    from datetime import UTC
+
+    from app.db.models import ChatUnfinishedHook
+    from app.domain.chat.unfinished_hooks import HookCandidate, HookTurnInput, build_hook_dedupe_key
+    from app.infra._unfinished_hook_guards import _blocked_candidate, _remember_snapshot
+
+    def candidate(day: int) -> HookCandidate:
+        due = date(2026, 12, day)
+        return HookCandidate(
+            kind="assistant_followup",
+            owner="assistant",
+            summary="陪阿姨复查",
+            target="阿姨",
+            due_date=due,
+            dedupe_key=build_hook_dedupe_key("陪阿姨复查", "阿姨", due),
+            evidence_source="user",
+            evidence_text=f"12月{day}日提醒我陪阿姨复查",
+        )
+
+    edit_time = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+    last_turn_at = edit_time + timedelta(minutes=1) if later_reschedule else edit_time
+    known = candidate(9)
+    distinct = candidate(10)
+    previous_dates = [date(2026, 12, day) for day in (8, 9, 10)]
+    previous_keys = [known.dedupe_key]
+    if edit_count == 2:
+        second_due = date(2026, 12, 11)
+        previous_dates.append(second_due)
+        previous_keys.append(build_hook_dedupe_key("陪妈妈做心电图", "妈妈", second_due))
+    current_due = date(2026, 12, current_due_day)
+    row = ChatUnfinishedHook(
+        id=str(uuid.uuid4()),
+        user_id=str(uuid.uuid4()),
+        kind="assistant_followup",
+        owner="assistant",
+        status="open",
+        summary="陪爸爸拿降压药",
+        target="爸爸",
+        due_date=current_due,
+        dedupe_key=build_hook_dedupe_key("陪爸爸拿降压药", "爸爸", current_due),
+        evidence_source="user",
+        evidence_text="用户更正：陪爸爸拿降压药",
+        previous_due_dates=previous_dates,
+        previous_dedupe_keys=previous_keys,
+        match_only=False,
+        user_edited=True,
+        user_edited_at=edit_time,
+        last_turn_at=last_turn_at,
+        last_turn_seq=4 if later_reschedule else None,
+        updated_at=last_turn_at,
+        version=edit_count + 1,
+    )
+    stale_turn = HookTurnInput(
+        user_text="12月10日提醒我陪阿姨复查",
+        reply_text="好，我记着。",
+        reference_date=date(2026, 12, 4),
+        turn_at=edit_time - timedelta(minutes=1),
+    )
+
+    assert _blocked_candidate(row, known, stale_turn)
+    assert not _blocked_candidate(row, distinct, stale_turn)
+    _remember_snapshot(row, summary=row.summary, target=row.target, due_date=row.due_date, dedupe_key=row.dedupe_key)
+    assert _blocked_candidate(row, known, stale_turn)
+    assert not _blocked_candidate(row, distinct, stale_turn)

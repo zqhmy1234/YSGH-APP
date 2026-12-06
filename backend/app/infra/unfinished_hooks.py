@@ -33,6 +33,7 @@ from app.infra._unfinished_hook_guards import (
     _blocked_candidate,
     _db_clock_timestamp,
     _mark_mutation,
+    _mark_user_edit,
     _merge_previous_snapshots,
     _remember_dedupe_key,
     _remember_schedule,
@@ -152,8 +153,8 @@ class DbUnfinishedHookAdapter:
                 if colliding is not None:
                     if _already_applied(colliding, turn):
                         continue
-                    _remember_schedule(colliding, row)
                     _merge_previous_snapshots(colliding, row)
+                    _remember_schedule(colliding, row)
                     colliding.evidence_text = resched.evidence_text[:240]
                     colliding.mention_count = int(colliding.mention_count or 1) + 1
                     _mark_mutation(colliding, turn, now)
@@ -295,12 +296,7 @@ class DbUnfinishedHookAdapter:
                 existing.due_date = due_date
                 existing.evidence_source = "user"
                 existing.evidence_text = f"用户确认：{clean_summary}"[:MAX_HOOK_EVIDENCE_LEN]
-                existing.user_edited = True
-                existing.user_edited_at = now
-                existing.last_turn_at = now
-                existing.last_turn_seq = None
-                existing.updated_at = now
-                existing.version = int(existing.version or 1) + 1
+                _mark_user_edit(existing, now)
                 self._db.commit()
                 self._db.refresh(existing)
                 return _row_to_item(existing)
@@ -431,12 +427,7 @@ class DbUnfinishedHookAdapter:
             row.dedupe_key = next_key
             row.evidence_source = "user"
             row.evidence_text = f"用户更正：{row.summary}"[:MAX_HOOK_EVIDENCE_LEN]
-            row.user_edited = True
-            row.user_edited_at = now
-            row.last_turn_at = now
-            row.last_turn_seq = None
-            row.updated_at = now
-            row.version = int(row.version or 1) + 1
+            _mark_user_edit(row, now)
             self._db.commit()
             self._db.refresh(row)
             return _row_to_item(row)
@@ -479,12 +470,7 @@ class DbUnfinishedHookAdapter:
             if reason is not None and reason.strip():
                 row.close_reason = reason.strip()[:120]
             row.closed_at = now
-            row.updated_at = now
-            row.user_edited = True
-            row.user_edited_at = now
-            row.last_turn_at = now
-            row.last_turn_seq = None
-            row.version = int(row.version or 1) + 1
+            _mark_user_edit(row, now)
             self._db.commit()
             self._db.refresh(row)
             return _row_to_item(row)
