@@ -84,6 +84,38 @@ def _remember_dedupe_key(row: ChatUnfinishedHook, old_key: str | None) -> None:
     row.previous_dedupe_keys = keys[-40:]
 
 
+def _has_v1_prior_entries(entries: list[str] | tuple[str, ...] | None) -> bool:
+    return any(isinstance(e, str) and e.startswith(_PRIOR_FEATURE_PREFIX) for e in (entries or ()))
+
+
+def _legacy_key_parts(entry: str) -> tuple[str | None, str, date | None] | None:
+    if not entry or entry.startswith(_PRIOR_FEATURE_PREFIX):
+        return None
+    parts = entry.split("|")
+    if len(parts) != 3:
+        return None
+    raw_target, raw_core, raw_date = parts
+    prev_due: date | None = None
+    if raw_date != "none":
+        try:
+            prev_due = date.fromisoformat(raw_date)
+        except ValueError:
+            return None
+    prev_target = clean_one_line(raw_target, MAX_HOOK_TARGET_LEN) or None
+    core_text = raw_core
+    if prev_target:
+        stripped = core_text.replace(prev_target, "")
+        for ch in prev_target:
+            if "\u4e00" <= ch <= "\u9fff":
+                stripped = stripped.replace(ch, "")
+        if len(stripped.strip()) >= 2:
+            core_text = stripped
+    prev_summary = clean_one_line(core_text, MAX_HOOK_SUMMARY_LEN)
+    if not prev_summary:
+        return None
+    return prev_target, prev_summary, prev_due
+
+
 def _remember_snapshot(
     row: ChatUnfinishedHook,
     *,
@@ -92,12 +124,24 @@ def _remember_snapshot(
     due_date: date | None,
     dedupe_key: str | None = None,
 ) -> None:
-    # Seed any legacy C-10 previous_due_dates against the pre-edit (summary, target) before mutating.
-    if not row.previous_dedupe_keys and row.previous_due_dates:
-        for legacy_due in row.previous_due_dates:
-            legacy_encoded = _encode_prior_feature(summary, target, legacy_due)
-            if legacy_encoded:
-                _remember_dedupe_key(row, legacy_encoded)
+    # Seed legacy previous_due_dates into v1 records before mutating so mixed rows never lose dates.
+    if row.previous_due_dates and not _has_v1_prior_entries(row.previous_dedupe_keys):
+        existing_keys = list(row.previous_dedupe_keys or ())
+        if not existing_keys:
+            for legacy_due in row.previous_due_dates:
+                legacy_encoded = _encode_prior_feature(summary, target, legacy_due)
+                if legacy_encoded:
+                    _remember_dedupe_key(row, legacy_encoded)
+        else:
+            parsed_legacy = [p for k in existing_keys if (p := _legacy_key_parts(k)) is not None]
+            covered_dates = {p[2] for p in parsed_legacy if p[2] is not None}
+            if parsed_legacy:
+                seed_target, seed_summary, _ = parsed_legacy[0]
+                for legacy_due in row.previous_due_dates:
+                    if legacy_due is not None and legacy_due not in covered_dates:
+                        legacy_encoded = _encode_prior_feature(seed_summary, seed_target, legacy_due)
+                        if legacy_encoded:
+                            _remember_dedupe_key(row, legacy_encoded)
     encoded = _encode_prior_feature(summary, target, due_date)
     if encoded:
         _remember_dedupe_key(row, encoded)
@@ -145,20 +189,10 @@ def _prior_entry_to_item(base: UnfinishedHookItem, entry: str) -> UnfinishedHook
             }
         )
 
-    parts = entry.split("|")
-    if len(parts) != 3:
+    parsed = _legacy_key_parts(entry)
+    if parsed is None:
         return None
-    raw_target, raw_core, raw_date = parts
-    prev_due = None
-    if raw_date != "none":
-        try:
-            prev_due = date.fromisoformat(raw_date)
-        except ValueError:
-            return None
-    prev_summary = clean_one_line(raw_core, MAX_HOOK_SUMMARY_LEN)
-    if not prev_summary:
-        return None
-    prev_target = clean_one_line(raw_target, MAX_HOOK_TARGET_LEN) or None
+    prev_target, prev_summary, prev_due = parsed
     return base.model_copy(
         update={
             "summary": prev_summary,
@@ -210,17 +244,45 @@ def _matches_previous_schedule(row: ChatUnfinishedHook, cand: HookCandidate) -> 
 
 
 def _matches_prior_features(row: ChatUnfinishedHook, cand: HookCandidate) -> bool:
-    """Match a stale candidate strictly against each saved pre-edit (summary, target, due_date) record."""
+    """Match a stale candidate strictly against each saved pre-edit (summary, target, due_date) record.
+
+    For mixed legacy rows produced by initial C-09 (raw non-v1 previous_dedupe_keys plus earlier
+    rescheduled dates only in previous_due_dates), also match uncovered previous_due_dates against
+    the legacy pre-edit entry—never using the rewritten row's current due_date.
+    """
     entries = row.previous_dedupe_keys or ()
     if not entries:
         return False
     base = _row_to_item(row)
+    legacy_only = not _has_v1_prior_entries(entries)
+    prior_items: list[UnfinishedHookItem] = []
+
     for entry in entries:
         if cand.dedupe_key == entry:
             return True
         prior_item = _prior_entry_to_item(base, entry)
-        if prior_item is not None and hooks_are_duplicates(prior_item, cand):
+        if prior_item is None:
+            continue
+        if hooks_are_duplicates(prior_item, cand):
             return True
+        if legacy_only:
+            prior_items.append(prior_item)
+
+    if legacy_only and cand.due_date is not None and row.previous_due_dates:
+        covered_dates = {item.due_date for item in prior_items if item.due_date is not None}
+        uncovered_prev_dates = {
+            d for d in row.previous_due_dates if d is not None and d not in covered_dates
+        }
+        if cand.due_date in uncovered_prev_dates:
+            for prior_item in prior_items:
+                dated = prior_item.model_copy(
+                    update={
+                        "due_date": cand.due_date,
+                        "dedupe_key": build_hook_dedupe_key(prior_item.summary, prior_item.target, cand.due_date),
+                    }
+                )
+                if hooks_are_duplicates(dated, cand):
+                    return True
     return False
 
 

@@ -1044,3 +1044,122 @@ def test_corrected_hook_does_not_block_independent_dated_reminder_matching_new_d
         cleanup_user(db, uid)
         db.commit()
         db.close()
+
+
+def test_mixed_legacy_c09_history_blocks_rescheduled_date_but_preserves_independent_appointments(
+    auth_headers, cleanup_user
+):
+    """回归：初版 C-09 混合历史（12-08 改期到 12-09 后更正，旧键仅含 12-09）不丢 12-08 拦截且不误拦独立预约。"""
+    from datetime import UTC
+
+    from app.db.models import ChatUnfinishedHook
+    from app.db.session import SessionLocal
+    from app.domain.chat.unfinished_hooks import HookTurnInput, build_hook_dedupe_key
+    from app.infra.unfinished_hooks import DbUnfinishedHookAdapter
+
+    uid, _headers = auth_headers("c09_mixed_legacy")
+    db = SessionLocal()
+    try:
+        edit_time = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+        stale_time = datetime(2026, 12, 4, 11, 55, tzinfo=UTC)
+        conv_id = str(uuid.uuid4())
+        legacy_key_09 = build_hook_dedupe_key("陪阿姨复查", "阿姨", date(2026, 12, 9))
+
+        # 直接写入初版 C-09 混合格式行：previous_due_dates=[12-08, 12-09]，旧键仅含 12-09
+        row = ChatUnfinishedHook(
+            user_id=uid,
+            conversation_id=conv_id,
+            kind="assistant_followup",
+            owner="assistant",
+            status="open",
+            summary="陪妈妈做心电图",
+            target="妈妈",
+            due_date=date(2026, 12, 10),
+            dedupe_key=build_hook_dedupe_key("陪妈妈做心电图", "妈妈", date(2026, 12, 10)),
+            evidence_source="user",
+            evidence_text="用户更正：陪妈妈做心电图",
+            previous_due_dates=[date(2026, 12, 8), date(2026, 12, 9)],
+            previous_dedupe_keys=[legacy_key_09],
+            match_only=False,
+            user_edited=True,
+            user_edited_at=edit_time,
+            last_turn_at=edit_time,
+            version=2,
+            created_at=stale_time,
+            updated_at=edit_time,
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+
+        adapter = DbUnfinishedHookAdapter(db)
+
+        # 1) 更正前的 12-08 / 12-09 / 无日期「陪阿姨复查」迟到回合都必须被拦截
+        for text_in, reply_in in [
+            ("2026-12-08 提醒我陪阿姨复查", "好，12月8日提醒你陪阿姨复查。"),
+            ("2026-12-09 提醒我陪阿姨复查", "好，12月9日提醒你陪阿姨复查。"),
+            ("记得提醒我带阿姨去医院做复查", "好，我记着带阿姨去医院做复查。"),
+        ]:
+            hooks = adapter.apply_turn(
+                uid,
+                conv_id,
+                HookTurnInput(
+                    user_text=text_in,
+                    reply_text=reply_in,
+                    reference_date=date(2026, 12, 4),
+                    turn_at=stale_time,
+                ),
+            )
+            assert len(hooks) == 1, f"混合旧格式历史应拦截迟到回合 {text_in!r}，实际: {hooks}"
+
+        # 2) 明确约在 12-10 的独立「陪阿姨复查」与 12-08 的独立「陪妈妈做心电图」不得误拦
+        adapter.apply_turn(
+            uid,
+            conv_id,
+            HookTurnInput(
+                user_text="2026-12-10 提醒我陪阿姨复查",
+                reply_text="好，12月10日提醒你陪阿姨复查。",
+                reference_date=date(2026, 12, 4),
+                turn_at=stale_time,
+            ),
+        )
+        hooks_after = adapter.apply_turn(
+            uid,
+            conv_id,
+            HookTurnInput(
+                user_text="2026-12-08 提醒我陪妈妈做心电图",
+                reply_text="好，12月8日提醒你陪妈妈做心电图。",
+                reference_date=date(2026, 12, 4),
+                turn_at=stale_time,
+            ),
+        )
+        pairs = {(h.due_date, h.target, h.summary) for h in hooks_after}
+        assert len(hooks_after) == 3, hooks_after
+        assert any(d == date(2026, 12, 10) and t == "阿姨" and "复查" in s for d, t, s in pairs)
+        assert any(d == date(2026, 12, 8) and t == "妈妈" and "心电图" in s for d, t, s in pairs)
+
+        # 3) 对该混合旧格式行再次用新版逻辑更正后，仍继续保留 12-08 拦截能力
+        adapter.update_user_hook(
+            uid,
+            str(row.id),
+            fields_set=frozenset({"summary", "target", "due_date"}),
+            summary="陪爸爸拿降压药",
+            target="爸爸",
+            due_date=date(2026, 12, 11),
+        )
+        hooks_after_reedit = adapter.apply_turn(
+            uid,
+            conv_id,
+            HookTurnInput(
+                user_text="2026-12-08 提醒我陪阿姨复查",
+                reply_text="好，12月8日提醒你陪阿姨复查。",
+                reference_date=date(2026, 12, 4),
+                turn_at=stale_time,
+            ),
+        )
+        assert len(hooks_after_reedit) == 3, hooks_after_reedit
+    finally:
+        db.rollback()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()

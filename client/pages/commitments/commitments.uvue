@@ -38,8 +38,8 @@
 					maxlength="120"
 					@input="onStatusNoteInput"
 				/>
-				<view class="save" :class="saving ? 'save disabled' : 'save'" @tap="onSaveAgreements">
-					<text class="save-text">{{ saving ? '保存中…' : '保存约定' }}</text>
+				<view class="save" :class="(saving || !loaded) ? 'save disabled' : 'save'" @tap="onSaveAgreements">
+					<text class="save-text">{{ saving ? '保存中…' : (!loaded ? '加载中…' : '保存约定') }}</text>
 				</view>
 			</view>
 
@@ -148,6 +148,7 @@
 	let assistantFollowups = ref<Array<CommitmentItem>>([])
 	let pendingOutcomes = ref<Array<CommitmentItem>>([])
 	let saving = ref(false)
+	let loaded = ref(false)
 	let agreementsRevision: number = 0
 	let statusNoteRevision: number = 0
 	let itemsRequestSeq: number = 0
@@ -196,6 +197,30 @@
 		return true
 	}
 
+	function mergePreloadAgreements(serverList: Array<string>, draftList: Array<string>): Array<string> {
+		const out: Array<string> = []
+		const seen: Array<string> = []
+		for (let i = 0; i < serverList.length; i++) {
+			const s = serverList[i].trim()
+			if (s == '') continue
+			const key = s.toLowerCase()
+			if (seen.indexOf(key) < 0 && out.length < 12) {
+				seen.push(key)
+				out.push(s)
+			}
+		}
+		for (let i = 0; i < draftList.length; i++) {
+			const d = draftList[i].trim()
+			if (d == '') continue
+			const key = d.toLowerCase()
+			if (seen.indexOf(key) < 0 && out.length < 12) {
+				seen.push(key)
+				out.push(d)
+			}
+		}
+		return out
+	}
+
 	function onStatusNoteInput(): void {
 		statusNoteRevision = statusNoteRevision + 1
 	}
@@ -208,6 +233,7 @@
 	}
 
 	function applyView(v: CommitmentStateView): void {
+		loaded.value = true
 		agreements.value = v.agreements.slice(0)
 		agreementsRevision = agreementsRevision + 1
 		statusNote.value = v.statusNote
@@ -223,12 +249,18 @@
 		reqStatusNoteRev: number,
 		reqStatusNote: string
 	): void {
+		const isInitialHydration = !loaded.value
+		loaded.value = true
 		if (reqItemsSeq >= appliedItemsSeq) {
 			appliedItemsSeq = reqItemsSeq
 			applyItemsView(v)
 		}
 		if (agreementsRevision == reqAgreementsRev && sameStringList(agreements.value, reqAgreements)) {
 			agreements.value = v.agreements.slice(0)
+			agreementsRevision = agreementsRevision + 1
+		} else if (isInitialHydration) {
+			// 首次 GET 返回前用户已添草稿：把草稿合并到服务端已有约定之后，避免后续 PUT 删掉旧约定
+			agreements.value = mergePreloadAgreements(v.agreements, agreements.value)
 			agreementsRevision = agreementsRevision + 1
 		}
 		if (statusNoteRevision == reqStatusNoteRev && statusNote.value == reqStatusNote) {
@@ -287,6 +319,10 @@
 
 	function onSaveAgreements(): void {
 		if (saving.value) return
+		if (!loaded.value) {
+			uni.showToast({ title: '正在加载已有约定，请稍候再保存', icon: 'none' })
+			return
+		}
 		saving.value = true
 		itemsRequestSeq = itemsRequestSeq + 1
 		const reqItemsSeq = itemsRequestSeq

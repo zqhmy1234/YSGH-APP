@@ -1197,3 +1197,9 @@ ShareSheet（须真机验"保存到相册"）。
 - **[P1] 消除历史特征匹配的跨日期拼凑误拦**（`backend/app/infra/_unfinished_hook_guards.py`）：移除 `_matches_prior_features` 中将 `known_dates`（含更正后日期）套到旧摘要/对象上的逻辑，严格按每条历史记录实际保存的 `(summary, target, due_date)` 匹配；同时限制 `_matches_previous_schedule` 仅作为无 `previous_dedupe_keys` 的 C-10 旧行回落，并在首次改写时把旧 `previous_due_dates` 绑定原 `(summary, target)` 迁入历史快照。新增单测及隔离 PostgreSQL 并发回归，验证 `12-09 陪阿姨复查` 更正为 `12-10 陪妈妈做心电图` 后，更正前进入的 `12-10 陪阿姨复查` 与 `12-09 陪妈妈做心电图` 独立提醒均保留，而省略日期或旧日期的迟到旧回合仍被拦截。
 - **[P2] 防止加载或保存迟到响应覆盖请求期间的新草稿**（`client/pages/commitments/commitments.uvue`）：为 `agreements` 与 `statusNote` 引入修订号（`agreementsRevision`/`statusNoteRevision`，含 `@input="onStatusNoteInput"`）及请求起始快照比对，并引入 `itemsRequestSeq`/`appliedItemsSeq` 保护事项列表顺序；`reload()` 与 `onSaveAgreements()` 改用 `applyViewIfUnchanged`，仅在对应字段自请求发起后未被继续编辑时回填表单。
 - 验证：隔离临时 PostgreSQL 上 `alembic upgrade head`、`alembic check` 零漂移，后端定向回归 **102 项全过**；离线 Agent 33 项（非 LangChain）与 `ruff check` 0 错；`commitments.uvue` 竞态保护静态核验通过。
+
+## 2026-12-06 · C-09 第三轮复审返修（1 P1 + 1 P2）
+
+- **[P1] 首次加载期间新增约定保存不再删除已有约定**（`client/pages/commitments/commitments.uvue`）：新增 `loaded` 标志，首次 `GET` 成功返回前禁用保存按钮并在 `onSaveAgreements()` 中直接拦回（避免发出仅含本地新增项的 `PUT`）；首次 `GET` 成功返回时，若加载期间用户已新增约定草稿，经 `mergePreloadAgreements(v.agreements, agreements.value)` 将草稿合并至服务端已有约定之后（去重且上限 12 条），既保留已有约定又不丢草稿；首次加载完成后继续保持用户主动删改的权威与迟到响应保护。
+- **[P2] 兼容初版 C-09 混合旧格式历史中的改期日期**（`backend/app/infra/_unfinished_hook_guards.py`）：对仅有非 `v1|` 旧去重键的历史行，按未覆盖的 `previous_due_dates`（严格排除当前更正后 `row.due_date`）与旧键特征匹配，同时在 `_legacy_key_parts` 中剥离被旧键排序打散的对象字以保证无日期/措辞变化同样可命中；再次更正该行时自动把未覆盖旧日期固化为 `v1|` 快照。在 `backend/tests/chat/test_context_commitment_state.py` 新增隔离 PostgreSQL 回归覆盖 12-08→12-09 改期再更正为 12-10 另一事项的混合格式（拦截 12-08/12-09/无日期旧回合，保留 12-10 与 12-08 独立预约，以及二次更正后继续拦截 12-08）。
+- 验证：隔离临时 PostgreSQL 上 `alembic upgrade head`、`alembic check` 零漂移，后端定向回归 **103 项全过**；离线 Agent 33 项、`ruff check` 0 错及客户端加载/合并守卫静态核验均通过。
