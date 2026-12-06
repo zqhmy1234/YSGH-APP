@@ -233,12 +233,13 @@ def _recent_history_seed(
       · 按时间正序划轮：每条 `user` 开启新一轮，紧随其后的首条 `assistant` 归属该轮；
         无前置可见 `user` 的独立助手消息（如触发消息被 hidden 的主动关怀回复）各自独立成组，
         避免多条关怀回复合并为一组而绕过 6,000 字上限；
-      · 从最新往回按完整轮次装入 6,000 字预算；遇到超预算的用户轮（如用户纠正后跟超长助手回复，
+      · 先从最新往回按完整用户轮次装入 6,000 字预算；遇到超预算的用户轮（如用户纠正后跟超长助手回复，
         无论它是最末轮还是其后又多聊了若干短轮），只要该轮用户原文能放进剩余预算（或是最新单轮），
         优先逐字保住用户原话/纠正，仅丢弃该轮超长助手回复；
+      · 独立助手消息从最新往回使用剩余预算，无用户轮时独立使用全部预算；
       · 仅在判空时用 `strip()`，保留原文首行缩进与末尾换行；
-      · 严格区分两类省略计数：`earlier_omitted`（早于保留窗口首条消息的省略条数）与
-        `in_turn_omitted`（已保留轮次内为保住用户原文而未载入的超长助手回复条数），
+      · 严格区分两类省略计数：`earlier_omitted`（早于首条保留消息，若未保留历史则计全部）与
+        `in_turn_omitted`（在首条保留消息之后因预算未载入的助手回复），
         两者之和恒等于 `total_visible - len(history)`。
 
     `exclude_id` 是本轮刚落库的那条用户消息——它会被当前请求单独送进去，
@@ -287,51 +288,47 @@ def _recent_history_seed(
         while len(turns) > 1 and turns[0][0]["role"] != "user":
             turns.pop(0)
 
-    selected_entries: list[tuple[int, list[dict[str, str]]]] = []
+    selected_turns: dict[int, list[dict[str, str]]] = {}
     used = 0
+    first_eligible = 0
 
     for idx in range(len(turns) - 1, -1, -1):
         turn = turns[idx]
+        user_item = turn[0]
+        if user_item["role"] != "user":
+            continue
         turn_chars = sum(len(item["content"]) for item in turn)
         if used + turn_chars <= _SEED_HISTORY_MAX_CHARS:
-            selected_entries.append((idx, turn))
+            selected_turns[idx] = turn
             used += turn_chars
             continue
 
-        user_items = [item for item in turn if item["role"] == "user"]
-        if user_items:
-            user_chars = sum(len(item["content"]) for item in user_items)
-            if used + user_chars <= _SEED_HISTORY_MAX_CHARS or not selected_entries:
-                # 整轮超预算但用户原话/纠正可放进剩余预算（或最新单轮自身超预算）：
-                # 优先逐字保留该轮用户消息/纠正，丢弃超预算助手长回复。
-                selected_entries.append((idx, user_items))
-                used += user_chars
-                if used >= _SEED_HISTORY_MAX_CHARS:
-                    break
-                continue
+        user_chars = len(user_item["content"])
+        if used + user_chars > _SEED_HISTORY_MAX_CHARS and selected_turns:
+            first_eligible = idx + 1
             break
+        # 最新用户原文完整保留，即使其自身超过预算。
+        selected_turns[idx] = [user_item]
+        used += user_chars
 
-        # 独立助手消息（如触发消息被隐藏的主动关怀回复）：
-        # 单条自身就超过 6,000 字上限时跳过并继续向前选择，绝不挤掉更早的用户纠正或可装入轮次；
-        # 若单条未超限只是撞上剩余预算墙，则在此截断。
+    # 只在可保留的用户窗口内补独立助手消息，避免越过已省略的用户轮。
+    for idx in range(len(turns) - 1, first_eligible - 1, -1):
+        turn = turns[idx]
+        if turn[0]["role"] == "user":
+            continue
+        turn_chars = len(turn[0]["content"])
         if turn_chars > _SEED_HISTORY_MAX_CHARS:
             continue
-        break
+        if used + turn_chars > _SEED_HISTORY_MAX_CHARS:
+            break
+        selected_turns[idx] = turn
+        used += turn_chars
 
-    selected_entries.reverse()
-    selected: list[dict[str, str]] = []
-    for _, items in selected_entries:
-        selected.extend(items)
-
+    selected = [item for idx in sorted(selected_turns) for item in selected_turns[idx]]
     window_dropped_before = max(0, total_visible - sum(len(t) for t in turns))
-    if selected_entries:
-        earliest_selected_idx = selected_entries[0][0]
-        earlier_turns_dropped = sum(len(turns[j]) for j in range(earliest_selected_idx))
-        earlier_omitted = window_dropped_before + earlier_turns_dropped
-        in_turn_omitted = max(0, total_visible - len(selected) - earlier_omitted)
-    else:
-        earlier_omitted = window_dropped_before
-        in_turn_omitted = max(0, total_visible - earlier_omitted)
+    earliest_selected_idx = min(selected_turns, default=len(turns))
+    earlier_omitted = window_dropped_before + sum(len(turn) for turn in turns[:earliest_selected_idx])
+    in_turn_omitted = max(0, total_visible - len(selected) - earlier_omitted)
     return selected, earlier_omitted, in_turn_omitted
 
 

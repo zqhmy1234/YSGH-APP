@@ -309,7 +309,7 @@ def test_synthetic_three_layer_outbound_payload_projection_and_budget_tiers():
         omitted_history_messages=0,
         in_turn_omitted_history_messages=1,
     )
-    assert "【历史省略】历史对话中有 1 条超长助手回复未载入。" in in_turn_only_prompt
+    assert "【历史省略】历史对话中有 1 条助手回复因预算限制未载入。" in in_turn_only_prompt
     assert "更早的" not in in_turn_only_prompt
     assert "已保留对应用户原话" not in in_turn_only_prompt
 
@@ -319,7 +319,7 @@ def test_synthetic_three_layer_outbound_payload_projection_and_budget_tiers():
         in_turn_omitted_history_messages=2,
     )
     assert (
-        "【历史省略】更早的 5 条对话消息已省略，且另有 2 条超长助手回复未载入。"
+        "【历史省略】更早的 5 条对话消息已省略，且另有 2 条助手回复因预算限制未载入。"
         in both_omitted_prompt
     )
     assert "已保留对应用户原话" not in both_omitted_prompt
@@ -513,7 +513,7 @@ def test_agent_history_seed_preserves_whitespace_and_drops_truncated_orphan_assi
     """P2 回归：Agent 冷启动 _history_seed 必须保留首行缩进和末尾换行，且截断超 40 条时不留孤立助手消息。"""
     import importlib
     import sys
-    from types import ModuleType
+    from types import ModuleType, SimpleNamespace
 
     from yishu.context import new_context, request_context
 
@@ -559,10 +559,11 @@ def test_agent_history_seed_preserves_whitespace_and_drops_truncated_orphan_assi
         )
         request_context.set(ctx)
         try:
-            seeded = output_validator._history_seed()
+            seeded, omitted_without_seed = output_validator._history_seed()
         finally:
             request_context.set(None)
 
+        assert omitted_without_seed == 0
         assert [m.content for m in seeded] == [indented_u, indented_a]
         assert seeded[0].response_metadata.get("history_window_omitted") == 3
         assert seeded[0].response_metadata.get("history_in_turn_omitted") is None
@@ -583,13 +584,28 @@ def test_agent_history_seed_preserves_whitespace_and_drops_truncated_orphan_assi
         )
         request_context.set(ctx2)
         try:
-            seeded2 = output_validator._history_seed()
+            seeded2, omitted_without_seed = output_validator._history_seed()
         finally:
             request_context.set(None)
 
+        assert omitted_without_seed == 0
         assert len(seeded2) == 39
         assert seeded2[0].content == "u2"
         assert seeded2[0].response_metadata.get("history_window_omitted") == 2 + 3 + 1
+
+        # 后端在历史全省略时只发送计数。只有空 checkpoint 才接收该计数。
+        ctx3 = new_context(method="test", history_omitted=2, history_in_turn_omitted=3)
+        token = request_context.set(ctx3)
+        try:
+            for prior_messages in ([], seeded):
+                graph = SimpleNamespace(get_state=lambda _cfg: SimpleNamespace(values={"messages": prior_messages}))
+                [current] = output_validator._input_messages(graph, {}, "这次的问题", response_metadata={"test": 1})
+                assert current.content == "这次的问题"
+                assert current.response_metadata == (
+                    {"test": 1} if prior_messages else {"test": 1, "history_window_omitted": 5}
+                )
+        finally:
+            request_context.reset(token)
     finally:
         if stubbed:
             sys.modules.pop("utils.output_validator", None)

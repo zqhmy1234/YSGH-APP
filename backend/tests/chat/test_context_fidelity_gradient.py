@@ -21,6 +21,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from app.api.chat_helpers import (
     _SEED_HISTORY_MAX_CHARS,
     _recent_history_seed,
@@ -298,7 +299,8 @@ def test_seed_history_selects_complete_turns_and_preserves_user_correction_when_
         db.close()
 
 
-def test_seed_history_caps_assistant_only_proactive_care_replies_at_budget(auth_headers):
+@pytest.mark.parametrize("reply_size", [2500, 6200])
+def test_seed_history_caps_assistant_only_proactive_care_replies_at_budget(auth_headers, reply_size):
     """P2 回归：只有主动关怀回复（触发用户记录均隐藏）时，仍须受 6,000 字预算上限约束并计入省略。"""
     user_id, _ = auth_headers("c13carecap")
     conv_id = str(uuid.uuid4())
@@ -306,10 +308,9 @@ def test_seed_history_caps_assistant_only_proactive_care_replies_at_budget(auth_
 
     db = SessionLocal()
     try:
-        care1 = "关怀1：" + ("暖" * 2496)
-        care2 = "关怀2：" + ("安" * 2496)
-        care3 = "关怀3：" + ("稳" * 2496)
-        assert len(care1) == len(care2) == len(care3) == 2500
+        care1 = "暖" * reply_size
+        care2 = "安" * reply_size
+        care3 = "稳" * reply_size
         rows = [
             ChatMessage(
                 user_id=user_id,
@@ -379,19 +380,23 @@ def test_seed_history_caps_assistant_only_proactive_care_replies_at_budget(auth_
         history, earlier_omitted, in_turn_omitted = _recent_history_seed(
             db, user_id, conv_id, exclude_id=str(current_turn.id)
         )
-        assert sum(len(item["content"]) for item in history) == 5000 <= _SEED_HISTORY_MAX_CHARS
-        assert history == [
-            {"role": "assistant", "content": care2},
-            {"role": "assistant", "content": care3},
-        ]
-        assert earlier_omitted == 1
+        expected = []
+        if reply_size == 2500:
+            expected = [
+                {"role": "assistant", "content": care2},
+                {"role": "assistant", "content": care3},
+            ]
+        assert sum(len(item["content"]) for item in history) <= _SEED_HISTORY_MAX_CHARS
+        assert history == expected
+        assert earlier_omitted == 3 - len(expected)
         assert in_turn_omitted == 0
     finally:
         db.close()
 
 
-def test_seed_history_skips_oversized_proactive_care_reply_to_preserve_user_correction(auth_headers):
-    """P1 复审回归：用户纠正后紧跟单条 6,200 字隐藏触发主动关怀回复时，必须跳过超限关怀回复并保留用户纠正。"""
+@pytest.mark.parametrize("care_sizes", [(6200,), (6000,), (3000, 3000), (120,)])
+def test_seed_history_prioritizes_user_correction_over_proactive_care(auth_headers, care_sizes):
+    """独立关怀回复只使用用户轮选完后的剩余预算。"""
     user_id, _ = auth_headers("c13carep1")
     conv_id = str(uuid.uuid4())
     base_ts = datetime(2026, 12, 2, 11, 0, tzinfo=UTC)
@@ -400,8 +405,6 @@ def test_seed_history_skips_oversized_proactive_care_reply_to_preserve_user_corr
     try:
         user_correction = "最后一次更正：下周体检改到周五上午九点。"
         normal_reply = "收到，已按周五上午九点记着。"
-        oversized_care = "关怀超长：" + ("暖" * 6195)
-        assert len(oversized_care) == 6200
         rows = [
             ChatMessage(
                 user_id=user_id,
@@ -428,22 +431,26 @@ def test_seed_history_skips_oversized_proactive_care_reply_to_preserve_user_corr
                 hidden=True,
                 created_at=base_ts + timedelta(minutes=2),
             ),
+        ]
+        care_replies = [chr(ord("暖") + i) * size for i, size in enumerate(care_sizes)]
+        rows.extend(
             ChatMessage(
                 user_id=user_id,
                 conversation_id=conv_id,
                 role="assistant",
-                content=oversized_care,
+                content=reply,
                 kind="plain",
-                created_at=base_ts + timedelta(minutes=3),
-            ),
-        ]
+                created_at=base_ts + timedelta(minutes=3 + i),
+            )
+            for i, reply in enumerate(care_replies)
+        )
         current_turn = ChatMessage(
             user_id=user_id,
             conversation_id=conv_id,
             role="user",
             content="我体检到底是周几？",
             kind="bubble",
-            created_at=base_ts + timedelta(minutes=4),
+            created_at=base_ts + timedelta(minutes=3 + len(care_replies)),
         )
         rows.append(current_turn)
         db.add_all(rows)
@@ -454,14 +461,15 @@ def test_seed_history_skips_oversized_proactive_care_reply_to_preserve_user_corr
             db, user_id, conv_id, exclude_id=str(current_turn.id)
         )
         assert sum(len(item["content"]) for item in history) <= _SEED_HISTORY_MAX_CHARS
-        assert history == [
+        expected = [
             {"role": "user", "content": user_correction},
             {"role": "assistant", "content": normal_reply},
         ]
-        assert not any(item["content"] == oversized_care for item in history)
+        if care_sizes in ((3000, 3000), (120,)):
+            expected.append({"role": "assistant", "content": care_replies[-1]})
+        assert history == expected
         assert earlier_omitted == 0
-        assert in_turn_omitted == 1
-        assert len(history) + earlier_omitted + in_turn_omitted == 3
+        assert in_turn_omitted == 2 + len(care_replies) - len(history)
     finally:
         db.close()
 

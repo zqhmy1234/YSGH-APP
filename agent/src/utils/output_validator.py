@@ -608,8 +608,8 @@ def _salvage_partial_reply(agent, config) -> tuple[str, list] | tuple[None, None
     return None, None
 
 
-def _history_seed() -> list:
-    """从本轮上下文取 backend 传来的历史，转成 LangChain 消息（仅文本）。
+def _history_seed() -> tuple[list[AnyMessage], int]:
+    """返回播种消息，以及没有消息可播种时早于本轮的省略数。
 
     为什么需要它：模型看到的历史主要在 checkpointer 里。checkpoint 一丢
     （首轮 agent 挂了、DB 抖动降级、运维清理），界面上的历史还在，
@@ -625,9 +625,9 @@ def _history_seed() -> list:
         raw_omitted = extra.get("history_omitted", 0)
         raw_in_turn_omitted = extra.get("history_in_turn_omitted", 0)
     except Exception:  # noqa: BLE001 —— 取不到历史不能影响主流程
-        return []
+        return [], 0
     if not isinstance(raw, list):
-        return []
+        raw = []
     from langchain_core.messages import AIMessage, HumanMessage
 
     omitted = (
@@ -653,7 +653,7 @@ def _history_seed() -> list:
             sliced = sliced[1:]
             dropped += 1
     omitted += dropped
-    out: list = []
+    out: list[AnyMessage] = []
     for item in sliced:  # 最多 40 条，再长就交给压缩那套处理
         if not isinstance(item, dict):
             continue
@@ -676,7 +676,7 @@ def _history_seed() -> list:
             if getattr(last, "type", "") == "ai"
             else HumanMessage(content=last.content, response_metadata=last_meta)
         )
-    return out
+    return out, 0 if out else omitted + in_turn_omitted
 
 
 def _input_messages(
@@ -694,8 +694,8 @@ def _input_messages(
     from langchain_core.messages import HumanMessage
 
     msg = HumanMessage(content=input_content, response_metadata=dict(response_metadata or {}))
-    seed = _history_seed()
-    if not seed:
+    seed, omitted_without_seed = _history_seed()
+    if not seed and not omitted_without_seed:
         return [msg]
     try:
         state = current_agent.get_state(config)
@@ -703,6 +703,9 @@ def _input_messages(
     except Exception:  # noqa: BLE001 —— 读不到状态就不播种，宁可不补也不重复
         return [msg]
     if existing:
+        return [msg]
+    if omitted_without_seed:
+        msg.response_metadata["history_window_omitted"] = omitted_without_seed
         return [msg]
     from yishu.observability import log_event
 

@@ -366,9 +366,9 @@ class ChatRequest(BaseModel):
     # 2026-12-01：业务表里的历史（backend 传，旧调用方不发即为空）。
     # 只在**图状态为空**时用它做种子——checkpoint 丢了也不至于失忆。
     history: list[dict] | None = Field(None, description="本轮之前的历史消息 [{role, content}]，仅用于图状态为空时播种")
-    history_omitted: int = Field(0, ge=0, description="业务表播种时早于保留窗口的省略消息条数")
+    history_omitted: int = Field(0, ge=0, description="早于首条保留消息的省略条数，无历史保留时为全部省略条数")
     history_in_turn_omitted: int = Field(
-        0, ge=0, description="业务表播种时为保住用户原文而在保留轮次内未载入的超长助手回复条数"
+        0, ge=0, description="业务表播种时首条保留消息之后因预算未载入的助手回复条数"
     )
 
 

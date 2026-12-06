@@ -95,9 +95,25 @@ def test_seeded_history_omitted_count_flows_into_outbound_system_notice(monkeypa
         request_context.set(None)
 
     assert len(sent) == 1
-    assert "【历史省略】历史对话中有 1 条超长助手回复未载入。" in sent[0][0]["content"]
+    assert "【历史省略】历史对话中有 1 条助手回复因预算限制未载入。" in sent[0][0]["content"]
     assert "更早的" not in sent[0][0]["content"]
     assert "已保留对应用户原话" not in sent[0][0]["content"]
+
+    # 历史全部裁掉时，省略计数随本轮消息进入空 checkpoint，下一轮从 checkpoint 读取。
+    sent.clear()
+    cfg_empty = {"configurable": {"thread_id": "u-c13:conv-seed-empty"}}
+    for omitted, query in [(3, "之前聊了什么？"), (5, "还能确认吗？")]:
+        ctx_empty = new_context(method="chat", user_id="u-c13", history_omitted=omitted)
+        token = request_context.set(ctx_empty)
+        try:
+            messages = _input_messages(graph, cfg_empty, query)
+            assert [message.content for message in messages] == [query]
+            graph.invoke({"messages": messages}, cfg_empty)
+        finally:
+            request_context.reset(token)
+
+    assert len(sent) == 2
+    assert all(wire[0]["content"].count("【历史省略】更早的 3 条对话消息已省略") == 1 for wire in sent)
 
     # P2 复审回归：携带 history_in_turn_omitted 的消息随窗口滑出后，计入 earlier omitted 且不再残留轮内省略
     monkeypatch.setattr(agent_core, "MAX_MESSAGES", 2)
