@@ -756,14 +756,14 @@ class PromptAssembler:
 
     @staticmethod
     def _render_history_notice(ctx: PromptContext) -> str:
-        """Render history-omission notice without mislabeling in-turn omitted replies as earlier messages."""
+        """Render verifiable history-omission facts without mislabeling timing or retention."""
         earlier = max(0, int(ctx.omitted_history_messages or 0))
         in_turn = max(0, int(ctx.in_turn_omitted_history_messages or 0))
         if earlier and in_turn:
             return (
                 f"【历史省略】更早的 {earlier} 条对话消息已省略，"
-                f"且近期轮次中另有 {in_turn} 条超长助手回复未载入（已保留对应用户原话）。"
-                "需要时查询可用记录，仍无法确认时说明当前只能看到近期部分内容。"
+                f"且另有 {in_turn} 条超长助手回复未载入。"
+                "需要时查询可用记录，仍无法确认时说明当前只能看到部分历史内容。"
             )
         if earlier:
             return (
@@ -772,8 +772,8 @@ class PromptAssembler:
             )
         if in_turn:
             return (
-                f"【历史省略】近期轮次中有 {in_turn} 条超长助手回复未载入（已保留对应用户原话）。"
-                "需要时查询可用记录，仍无法确认时说明当前未看到完整历史回复。"
+                f"【历史省略】历史对话中有 {in_turn} 条超长助手回复未载入。"
+                "需要时查询可用记录，仍无法确认时说明当前未看到完整历史。"
             )
         return ""
 

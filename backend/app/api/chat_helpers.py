@@ -287,48 +287,51 @@ def _recent_history_seed(
         while len(turns) > 1 and turns[0][0]["role"] != "user":
             turns.pop(0)
 
-    selected_turns_newest_first: list[list[dict[str, str]]] = []
+    selected_entries: list[tuple[int, list[dict[str, str]]]] = []
     used = 0
-    in_turn_omitted = 0
-    stopped_before_idx = -1
 
     for idx in range(len(turns) - 1, -1, -1):
         turn = turns[idx]
         turn_chars = sum(len(item["content"]) for item in turn)
         if used + turn_chars <= _SEED_HISTORY_MAX_CHARS:
-            selected_turns_newest_first.append(turn)
+            selected_entries.append((idx, turn))
             used += turn_chars
             continue
 
         user_items = [item for item in turn if item["role"] == "user"]
         if user_items:
             user_chars = sum(len(item["content"]) for item in user_items)
-            if used + user_chars <= _SEED_HISTORY_MAX_CHARS or not selected_turns_newest_first:
+            if used + user_chars <= _SEED_HISTORY_MAX_CHARS or not selected_entries:
                 # 整轮超预算但用户原话/纠正可放进剩余预算（或最新单轮自身超预算）：
-                # 优先逐字保留该轮用户消息/纠正，丢弃超预算助手长回复并记入 in_turn_omitted。
-                selected_turns_newest_first.append(user_items)
+                # 优先逐字保留该轮用户消息/纠正，丢弃超预算助手长回复。
+                selected_entries.append((idx, user_items))
                 used += user_chars
-                in_turn_omitted += len(turn) - len(user_items)
                 if used >= _SEED_HISTORY_MAX_CHARS:
-                    stopped_before_idx = idx - 1
                     break
                 continue
-        elif not selected_turns_newest_first:
-            # 极端兜底：无任何可见用户消息且最新单条助手消息本身超过 6,000 字。
-            selected_turns_newest_first.append(turn)
-            stopped_before_idx = idx - 1
             break
 
-        stopped_before_idx = idx
+        # 独立助手消息（如触发消息被隐藏的主动关怀回复）：
+        # 单条自身就超过 6,000 字上限时跳过并继续向前选择，绝不挤掉更早的用户纠正或可装入轮次；
+        # 若单条未超限只是撞上剩余预算墙，则在此截断。
+        if turn_chars > _SEED_HISTORY_MAX_CHARS:
+            continue
         break
 
+    selected_entries.reverse()
     selected: list[dict[str, str]] = []
-    for turn in reversed(selected_turns_newest_first):
-        selected.extend(turn)
+    for _, items in selected_entries:
+        selected.extend(items)
 
     window_dropped_before = max(0, total_visible - sum(len(t) for t in turns))
-    earlier_turns_dropped = sum(len(turns[j]) for j in range(stopped_before_idx + 1)) if stopped_before_idx >= 0 else 0
-    earlier_omitted = window_dropped_before + earlier_turns_dropped
+    if selected_entries:
+        earliest_selected_idx = selected_entries[0][0]
+        earlier_turns_dropped = sum(len(turns[j]) for j in range(earliest_selected_idx))
+        earlier_omitted = window_dropped_before + earlier_turns_dropped
+        in_turn_omitted = max(0, total_visible - len(selected) - earlier_omitted)
+    else:
+        earlier_omitted = window_dropped_before
+        in_turn_omitted = max(0, total_visible - earlier_omitted)
     return selected, earlier_omitted, in_turn_omitted
 
 

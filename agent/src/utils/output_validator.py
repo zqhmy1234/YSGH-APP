@@ -662,16 +662,19 @@ def _history_seed() -> list:
         if not text.strip():
             continue
         role = str(item.get("role") or "").strip()
-        meta: dict[str, int] = {}
-        if not out:
-            if omitted > 0:
-                meta["history_window_omitted"] = omitted
-            if in_turn_omitted > 0:
-                meta["history_in_turn_omitted"] = in_turn_omitted
+        meta: dict[str, int] = {"history_window_omitted": omitted} if (not out and omitted > 0) else {}
         out.append(
             AIMessage(content=text, response_metadata=meta)
             if role == "assistant"
             else HumanMessage(content=text, response_metadata=meta)
+        )
+    if out and in_turn_omitted > 0:
+        last = out[-1]
+        last_meta = {**getattr(last, "response_metadata", {}), "history_in_turn_omitted": in_turn_omitted}
+        out[-1] = (
+            AIMessage(content=last.content, response_metadata=last_meta)
+            if getattr(last, "type", "") == "ai"
+            else HumanMessage(content=last.content, response_metadata=last_meta)
         )
     return out
 

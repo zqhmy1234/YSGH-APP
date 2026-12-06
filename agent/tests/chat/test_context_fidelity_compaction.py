@@ -95,8 +95,20 @@ def test_seeded_history_omitted_count_flows_into_outbound_system_notice(monkeypa
         request_context.set(None)
 
     assert len(sent) == 1
-    assert "【历史省略】近期轮次中有 1 条超长助手回复未载入（已保留对应用户原话）" in sent[0][0]["content"]
+    assert "【历史省略】历史对话中有 1 条超长助手回复未载入。" in sent[0][0]["content"]
     assert "更早的" not in sent[0][0]["content"]
+    assert "已保留对应用户原话" not in sent[0][0]["content"]
+
+    # P2 复审回归：携带 history_in_turn_omitted 的消息随窗口滑出后，计入 earlier omitted 且不再残留轮内省略
+    monkeypatch.setattr(agent_core, "MAX_MESSAGES", 2)
+    seeded_old = [
+        HumanMessage(content="被滑出的用户纠正", response_metadata={"history_in_turn_omitted": 1}),
+        HumanMessage(content="较新消息1"),
+    ]
+    retained = agent_core._windowed_messages(seeded_old, [AIMessage(content="较新消息2")])
+    assert len(retained) == 2
+    assert agent_core._history_in_turn_omitted(retained) == 0
+    assert agent_core._history_omitted(retained) == 2  # 1 条被滑出的消息 + 1 条其携带的轮内省略回复
 
 
 def test_compaction_preserves_near_field_and_removes_closed_item_from_summary(monkeypatch):

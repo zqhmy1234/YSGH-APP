@@ -86,21 +86,29 @@ def _history_omitted(messages: list[AnyMessage]) -> int:
 
 
 def _history_in_turn_omitted(messages: list[AnyMessage]) -> int:
-    return messages[0].response_metadata.get(_HISTORY_IN_TURN_OMITTED, 0) if messages else 0
+    total = 0
+    for message in messages or ():
+        value = (getattr(message, "response_metadata", None) or {}).get(_HISTORY_IN_TURN_OMITTED, 0)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            total += value
+    return total
 
 
 def _windowed_messages(old, new):
-    """裁剪历史，把累计省略量保存在新窗口首条消息的 checkpoint 元数据中。"""
+    """裁剪历史，把累计省略量保存在新窗口首条消息的 checkpoint 元数据中。
+
+    `history_in_turn_omitted` 随所附消息生命周期维护，不复制到新窗口首条消息：
+    当所附消息随 `MAX_MESSAGES` 滑出窗口时，其对应的轮内省略条数一并归入 `omitted`
+    （此时已确定早于当前窗口），避免移出窗口后仍残留陈旧的轮内省略计数。
+    """
     global _TRUNC_LOGGED_AT  # noqa: PLW0603 - existing process-wide log rate limit
     merged = add_messages(old, new)
     omitted = _history_omitted(old) if old else _history_omitted(merged)
-    in_turn_omitted = _history_in_turn_omitted(old) if old else _history_in_turn_omitted(merged)
-    if (omitted or in_turn_omitted) and any(
+    if omitted and any(
         isinstance(message, RemoveMessage) and message.id == REMOVE_ALL_MESSAGES
         for message in convert_to_messages(new if isinstance(new, list) else [new])
     ):
         omitted = 0
-        in_turn_omitted = 0
     dropped = max(len(merged) - MAX_MESSAGES, 0)
     if dropped and isinstance(merged[dropped], ToolMessage):
         end = dropped
@@ -113,21 +121,12 @@ def _windowed_messages(old, new):
         else:
             dropped = end
 
+    evicted_in_turn = _history_in_turn_omitted(merged[:dropped]) if dropped else 0
     retained = merged[dropped:] if dropped else merged
-    omitted += dropped
-    if retained and (
-        _history_omitted(retained) != omitted or _history_in_turn_omitted(retained) != in_turn_omitted
-    ):
+    omitted += dropped + evicted_in_turn
+    if retained and _history_omitted(retained) != omitted:
         first = retained[0]
-        metadata = dict(first.response_metadata)
-        if omitted:
-            metadata[_HISTORY_OMITTED] = omitted
-        else:
-            metadata.pop(_HISTORY_OMITTED, None)
-        if in_turn_omitted:
-            metadata[_HISTORY_IN_TURN_OMITTED] = in_turn_omitted
-        else:
-            metadata.pop(_HISTORY_IN_TURN_OMITTED, None)
+        metadata = {**first.response_metadata, _HISTORY_OMITTED: omitted}
         retained[0] = first.model_copy(update={"response_metadata": metadata})
 
     now = time.monotonic()

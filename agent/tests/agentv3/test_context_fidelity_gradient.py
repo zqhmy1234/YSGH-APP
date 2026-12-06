@@ -112,6 +112,8 @@ def test_three_layer_declarative_spec_and_source_wiring():
 
     agent_src = (AGENT_SRC / "agents" / "agent.py").read_text(encoding="utf-8")
     assert "_history_omitted(old) if old else _history_omitted(merged)" in agent_src
+    assert "evicted_in_turn = _history_in_turn_omitted(merged[:dropped]) if dropped else 0" in agent_src
+    assert "omitted += dropped + evicted_in_turn" in agent_src
 
     validator_src = (AGENT_SRC / "utils" / "output_validator.py").read_text(encoding="utf-8")
     assert 'text = raw_content if isinstance(raw_content, str) else str(raw_content or "")' in validator_src
@@ -301,14 +303,15 @@ def test_synthetic_three_layer_outbound_payload_projection_and_budget_tiers():
     assert "【历史省略】更早的 12 条对话消息已省略" in system_prompt
     assert "超长助手回复" not in system_prompt
 
-    # P2 复审回归：仅有轮内超长助手回复被省略时，不得误报成「更早的 N 条对话消息已省略」
+    # P2 复审回归：仅有超长助手回复未载入时，只陈述可确认事实，不得误说「更早的」或过度承诺「原话已保留」
     in_turn_only_prompt = PromptAssembler().assemble(
         "静态基座：忆述陪伴助手。",
         omitted_history_messages=0,
         in_turn_omitted_history_messages=1,
     )
-    assert "【历史省略】近期轮次中有 1 条超长助手回复未载入（已保留对应用户原话）" in in_turn_only_prompt
+    assert "【历史省略】历史对话中有 1 条超长助手回复未载入。" in in_turn_only_prompt
     assert "更早的" not in in_turn_only_prompt
+    assert "已保留对应用户原话" not in in_turn_only_prompt
 
     both_omitted_prompt = PromptAssembler().assemble(
         "静态基座：忆述陪伴助手。",
@@ -316,9 +319,10 @@ def test_synthetic_three_layer_outbound_payload_projection_and_budget_tiers():
         in_turn_omitted_history_messages=2,
     )
     assert (
-        "【历史省略】更早的 5 条对话消息已省略，且近期轮次中另有 2 条超长助手回复未载入（已保留对应用户原话）"
+        "【历史省略】更早的 5 条对话消息已省略，且另有 2 条超长助手回复未载入。"
         in both_omitted_prompt
     )
+    assert "已保留对应用户原话" not in both_omitted_prompt
 
     # 2) 中期滚动结构化摘要（五键 JSON，<=1200 字，含最新纠正和否定决策，已关闭的复查不在未完成里）
     mid_summary_obj = {
@@ -561,7 +565,8 @@ def test_agent_history_seed_preserves_whitespace_and_drops_truncated_orphan_assi
 
         assert [m.content for m in seeded] == [indented_u, indented_a]
         assert seeded[0].response_metadata.get("history_window_omitted") == 3
-        assert seeded[0].response_metadata.get("history_in_turn_omitted") == 1
+        assert seeded[0].response_metadata.get("history_in_turn_omitted") is None
+        assert seeded[-1].response_metadata.get("history_in_turn_omitted") == 1
 
         # 2) 超 40 条切片若切在助手消息处，丢弃窗头孤立助手回复并计入 omitted
         long_history: list[dict[str, str]] = []

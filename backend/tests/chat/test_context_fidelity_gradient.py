@@ -390,6 +390,82 @@ def test_seed_history_caps_assistant_only_proactive_care_replies_at_budget(auth_
         db.close()
 
 
+def test_seed_history_skips_oversized_proactive_care_reply_to_preserve_user_correction(auth_headers):
+    """P1 复审回归：用户纠正后紧跟单条 6,200 字隐藏触发主动关怀回复时，必须跳过超限关怀回复并保留用户纠正。"""
+    user_id, _ = auth_headers("c13carep1")
+    conv_id = str(uuid.uuid4())
+    base_ts = datetime(2026, 12, 2, 11, 0, tzinfo=UTC)
+
+    db = SessionLocal()
+    try:
+        user_correction = "最后一次更正：下周体检改到周五上午九点。"
+        normal_reply = "收到，已按周五上午九点记着。"
+        oversized_care = "关怀超长：" + ("暖" * 6195)
+        assert len(oversized_care) == 6200
+        rows = [
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conv_id,
+                role="user",
+                content=user_correction,
+                kind="bubble",
+                created_at=base_ts,
+            ),
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conv_id,
+                role="assistant",
+                content=normal_reply,
+                kind="bubble",
+                created_at=base_ts + timedelta(minutes=1),
+            ),
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conv_id,
+                role="user",
+                content="隐藏主动关怀触发",
+                kind="user",
+                hidden=True,
+                created_at=base_ts + timedelta(minutes=2),
+            ),
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conv_id,
+                role="assistant",
+                content=oversized_care,
+                kind="plain",
+                created_at=base_ts + timedelta(minutes=3),
+            ),
+        ]
+        current_turn = ChatMessage(
+            user_id=user_id,
+            conversation_id=conv_id,
+            role="user",
+            content="我体检到底是周几？",
+            kind="bubble",
+            created_at=base_ts + timedelta(minutes=4),
+        )
+        rows.append(current_turn)
+        db.add_all(rows)
+        db.commit()
+        db.refresh(current_turn)
+
+        history, earlier_omitted, in_turn_omitted = _recent_history_seed(
+            db, user_id, conv_id, exclude_id=str(current_turn.id)
+        )
+        assert sum(len(item["content"]) for item in history) <= _SEED_HISTORY_MAX_CHARS
+        assert history == [
+            {"role": "user", "content": user_correction},
+            {"role": "assistant", "content": normal_reply},
+        ]
+        assert not any(item["content"] == oversized_care for item in history)
+        assert earlier_omitted == 0
+        assert in_turn_omitted == 1
+        assert len(history) + earlier_omitted + in_turn_omitted == 3
+    finally:
+        db.close()
+
+
 def test_seed_history_and_chat_api_preserve_indentation_and_trailing_newlines(
     client, auth_headers, profile_crypto_keys, monkeypatch
 ):
