@@ -634,13 +634,24 @@ def _history_seed() -> list:
         if isinstance(raw_omitted, int) and not isinstance(raw_omitted, bool) and raw_omitted > 0
         else 0
     )
-    omitted += max(0, len(raw) - 40)
+    sliced = raw[-40:]
+    dropped = max(0, len(raw) - len(sliced))
+    if dropped > 0:
+        while (
+            len(sliced) > 1
+            and isinstance(sliced[0], dict)
+            and str(sliced[0].get("role") or "").strip() == "assistant"
+        ):
+            sliced = sliced[1:]
+            dropped += 1
+    omitted += dropped
     out: list = []
-    for item in raw[-40:]:  # 最多 40 条，再长就交给压缩那套处理
+    for item in sliced:  # 最多 40 条，再长就交给压缩那套处理
         if not isinstance(item, dict):
             continue
-        text = str(item.get("content") or "").strip()
-        if not text:
+        raw_content = item.get("content")
+        text = raw_content if isinstance(raw_content, str) else str(raw_content or "")
+        if not text.strip():
             continue
         role = str(item.get("role") or "").strip()
         meta = {"history_window_omitted": omitted} if (not out and omitted > 0) else {}

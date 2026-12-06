@@ -113,6 +113,10 @@ def test_three_layer_declarative_spec_and_source_wiring():
     agent_src = (AGENT_SRC / "agents" / "agent.py").read_text(encoding="utf-8")
     assert "_history_omitted(old) if old else _history_omitted(merged)" in agent_src
 
+    validator_src = (AGENT_SRC / "utils" / "output_validator.py").read_text(encoding="utf-8")
+    assert 'text = raw_content if isinstance(raw_content, str) else str(raw_content or "")' in validator_src
+    assert "if not text.strip():" in validator_src
+
     chat_svc_tree = ast.parse((AGENT_SRC / "chat_service.py").read_text(encoding="utf-8"))
     req_cls = next(n for n in chat_svc_tree.body if isinstance(n, ast.ClassDef) and n.name == "ChatRequest")
     req_fields = {
@@ -157,26 +161,82 @@ def test_long_term_recall_fidelity_classifier_covers_all_three_cases_and_clarify
     assert state_w == "summary_only"
     assert "摘要或卡片" in hint_w and "细节可能不准" in hint_w and "不要把摘要当原话" in hint_w
 
-    # 3a) 来源不可用：后端降级
+    # 3a) 来源不可用：后端整体降级
     state_deg, hint_deg = classify_recall_fidelity(
         status="unavailable", hits=[], summaries=[], gap=["backend_unavailable:timeout"], degraded=True
     )
     assert state_deg == "source_unavailable"
     assert "没有记录" in hint_deg and "不可达" in hint_deg
 
-    # 3b) 来源不可用：通道全部失败无命中
+    # 3a-legacy) 无通道 gap 的后端整体降级同样判为 source_unavailable
+    state_legacy_deg, _ = classify_recall_fidelity(
+        status="degraded", hits=[s_hit], summaries=[], gap=[], degraded=True
+    )
+    assert state_legacy_deg == "source_unavailable"
+
+    # 3b) 来源不可用：通道全部失败无命中（即使 RecallKernel 置 degraded=True）
     state_gap0, hint_gap0 = classify_recall_fidelity(
-        status="partial", hits=[], summaries=[], gap=["channel:dense:RuntimeError", "channel:sparse:ConnectionError"]
+        status="partial",
+        hits=[],
+        summaries=[],
+        gap=["channel:dense:RuntimeError", "channel:sparse:ConnectionError"],
+        degraded=True,
     )
     assert state_gap0 == "source_unavailable"
     assert "没有记录" in hint_gap0
 
-    # 3c) 部分通道失败但有摘要命中
+    # 3c) 部分通道失败但关键词通道返回原文（RecallKernel 实际会设 degraded=True + status=partial + gap 非空）
+    state_gap_s, hint_gap_s = classify_recall_fidelity(
+        status="partial",
+        hits=[s_hit],
+        summaries=[],
+        gap=["channel:dense:RuntimeError", "channel:sparse:ConnectionError"],
+        degraded=True,
+    )
+    assert state_gap_s == "partial_with_gap"
+    assert "通道失败" in hint_gap_s and "原文片段" in hint_gap_s
+
+    # 3d) 部分通道失败但有摘要命中（同样带 degraded=True）
     state_gap_w, hint_gap_w = classify_recall_fidelity(
-        status="partial", hits=[], summaries=[w_hit], gap=["channel:dense:RuntimeError"]
+        status="partial", hits=[], summaries=[w_hit], gap=["channel:dense:RuntimeError"], degraded=True
     )
     assert state_gap_w == "partial_with_gap"
     assert "通道失败" in hint_gap_w and "摘要或卡片" in hint_gap_w
+
+    # 3e) 只命中事件标题的无文案照片（text=None, snippet=""）：不得标成 source_locatable
+    photo_locator = {
+        "cite_as": "S1",
+        "column": "S",
+        "source_kind": "locator",
+        "evidence_id": "photo-303",
+        "entry_id": "photo-303",
+        "content_id": "photo-303",
+        "content_type": "photo",
+        "event_id": "ev-303",
+        "event_title": "大理三日游",
+        "channel": "keyword",
+        "text": None,
+        "snippet": "",
+    }
+    state_loc, hint_loc = classify_recall_fidelity(status="partial", hits=[photo_locator], summaries=[], gap=[])
+    assert state_loc == "locator_only" and state_loc in FIDELITY_STATES
+    assert "定位线索" in hint_loc and "无法据此复述原话" in hint_loc
+
+    # 防御：即使旧调用方误把无正文照片标成 source_kind="original"，也不得判成 source_locatable
+    legacy_empty_original = {**photo_locator, "source_kind": "original"}
+    state_loc2, _ = classify_recall_fidelity(status="grounded", hits=[legacy_empty_original], summaries=[], gap=[])
+    assert state_loc2 == "locator_only"
+
+    # 3f) 通道失败 + 仅命中无文案照片定位线索 → partial_with_gap（带无原文提醒）
+    state_gap_loc, hint_gap_loc = classify_recall_fidelity(
+        status="partial",
+        hits=[photo_locator],
+        summaries=[],
+        gap=["channel:dense:RuntimeError"],
+        degraded=True,
+    )
+    assert state_gap_loc == "partial_with_gap"
+    assert "定位线索" in hint_gap_loc and "无法据此复述原话" in hint_gap_loc
 
     # 4) clarify 优先于 partial（修掉原 memory_tools 死分支）
     state_cl, hint_cl = classify_recall_fidelity(
@@ -189,13 +249,16 @@ def test_long_term_recall_fidelity_classifier_covers_all_three_cases_and_clarify
     state_empty, hint_empty = classify_recall_fidelity(status="empty", hits=[], summaries=[], gap=[])
     assert state_empty == "empty" and "没有匹配记忆" in hint_empty
 
-    # 6) 锚点抽取完整保留 S/W 两列
-    anchors = extract_recall_anchors({"hits": [s_hit], "summaries": [w_hit]})
-    assert len(anchors) == 2
+    # 6) 锚点抽取完整保留 S/W 与 locator 锚点
+    anchors = extract_recall_anchors({"hits": [s_hit, photo_locator], "summaries": [w_hit]})
+    assert len(anchors) == 3
     assert anchors[0]["cite_as"] == "S1"
     assert anchors[0]["evidence_id"] == "msg-101" and anchors[0]["event_id"] == "ev-101"
-    assert anchors[1]["cite_as"] == "W1"
-    assert anchors[1]["source_kind"] == "summary" and anchors[1]["evidence_id"] == "msg-202"
+    assert anchors[1]["source_kind"] == "locator"
+    assert anchors[1]["event_id"] == "ev-303" and anchors[1]["event_title"] == "大理三日游"
+    assert anchors[1]["content_id"] == "photo-303" and anchors[1]["content_type"] == "photo"
+    assert anchors[2]["cite_as"] == "W1"
+    assert anchors[2]["source_kind"] == "summary" and anchors[2]["evidence_id"] == "msg-202"
 
 
 def test_synthetic_three_layer_outbound_payload_projection_and_budget_tiers():
@@ -420,3 +483,86 @@ def test_synthetic_three_layer_outbound_payload_projection_and_budget_tiers():
     retry_wire = _to_wire(system_prompt, retry_msgs)
     retry_nb = user_non_boundary_indices(retry_msgs, retry_wire)
     assert retry_nb == (1, len(retry_wire) - 1)
+
+
+def test_agent_history_seed_preserves_whitespace_and_drops_truncated_orphan_assistant(monkeypatch):
+    """P2 回归：Agent 冷启动 _history_seed 必须保留首行缩进和末尾换行，且截断超 40 条时不留孤立助手消息。"""
+    import importlib
+    import sys
+    from types import ModuleType
+
+    from yishu.context import new_context, request_context
+
+    stubbed = "langchain_core.messages" not in sys.modules
+    if stubbed:
+        @dataclass
+        class _StubMsg:
+            content: str
+            response_metadata: dict[str, Any] = field(default_factory=dict)
+
+        class _StubAI(_StubMsg):
+            type = "ai"
+
+        class _StubHuman(_StubMsg):
+            type = "human"
+
+        lc_pkg = ModuleType("langchain_core")
+        lc_msgs = ModuleType("langchain_core.messages")
+        lc_msgs.AIMessage = _StubAI  # type: ignore[attr-defined]
+        lc_msgs.HumanMessage = _StubHuman  # type: ignore[attr-defined]
+        lc_msgs.AnyMessage = object  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "langchain_core", lc_pkg)
+        monkeypatch.setitem(sys.modules, "langchain_core.messages", lc_msgs)
+        sys.modules.pop("utils.output_validator", None)
+
+    try:
+        output_validator = importlib.import_module("utils.output_validator")
+
+        # 1) 保留首行缩进与末尾换行，仅对空白项过滤
+        indented_u = "    第一行缩进\n第二行\n"
+        indented_a = "  回复缩进\n末尾换行\n"
+        ctx = new_context(
+            method="test",
+            user_id="u-ws",
+            run_id="u-ws:c1",
+            history=[
+                {"role": "user", "content": "   \n  "},
+                {"role": "user", "content": indented_u},
+                {"role": "assistant", "content": indented_a},
+            ],
+            history_omitted=3,
+        )
+        request_context.set(ctx)
+        try:
+            seeded = output_validator._history_seed()
+        finally:
+            request_context.set(None)
+
+        assert [m.content for m in seeded] == [indented_u, indented_a]
+        assert seeded[0].response_metadata.get("history_window_omitted") == 3
+
+        # 2) 超 40 条切片若切在助手消息处，丢弃窗头孤立助手回复并计入 omitted
+        long_history: list[dict[str, str]] = []
+        for idx in range(21):
+            long_history.append({"role": "user", "content": f"u{idx}"})
+            long_history.append({"role": "assistant", "content": f"a{idx}"})
+        long_history.append({"role": "user", "content": "u21"})  # 共 43 条：raw[-40:] 首个是 a1
+        ctx2 = new_context(
+            method="test",
+            user_id="u-ws",
+            run_id="u-ws:c2",
+            history=long_history,
+            history_omitted=2,
+        )
+        request_context.set(ctx2)
+        try:
+            seeded2 = output_validator._history_seed()
+        finally:
+            request_context.set(None)
+
+        assert len(seeded2) == 39
+        assert seeded2[0].content == "u2"
+        assert seeded2[0].response_metadata.get("history_window_omitted") == 2 + 3 + 1
+    finally:
+        if stubbed:
+            sys.modules.pop("utils.output_validator", None)

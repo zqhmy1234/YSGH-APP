@@ -33,7 +33,7 @@ FIDELITY_LAYERS: tuple[FidelityLayerSpec, ...] = (
         authoritative_sources=(
             "backend:chat_messages",
             "agent:AgentState.messages(checkpointer, MAX_MESSAGES=1200)",
-            "backend:_recent_history_with_omitted(seed<=40条/6000字,最新优先)",
+            "backend:_recent_history_with_omitted(seed<=40条/6000字,按完整轮次最新优先,单轮超限保用户原文)",
         ),
         retained=(
             "最近 KEEP_TURNS=6 个真实用户轮次的用户原文与助手可见回复",
@@ -78,7 +78,7 @@ FIDELITY_LAYERS: tuple[FidelityLayerSpec, ...] = (
             "agent:search_memories + project_recall_history + build_evidence_refs",
         ),
         retained=(
-            "原文列 hits(S1.., source_kind=original) 与摘要列 summaries(W1.., source_kind=summary) 独立排序截断",
+            "原文列 hits(S1.., 有正文为 original, 仅定位线索为 locator) 与摘要列 summaries(W1.., summary) 独立排序截断",
             (
                 "溯源锚点：cite_as / evidence_id / entry_id / content_id / "
                 "event_id / event_title / channel / taken_at / snippet"
@@ -98,6 +98,7 @@ FIDELITY_STATES: frozenset[str] = frozenset(
     {
         "clarify",
         "source_locatable",
+        "locator_only",
         "summary_only",
         "source_unavailable",
         "partial_with_gap",
@@ -105,6 +106,16 @@ FIDELITY_STATES: frozenset[str] = frozenset(
         "partial",
     }
 )
+
+
+def _is_original_text_hit(hit: Mapping[str, Any]) -> bool:
+    """Return True only when an S-column hit carries actual verbatim text."""
+    source_kind = str(hit.get("source_kind") or "").strip()
+    if source_kind and source_kind != "original":
+        return False
+    text = str(hit.get("text") or "").strip()
+    snippet = str(hit.get("snippet") or "").strip()
+    return bool(text or snippet)
 
 
 def classify_recall_fidelity(
@@ -118,51 +129,51 @@ def classify_recall_fidelity(
 ) -> tuple[str, str]:
     """Classify long-term recall into a C-13 fidelity state and honest model hint.
 
-    Covers all three required long-term cases without confusing clarify, summary-only,
-    and channel-unavailable outcomes:
-      1. ``source_locatable``: original column ``hits`` present with no channel gap.
-      2. ``summary_only``: only ``summaries`` (column W) hit, no original quotes.
-      3. ``source_unavailable`` / ``partial_with_gap``: backend degraded or channel gap.
+    Distinguishes:
+      1. ``source_locatable``: S-column ``hits`` with actual verbatim text and no channel gap.
+      2. ``locator_only``: only title/media anchors hit (e.g. photo matched via event title, no text).
+      3. ``summary_only``: only ``summaries`` (column W) hit, no original quotes.
+      4. ``source_unavailable`` / ``partial_with_gap``: whole-backend degradation vs channel gap
+         where another channel still returned usable evidence.
     """
     if clarify:
         return "clarify", f"查询较模糊，请先向用户澄清：{clarify}"
 
-    has_hits = bool(hits)
+    has_any_hits = bool(hits)
+    has_original_hits = any(_is_original_text_hit(hit) for hit in hits)
     has_summaries = bool(summaries)
     has_gap = bool(gap)
+    has_backend_gap = any(str(code).startswith("backend_unavailable") for code in gap)
+    is_backend_degraded = status == "unavailable" or has_backend_gap or (degraded and not has_gap)
 
-    if degraded or status == "unavailable":
+    if is_backend_degraded:
         return (
             "source_unavailable",
             "这是本地降级或服务不可用结果，来源暂不可达；不得声称已全面检索，也不要说成「没有记录」或编造原话。",
         )
 
     if has_gap:
-        if not has_hits and not has_summaries:
+        if not has_any_hits and not has_summaries:
             return (
                 "source_unavailable",
                 "部分或全部检索通道不可用，暂时无法定位原文；请如实说明现在查不全，不要说成「没有记录」，也不要编造原话。",
             )
-        if not has_hits and has_summaries:
+        if has_original_hits:
+            return (
+                "partial_with_gap",
+                "部分检索通道失败，结果可能不完整；可先按已定位的原文片段如实回答，并说明可能漏掉其他记录。",
+            )
+        if has_summaries:
             return (
                 "partial_with_gap",
                 "部分检索通道失败，且当前只命中了摘要或卡片、缺少完整原话；请说明记得不太全，需要原话或精确细节时不要补造。",
             )
         return (
             "partial_with_gap",
-            "部分检索通道失败，结果可能不完整；可先按已定位的原文片段如实回答，并说明可能漏掉其他记录。",
+            "部分检索通道失败，且当前只命中了事件或照片等定位线索、没有正文原文；可说明已找到相关线索并提示结果可能不全，无法据此复述原话。",
         )
 
-    if not has_hits and has_summaries:
-        return (
-            "summary_only",
-            "当前只命中了摘要或卡片，没有定位到完整原话；需要原话或精确细节时请说明只记着大概、细节可能不准，不要把摘要当原话复述。",
-        )
-
-    if status == "empty":
-        return "empty", "已确认没有匹配记忆，可以如实告诉用户。"
-
-    if has_hits:
+    if has_original_hits:
         return (
             "source_locatable",
             (
@@ -170,6 +181,24 @@ def classify_recall_fidelity(
                 "可据返回原文片段如实回答，不要超出片段补造未出现的细节。"
             ),
         )
+
+    if has_any_hits and not has_summaries:
+        return (
+            "locator_only",
+            (
+                "当前只命中了事件标题或照片等定位线索（已保留事件和媒体锚点），没有正文原文；"
+                "可说明定位到了对应事件或照片，但无法据此复述原话，不要编造对话细节。"
+            ),
+        )
+
+    if has_summaries:
+        return (
+            "summary_only",
+            "当前只命中了摘要或卡片，没有定位到完整原话；需要原话或精确细节时请说明只记着大概、细节可能不准，不要把摘要当原话复述。",
+        )
+
+    if status == "empty":
+        return "empty", "已确认没有匹配记忆，可以如实告诉用户。"
 
     return "partial", "只召回到了部分记忆，请按已有证据谨慎表达，不补造细节。"
 
@@ -184,15 +213,19 @@ def extract_recall_anchors(payload: Mapping[str, Any]) -> list[dict[str, str]]:
         for item in items:
             if not isinstance(item, Mapping):
                 continue
+            has_text = bool(str(item.get("text") or "").strip() or str(item.get("snippet") or "").strip())
+            default_kind = "summary" if default_col == "W" else ("original" if has_text else "locator")
             anchors.append(
                 {
                     "cite_as": str(item.get("cite_as") or ""),
                     "column": str(item.get("column") or default_col),
-                    "source_kind": str(item.get("source_kind") or ("original" if default_col == "S" else "summary")),
+                    "source_kind": str(item.get("source_kind") or default_kind),
                     "evidence_id": str(item.get("evidence_id") or ""),
                     "entry_id": str(item.get("entry_id") or ""),
                     "content_id": str(item.get("content_id") or ""),
+                    "content_type": str(item.get("content_type") or ""),
                     "event_id": str(item.get("event_id") or ""),
+                    "event_title": str(item.get("event_title") or ""),
                     "channel": str(item.get("channel") or ""),
                 }
             )

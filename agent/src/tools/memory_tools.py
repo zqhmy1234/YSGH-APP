@@ -653,6 +653,7 @@ def _hit_to_memory(hit: dict[str, Any], *, is_summary: bool) -> dict[str, Any]:
     item = hit if isinstance(hit, dict) else {}
     text = str(item.get("text") or "")
     snippet = str(item.get("snippet") or "")
+    default_kind = "summary" if is_summary else ("original" if (text.strip() or snippet.strip()) else "locator")
     return {
         "id": str(item.get("entry_id") or item.get("content_id") or ""),
         "entry_id": str(item.get("entry_id") or ""),
@@ -663,9 +664,13 @@ def _hit_to_memory(hit: dict[str, Any], *, is_summary: bool) -> dict[str, Any]:
         "evidence_id": str(item.get("evidence_id") or ""),
         "cite_as": str(item.get("cite_as") or ""),
         "column": str(item.get("column") or ("W" if is_summary else "S")),
-        "source_kind": str(item.get("source_kind") or ("summary" if is_summary else "original")),
+        "source_kind": str(item.get("source_kind") or default_kind),
         "channel": str(item.get("channel") or ""),
         "content_id": str(item.get("content_id") or ""),
+        "content_type": str(item.get("content_type") or ""),
+        "event_id": str(item.get("event_id") or ""),
+        "event_title": str(item.get("event_title") or ""),
+        "place": item.get("place"),
         "score": item.get("score"),
         "rrf_score": item.get("rrf_score"),
         "rrf_rank": item.get("rrf_rank"),

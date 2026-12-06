@@ -229,9 +229,13 @@ def _recent_history_with_omitted(
     checkpoint 一丢（首轮 agent 挂了、DB 抖动降级成内存、运维清理），
     界面上的历史还在、模型却失忆。业务表这份是最后一道兜底。
 
-    C-13 近场保真修正：按时间倒序累加字数上限，保证超 6,000 字时保留的是
-    **最近几轮原文与用户最后一次纠正**，而不是截掉最近消息留下最早消息；
-    同时返回被条数/字数上限裁掉的较早可见消息数，供 agent 标注【历史省略】。
+    C-13 近场保真修正：
+      · 按完整轮次（用户消息起新轮，后续助手回复归入该轮）从最新往回装入 6,000 字预算，
+        避免把较早轮拆散成孤立的助手回复；
+      · 若最新单轮本身就超 6,000 字（如用户纠正紧跟超长助手回复），优先逐字保留该轮
+        用户原话/纠正并丢弃超预算的助手回复，绝不反过来留下助手回复、丢掉用户纠正；
+      · 仅在判空时用 `strip()`，保留原文首行缩进与末尾换行；
+      · 返回被条数/字数上限裁掉的较早/超预算可见消息数，供 agent 标注【历史省略】。
 
     `exclude_id` 是本轮刚落库的那条用户消息——它会被当前请求单独送进去，
     不排除就会在历史里再出现一次。
@@ -257,19 +261,51 @@ def _recent_history_with_omitted(
         .limit(_SEED_HISTORY_MAX_ITEMS)
     ).all()
 
-    selected_newest_first: list[dict] = []
-    used = 0
-    for role, content in rows:
-        text = (content or "").strip()
-        if not text:
+    chronological: list[dict[str, str]] = []
+    for role, content in reversed(rows):
+        if not content or not content.strip():
             continue
-        if selected_newest_first and used + len(text) > _SEED_HISTORY_MAX_CHARS:
+        chronological.append({"role": str(role), "content": str(content)})
+    if not chronological:
+        return [], total_visible
+
+    # 按时间正序划轮：每条 user 消息开启新一轮，后续 assistant 归属当前轮。
+    turns: list[list[dict[str, str]]] = []
+    for item in chronological:
+        if item["role"] == "user" or not turns:
+            turns.append([item])
+        else:
+            turns[-1].append(item)
+    # 若 40 条窗口把最老一轮的 user 截断在窗外、只剩窗头的孤立 assistant，则整段计入省略。
+    if len(turns) > 1 and total_visible > len(chronological) and turns[0][0]["role"] != "user":
+        turns.pop(0)
+
+    selected_turns_newest_first: list[list[dict[str, str]]] = []
+    used = 0
+    for turn in reversed(turns):
+        turn_chars = sum(len(item["content"]) for item in turn)
+        if used + turn_chars <= _SEED_HISTORY_MAX_CHARS:
+            selected_turns_newest_first.append(turn)
+            used += turn_chars
+            continue
+        if selected_turns_newest_first:
             break
-        used += len(text)
-        selected_newest_first.append({"role": str(role), "content": text})
-    selected_newest_first.reverse()  # 翻回时间正序，最近轮与最后一次纠正完整留在尾部
-    omitted = max(0, total_visible - len(selected_newest_first))
-    return selected_newest_first, omitted
+        # 最新单轮超预算：优先逐字保留该轮用户消息/纠正，丢弃超预算的助手长回复。
+        user_items = [item for item in turn if item["role"] == "user"]
+        if user_items:
+            selected_turns_newest_first.append(user_items)
+            used += sum(len(item["content"]) for item in user_items)
+            if used >= _SEED_HISTORY_MAX_CHARS:
+                break
+        else:
+            selected_turns_newest_first.append(turn)
+            break
+
+    selected: list[dict[str, str]] = []
+    for turn in reversed(selected_turns_newest_first):
+        selected.extend(turn)
+    omitted = max(0, total_visible - len(selected))
+    return selected, omitted
 
 
 def _recent_history(

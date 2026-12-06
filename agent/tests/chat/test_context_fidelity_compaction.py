@@ -51,8 +51,8 @@ def test_seeded_history_omitted_count_flows_into_outbound_system_notice(monkeypa
         user_id="u-c13",
         run_id="u-c13:conv-seed",
         history=[
-            {"role": "user", "content": "最后一次更正：那天加班到十一点半。"},
-            {"role": "assistant", "content": "明白，是十一点半。"},
+            {"role": "user", "content": "    最后一次更正：那天加班到十一点半。\n"},
+            {"role": "assistant", "content": "  明白，是十一点半。\n"},
         ],
         history_omitted=7,
     )
@@ -67,7 +67,14 @@ def test_seeded_history_omitted_count_flows_into_outbound_system_notice(monkeypa
 
     assert len(sent) == 1
     assert "【历史省略】更早的 7 条对话消息已省略" in sent[0][0]["content"]
-    assert any(m["role"] == "user" and m["content"] == "最后一次更正：那天加班到十一点半。" for m in sent[0])
+    assert any(
+        m["role"] == "user" and m["content"] == "    最后一次更正：那天加班到十一点半。\n"
+        for m in sent[0]
+    )
+    assert any(
+        m["role"] == "assistant" and m["content"] == "  明白，是十一点半。\n"
+        for m in sent[0]
+    )
 
 
 def test_compaction_preserves_near_field_and_removes_closed_item_from_summary(monkeypatch):

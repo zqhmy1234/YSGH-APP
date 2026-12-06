@@ -14,9 +14,11 @@
 from __future__ import annotations
 
 import json
+import sys
 import uuid
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 from app.api.chat_helpers import _SEED_HISTORY_MAX_CHARS, _recent_history_with_omitted
@@ -156,6 +158,172 @@ def test_seed_history_keeps_newest_turns_and_latest_correction_with_omitted_coun
             .first()
         )
         assert stored_first is not None and "早期第1轮：那天加班到十点。" in stored_first.content
+    finally:
+        db.close()
+
+
+def test_seed_history_selects_complete_turns_and_preserves_user_correction_when_single_turn_exceeds_budget(
+    auth_headers,
+):
+    """P1 回归：最新单轮含用户纠正 + 5,995 字助手回复时，必须优先保住用户纠正，绝不留下孤立助手回复。"""
+    user_id, _ = auth_headers("c13seedp1")
+    conv_id = str(uuid.uuid4())
+    base_ts = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
+
+    db = SessionLocal()
+    try:
+        earlier_u = "上轮：原本打算周三下午开会。"
+        earlier_a = "好的，先按周三下午记着。"
+        latest_correction = "更正一下：改到周四下午三点。"
+        giant_assistant = "详" * 5995
+        rows = [
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conv_id,
+                role="user",
+                content=earlier_u,
+                kind="bubble",
+                created_at=base_ts,
+            ),
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conv_id,
+                role="assistant",
+                content=earlier_a,
+                kind="bubble",
+                created_at=base_ts + timedelta(minutes=1),
+            ),
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conv_id,
+                role="user",
+                content=latest_correction,
+                kind="bubble",
+                created_at=base_ts + timedelta(minutes=2),
+            ),
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conv_id,
+                role="assistant",
+                content=giant_assistant,
+                kind="bubble",
+                created_at=base_ts + timedelta(minutes=3),
+            ),
+        ]
+        current_turn = ChatMessage(
+            user_id=user_id,
+            conversation_id=conv_id,
+            role="user",
+            content="现在到底是周几几点开会？",
+            kind="bubble",
+            created_at=base_ts + timedelta(minutes=4),
+        )
+        rows.append(current_turn)
+        db.add_all(rows)
+        db.commit()
+        db.refresh(current_turn)
+
+        history, omitted = _recent_history_with_omitted(
+            db, user_id, conv_id, exclude_id=str(current_turn.id)
+        )
+        assert sum(len(item["content"]) for item in history) <= _SEED_HISTORY_MAX_CHARS
+        assert {"role": "user", "content": latest_correction} in history
+        assert history[-1] == {"role": "user", "content": latest_correction}
+        assert not any(item["content"] == giant_assistant for item in history)
+        assert history[:2] == [
+            {"role": "user", "content": earlier_u},
+            {"role": "assistant", "content": earlier_a},
+        ]
+        assert omitted == 1
+        assert len(history) + omitted == len(rows) - 1
+
+        # 再追加一轮短对话，验证较早超预算轮次按整轮裁出、绝不拆出孤立助手回复
+        short_u = "另外记得带笔记本。"
+        short_a = "好，记着带笔记本。"
+        next_turn = ChatMessage(
+            user_id=user_id,
+            conversation_id=conv_id,
+            role="user",
+            content="再确认一下？",
+            kind="bubble",
+            created_at=base_ts + timedelta(minutes=7),
+        )
+        db.add_all(
+            [
+                ChatMessage(
+                    user_id=user_id,
+                    conversation_id=conv_id,
+                    role="user",
+                    content=short_u,
+                    kind="bubble",
+                    created_at=base_ts + timedelta(minutes=5),
+                ),
+                ChatMessage(
+                    user_id=user_id,
+                    conversation_id=conv_id,
+                    role="assistant",
+                    content=short_a,
+                    kind="bubble",
+                    created_at=base_ts + timedelta(minutes=6),
+                ),
+                next_turn,
+            ]
+        )
+        db.commit()
+        db.refresh(next_turn)
+
+        history2, omitted2 = _recent_history_with_omitted(
+            db, user_id, conv_id, exclude_id=str(next_turn.id)
+        )
+        assert history2 == [
+            {"role": "user", "content": "现在到底是周几几点开会？"},
+            {"role": "user", "content": short_u},
+            {"role": "assistant", "content": short_a},
+        ]
+        assert not any(item["content"] == giant_assistant for item in history2)
+        assert omitted2 == 4  # earlier(2) + giant turn(2) 整轮裁出，不留孤立助手回复
+    finally:
+        db.close()
+
+
+def test_seed_history_and_chat_api_preserve_indentation_and_trailing_newlines(
+    client, auth_headers, profile_crypto_keys, monkeypatch
+):
+    """P2 回归：实际聊天 API 落库与冷启动播种 history 必须保留首行缩进与末尾换行。"""
+    user_id, headers = auth_headers("c13ws1")
+    captured: list[dict] = []
+    indented_user = "    第一行带缩进\n第二行清单\n"
+    indented_reply = "  收到缩进回复\n末尾保留换行\n"
+
+    def _fake_sync(user_id: str, message: str, conversation_id: str, **kw) -> AgentChatResult:
+        captured.append({"message": message, **kw})
+        return AgentChatResult(text=indented_reply, latency_ms=5, raw={"reply": indented_reply})
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", _fake_sync)
+
+    r1 = client.post("/api/v1/chat/messages", json={"content": indented_user}, headers=headers)
+    assert r1.status_code == 200, r1.text
+
+    r2 = client.post("/api/v1/chat/messages", json={"content": "下一轮继续"}, headers=headers)
+    assert r2.status_code == 200, r2.text
+
+    assert len(captured) == 2
+    assert captured[1]["history"] == [
+        {"role": "user", "content": indented_user},
+        {"role": "assistant", "content": indented_reply},
+    ]
+
+    # 校验数据库原文完好
+    db = SessionLocal()
+    try:
+        stored = (
+            db.query(ChatMessage)
+            .filter(ChatMessage.user_id == user_id)
+            .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+            .all()
+        )
+        assert stored[0].content == indented_user
+        assert stored[1].content == indented_reply
     finally:
         db.close()
 
@@ -383,6 +551,90 @@ def test_long_term_recall_kernel_covers_locatable_summary_only_and_unavailable(a
         assert unavailable.reason == "检索通道不可用，来源暂不可达"
         assert any(code.startswith("channel:dense:") for code in unavailable.gap)
         assert any(code.startswith("channel:sparse:") for code in unavailable.gap)
+
+        # 加载真实 Agent 分类器，用实际后端 SearchResult.model_dump() 端到端校验分类结果
+        agent_src = str(Path(__file__).resolve().parents[3] / "agent" / "src")
+        if agent_src not in sys.path:
+            sys.path.insert(0, agent_src)
+        from agents.fidelity import classify_recall_fidelity
+
+        def _classify(res):
+            dumped = res.model_dump(mode="json")
+            return classify_recall_fidelity(
+                status=dumped["status"],
+                hits=dumped["hits"],
+                summaries=dumped["summaries"],
+                gap=dumped["gap"],
+                clarify=dumped.get("clarify"),
+                degraded=bool(dumped.get("degraded")),
+            )
+
+        assert _classify(locatable)[0] == "source_locatable"
+        assert _classify(summary_only)[0] == "summary_only"
+        assert _classify(unavailable)[0] == "source_unavailable"
+
+        # Case 4（P2 回归）：向量通道失败但关键词通道返回正文原文 → partial_with_gap（不得误标成 source_unavailable）
+        partial_with_text = RecallKernel(db, user_id=user_id).search(SearchQuery(q=f"去年 {token} 桂花拿铁"))
+        assert partial_with_text.status == "partial"
+        assert partial_with_text.degraded is True
+        assert partial_with_text.gap
+        assert any(h.content_id == str(content.id) and h.source_kind == "original" for h in partial_with_text.hits)
+        state_gap_text, hint_gap_text = _classify(partial_with_text)
+        assert state_gap_text == "partial_with_gap"
+        assert "原文片段" in hint_gap_text
+
+        # Case 5（P2 回归）：只命中事件标题的无文案照片 → 保留事件/照片锚点，不得标成 original / source_locatable
+        photo_token = f"c13photo{uuid.uuid4().hex[:6]}"
+        photo_ev = Event(
+            user_id=user_id,
+            level=2,
+            title=f"{photo_token}洱海日落相册",
+            start_time=now,
+            place="大理",
+            status="confirmed",
+        )
+        photo_content = Content(
+            user_id=user_id,
+            content_type="photo",
+            text=None,
+            source="app",
+            status="done",
+            taken_at=now,
+            place="大理",
+        )
+        db.add_all([photo_ev, photo_content])
+        db.flush()
+        db.add(EventItem(content_id=str(photo_content.id), event_id=str(photo_ev.id)))
+        db.commit()
+
+        _stub_vector_channels(monkeypatch)
+        title_only = RecallKernel(db, user_id=user_id).search(SearchQuery(q=f"去年 {photo_token}洱海日落相册"))
+        assert title_only.status == "partial"
+        assert title_only.reason == "仅命中事件或媒体定位线索，缺少原文"
+        assert len(title_only.hits) == 1
+        photo_hit = title_only.hits[0]
+        assert photo_hit.text is None
+        assert photo_hit.snippet == ""
+        assert photo_hit.source_kind == "locator"
+        assert photo_hit.content_id == str(photo_content.id)
+        assert photo_hit.content_type == "photo"
+        assert photo_hit.event_id == str(photo_ev.id)
+        assert photo_hit.event_title == photo_ev.title
+        assert photo_hit.evidence_id == str(photo_content.id)
+        assert photo_hit.trace.get("matched_fields") == ["event_title"]
+        state_loc, hint_loc = _classify(title_only)
+        assert state_loc == "locator_only"
+        assert "定位线索" in hint_loc and "无法据此复述原话" in hint_loc
+
+        # 向量通道同时失败时，仅命中无文案照片定位线索仍返回 partial_with_gap 并声明无原文
+        _stub_vector_channels(monkeypatch, fail_dense=True, fail_sparse=True)
+        title_only_gap = RecallKernel(db, user_id=user_id).search(SearchQuery(q=f"去年 {photo_token}洱海日落相册"))
+        assert title_only_gap.status == "partial"
+        assert title_only_gap.degraded is True
+        assert title_only_gap.hits[0].source_kind == "locator"
+        state_loc_gap, hint_loc_gap = _classify(title_only_gap)
+        assert state_loc_gap == "partial_with_gap"
+        assert "定位线索" in hint_loc_gap and "无法据此复述原话" in hint_loc_gap
     finally:
         db.close()
 
