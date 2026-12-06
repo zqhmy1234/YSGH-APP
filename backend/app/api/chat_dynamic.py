@@ -20,7 +20,7 @@ from app.api.chat_helpers import (
     _kind_for,
     _persona_payload,
     _persona_with_digest,
-    _recent_history_with_omitted,
+    _recent_history_seed,
     _reply_payload,
 )
 from app.core import timeutil
@@ -484,7 +484,7 @@ def build_turn_context(
     except Exception:  # noqa: BLE001 —— 记忆读失败不能打断对话
         logger.exception("记忆快照读取失败 user=%s conv=%s", user_id, conversation_id)
         memory_snapshot = {"status": "unavailable", "note": "store_unavailable", "recent": []}
-    history, history_omitted = _recent_history_with_omitted(
+    history, history_omitted, history_in_turn_omitted = _recent_history_seed(
         db, user_id, conversation_id, exclude_id=message_id
     )
     turn_ctx: dict[str, Any] = {
@@ -500,6 +500,8 @@ def build_turn_context(
     }
     if history_omitted > 0:
         turn_ctx["history_omitted"] = history_omitted
+    if history_in_turn_omitted > 0:
+        turn_ctx["history_in_turn_omitted"] = history_in_turn_omitted
     return turn_ctx
 
 

@@ -623,6 +623,7 @@ def _history_seed() -> list:
         extra = getattr(ctx, "extra", {}) if ctx else {}
         raw = extra.get("history")
         raw_omitted = extra.get("history_omitted", 0)
+        raw_in_turn_omitted = extra.get("history_in_turn_omitted", 0)
     except Exception:  # noqa: BLE001 —— 取不到历史不能影响主流程
         return []
     if not isinstance(raw, list):
@@ -632,6 +633,13 @@ def _history_seed() -> list:
     omitted = (
         raw_omitted
         if isinstance(raw_omitted, int) and not isinstance(raw_omitted, bool) and raw_omitted > 0
+        else 0
+    )
+    in_turn_omitted = (
+        raw_in_turn_omitted
+        if isinstance(raw_in_turn_omitted, int)
+        and not isinstance(raw_in_turn_omitted, bool)
+        and raw_in_turn_omitted > 0
         else 0
     )
     sliced = raw[-40:]
@@ -654,7 +662,12 @@ def _history_seed() -> list:
         if not text.strip():
             continue
         role = str(item.get("role") or "").strip()
-        meta = {"history_window_omitted": omitted} if (not out and omitted > 0) else {}
+        meta: dict[str, int] = {}
+        if not out:
+            if omitted > 0:
+                meta["history_window_omitted"] = omitted
+            if in_turn_omitted > 0:
+                meta["history_in_turn_omitted"] = in_turn_omitted
         out.append(
             AIMessage(content=text, response_metadata=meta)
             if role == "assistant"

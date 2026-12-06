@@ -183,6 +183,7 @@ class PromptContext:
     skill_catalog: Any = None
     mcp_instructions: Any = None
     omitted_history_messages: int = 0
+    in_turn_omitted_history_messages: int = 0
 
 
 @dataclass(frozen=True)
@@ -697,12 +698,7 @@ class PromptAssembler:
                 None,
                 False,
                 "fail",
-                lambda ctx: (
-                    f"【历史省略】更早的 {ctx.omitted_history_messages} 条对话消息已省略。"
-                    "需要时查询可用记录，仍无法确认时说明当前只能看到近期内容。"
-                    if ctx.omitted_history_messages
-                    else ""
-                ),
+                self._render_history_notice,
             ),
         )
 
@@ -730,6 +726,7 @@ class PromptAssembler:
         skill_catalog: Any = None,
         mcp_instructions: Any = None,
         omitted_history_messages: int = 0,
+        in_turn_omitted_history_messages: int = 0,
     ) -> str:
         """装配并返回完整 prompt；任一泄漏命中或契约破坏即 fail-closed。
 
@@ -753,8 +750,32 @@ class PromptAssembler:
                 skill_catalog=skill_catalog,
                 mcp_instructions=mcp_instructions,
                 omitted_history_messages=omitted_history_messages,
+                in_turn_omitted_history_messages=in_turn_omitted_history_messages,
             )
         )
+
+    @staticmethod
+    def _render_history_notice(ctx: PromptContext) -> str:
+        """Render history-omission notice without mislabeling in-turn omitted replies as earlier messages."""
+        earlier = max(0, int(ctx.omitted_history_messages or 0))
+        in_turn = max(0, int(ctx.in_turn_omitted_history_messages or 0))
+        if earlier and in_turn:
+            return (
+                f"【历史省略】更早的 {earlier} 条对话消息已省略，"
+                f"且近期轮次中另有 {in_turn} 条超长助手回复未载入（已保留对应用户原话）。"
+                "需要时查询可用记录，仍无法确认时说明当前只能看到近期部分内容。"
+            )
+        if earlier:
+            return (
+                f"【历史省略】更早的 {earlier} 条对话消息已省略。"
+                "需要时查询可用记录，仍无法确认时说明当前只能看到近期内容。"
+            )
+        if in_turn:
+            return (
+                f"【历史省略】近期轮次中有 {in_turn} 条超长助手回复未载入（已保留对应用户原话）。"
+                "需要时查询可用记录，仍无法确认时说明当前未看到完整历史回复。"
+            )
+        return ""
 
     def assemble_context(self, ctx: PromptContext) -> str:
         rendered: list[tuple[PromptBlock, str]] = []

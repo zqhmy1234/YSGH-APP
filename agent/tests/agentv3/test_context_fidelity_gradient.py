@@ -124,7 +124,7 @@ def test_three_layer_declarative_spec_and_source_wiring():
         for stmt in req_cls.body
         if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
     }
-    assert {"history", "history_omitted"} <= req_fields
+    assert {"history", "history_omitted", "history_in_turn_omitted"} <= req_fields
 
 
 def test_long_term_recall_fidelity_classifier_covers_all_three_cases_and_clarify():
@@ -299,6 +299,26 @@ def test_synthetic_three_layer_outbound_payload_projection_and_budget_tiers():
     assert UNFINISHED_HOOKS_HEADER not in system_prompt  # 已关闭事项撤出
     assert "当前无未完成事项" in system_prompt
     assert "【历史省略】更早的 12 条对话消息已省略" in system_prompt
+    assert "超长助手回复" not in system_prompt
+
+    # P2 复审回归：仅有轮内超长助手回复被省略时，不得误报成「更早的 N 条对话消息已省略」
+    in_turn_only_prompt = PromptAssembler().assemble(
+        "静态基座：忆述陪伴助手。",
+        omitted_history_messages=0,
+        in_turn_omitted_history_messages=1,
+    )
+    assert "【历史省略】近期轮次中有 1 条超长助手回复未载入（已保留对应用户原话）" in in_turn_only_prompt
+    assert "更早的" not in in_turn_only_prompt
+
+    both_omitted_prompt = PromptAssembler().assemble(
+        "静态基座：忆述陪伴助手。",
+        omitted_history_messages=5,
+        in_turn_omitted_history_messages=2,
+    )
+    assert (
+        "【历史省略】更早的 5 条对话消息已省略，且近期轮次中另有 2 条超长助手回复未载入（已保留对应用户原话）"
+        in both_omitted_prompt
+    )
 
     # 2) 中期滚动结构化摘要（五键 JSON，<=1200 字，含最新纠正和否定决策，已关闭的复查不在未完成里）
     mid_summary_obj = {
@@ -531,6 +551,7 @@ def test_agent_history_seed_preserves_whitespace_and_drops_truncated_orphan_assi
                 {"role": "assistant", "content": indented_a},
             ],
             history_omitted=3,
+            history_in_turn_omitted=1,
         )
         request_context.set(ctx)
         try:
@@ -540,6 +561,7 @@ def test_agent_history_seed_preserves_whitespace_and_drops_truncated_orphan_assi
 
         assert [m.content for m in seeded] == [indented_u, indented_a]
         assert seeded[0].response_metadata.get("history_window_omitted") == 3
+        assert seeded[0].response_metadata.get("history_in_turn_omitted") == 1
 
         # 2) 超 40 条切片若切在助手消息处，丢弃窗头孤立助手回复并计入 omitted
         long_history: list[dict[str, str]] = []

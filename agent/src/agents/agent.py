@@ -78,10 +78,15 @@ _ASSEMBLER = PromptAssembler()
 _TRUNC_LOGGED_AT = 0.0
 _TRUNC_LOG_INTERVAL_S = 300.0
 _HISTORY_OMITTED = "history_window_omitted"
+_HISTORY_IN_TURN_OMITTED = "history_in_turn_omitted"
 
 
 def _history_omitted(messages: list[AnyMessage]) -> int:
     return messages[0].response_metadata.get(_HISTORY_OMITTED, 0) if messages else 0
+
+
+def _history_in_turn_omitted(messages: list[AnyMessage]) -> int:
+    return messages[0].response_metadata.get(_HISTORY_IN_TURN_OMITTED, 0) if messages else 0
 
 
 def _windowed_messages(old, new):
@@ -89,11 +94,13 @@ def _windowed_messages(old, new):
     global _TRUNC_LOGGED_AT  # noqa: PLW0603 - existing process-wide log rate limit
     merged = add_messages(old, new)
     omitted = _history_omitted(old) if old else _history_omitted(merged)
-    if omitted and any(
+    in_turn_omitted = _history_in_turn_omitted(old) if old else _history_in_turn_omitted(merged)
+    if (omitted or in_turn_omitted) and any(
         isinstance(message, RemoveMessage) and message.id == REMOVE_ALL_MESSAGES
         for message in convert_to_messages(new if isinstance(new, list) else [new])
     ):
         omitted = 0
+        in_turn_omitted = 0
     dropped = max(len(merged) - MAX_MESSAGES, 0)
     if dropped and isinstance(merged[dropped], ToolMessage):
         end = dropped
@@ -108,9 +115,19 @@ def _windowed_messages(old, new):
 
     retained = merged[dropped:] if dropped else merged
     omitted += dropped
-    if retained and _history_omitted(retained) != omitted:
+    if retained and (
+        _history_omitted(retained) != omitted or _history_in_turn_omitted(retained) != in_turn_omitted
+    ):
         first = retained[0]
-        metadata = {**first.response_metadata, _HISTORY_OMITTED: omitted}
+        metadata = dict(first.response_metadata)
+        if omitted:
+            metadata[_HISTORY_OMITTED] = omitted
+        else:
+            metadata.pop(_HISTORY_OMITTED, None)
+        if in_turn_omitted:
+            metadata[_HISTORY_IN_TURN_OMITTED] = in_turn_omitted
+        else:
+            metadata.pop(_HISTORY_IN_TURN_OMITTED, None)
         retained[0] = first.model_copy(update={"response_metadata": metadata})
 
     now = time.monotonic()
@@ -353,6 +370,7 @@ def _assemble_prompt(
     skill_catalog: Any = None,
     mcp_instructions: Any = None,
     omitted_history_messages: int = 0,
+    in_turn_omitted_history_messages: int = 0,
 ) -> str:
     """真实装配入口（可被单测直接调用）：只接渲染字段，不接触审计字段。
 
@@ -379,6 +397,7 @@ def _assemble_prompt(
         skill_catalog=skill_catalog,
         mcp_instructions=mcp_instructions,
         omitted_history_messages=omitted_history_messages,
+        in_turn_omitted_history_messages=in_turn_omitted_history_messages,
     )
 
 
@@ -406,6 +425,7 @@ def inject_turn_context(request) -> str:
         skill_catalog=ctx.get("skill_catalog") if ctx else None,
         mcp_instructions=ctx.get("mcp_instructions") if ctx else None,
         omitted_history_messages=_history_omitted(request.state["messages"]),
+        in_turn_omitted_history_messages=_history_in_turn_omitted(request.state["messages"]),
     )
 
 

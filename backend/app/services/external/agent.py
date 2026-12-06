@@ -73,6 +73,7 @@ def call_agent_chat(
     cadence_tier: str | None = None,
     history: list[dict] | None = None,
     history_omitted: int = 0,
+    history_in_turn_omitted: int = 0,
 ) -> AgentChatResult:
     """调 agent 服务跑一轮对话，返回其回复文本。
 
@@ -120,6 +121,8 @@ def call_agent_chat(
         payload["history"] = history
     if history_omitted > 0:
         payload["history_omitted"] = history_omitted
+    if history_in_turn_omitted > 0:
+        payload["history_in_turn_omitted"] = history_in_turn_omitted
     # 第 6 项：五层传递链第 2 层（backend → agent payload）。缺省不发送旧调用方的字段，
     # 保证普通对话与改造前逐字一致；内部代发才带 true / t1 / normal 等。
     if care_observation:
@@ -218,6 +221,7 @@ def stream_agent_chat(
     cadence_tier: str | None = None,
     history: list[dict] | None = None,
     history_omitted: int = 0,
+    history_in_turn_omitted: int = 0,
 ) -> Iterator[tuple[str, object]]:
     """调 agent 服务的**流式**接口，逐条产出 `(kind, payload)`。
 
@@ -260,6 +264,8 @@ def stream_agent_chat(
         payload["history"] = history
     if history_omitted > 0:
         payload["history_omitted"] = history_omitted
+    if history_in_turn_omitted > 0:
+        payload["history_in_turn_omitted"] = history_in_turn_omitted
     # 与非流式同口径：普通对话不带这三个键（旧行为零变化）。
     if care_observation:
         payload["care_observation"] = True

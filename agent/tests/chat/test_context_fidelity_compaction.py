@@ -76,6 +76,28 @@ def test_seeded_history_omitted_count_flows_into_outbound_system_notice(monkeypa
         for m in sent[0]
     )
 
+    # 仅轮内超长助手回复省略时，出站 system prompt 不得误说成「更早的」
+    sent.clear()
+    ctx_in_turn = new_context(
+        method="chat",
+        user_id="u-c13",
+        run_id="u-c13:conv-seed-in-turn",
+        history=[{"role": "user", "content": "最后一次更正：改到周四下午三点。"}],
+        history_omitted=0,
+        history_in_turn_omitted=1,
+    )
+    request_context.set(ctx_in_turn)
+    try:
+        cfg2 = {"configurable": {"thread_id": "u-c13:conv-seed-in-turn"}}
+        msgs_in2 = _input_messages(graph, cfg2, "再确认一下时间？")
+        graph.invoke({"messages": msgs_in2}, cfg2)
+    finally:
+        request_context.set(None)
+
+    assert len(sent) == 1
+    assert "【历史省略】近期轮次中有 1 条超长助手回复未载入（已保留对应用户原话）" in sent[0][0]["content"]
+    assert "更早的" not in sent[0][0]["content"]
+
 
 def test_compaction_preserves_near_field_and_removes_closed_item_from_summary(monkeypatch):
     """压缩触发前后：近场 6 轮原文不变，中期五键摘要保留否定决策且已关闭事项移出「未完成」。"""

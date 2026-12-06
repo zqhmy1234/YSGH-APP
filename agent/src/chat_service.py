@@ -366,7 +366,10 @@ class ChatRequest(BaseModel):
     # 2026-12-01：业务表里的历史（backend 传，旧调用方不发即为空）。
     # 只在**图状态为空**时用它做种子——checkpoint 丢了也不至于失忆。
     history: list[dict] | None = Field(None, description="本轮之前的历史消息 [{role, content}]，仅用于图状态为空时播种")
-    history_omitted: int = Field(0, ge=0, description="业务表播种时因条数/字数上限省略的较早消息条数")
+    history_omitted: int = Field(0, ge=0, description="业务表播种时早于保留窗口的省略消息条数")
+    history_in_turn_omitted: int = Field(
+        0, ge=0, description="业务表播种时为保住用户原文而在保留轮次内未载入的超长助手回复条数"
+    )
 
 
 def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
@@ -445,6 +448,7 @@ def _chat_context(method: str, req: ChatRequest, user_id: str, thread_id: str):
         skill_catalog=skill_catalog_payload(),
         history=req.history or [],
         history_omitted=int(req.history_omitted or 0),
+        history_in_turn_omitted=int(req.history_in_turn_omitted or 0),
     )
 
 

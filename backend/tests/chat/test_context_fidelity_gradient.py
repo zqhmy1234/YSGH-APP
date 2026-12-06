@@ -21,7 +21,11 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
-from app.api.chat_helpers import _SEED_HISTORY_MAX_CHARS, _recent_history_with_omitted
+from app.api.chat_helpers import (
+    _SEED_HISTORY_MAX_CHARS,
+    _recent_history_seed,
+    _recent_history_with_omitted,
+)
 from app.core.config import settings
 from app.db.models import ChatMessage, Content, Event, EventItem
 from app.db.models.memory import MemoryEntry, MemoryFactClaim
@@ -223,7 +227,7 @@ def test_seed_history_selects_complete_turns_and_preserves_user_correction_when_
         db.commit()
         db.refresh(current_turn)
 
-        history, omitted = _recent_history_with_omitted(
+        history, earlier_omitted, in_turn_omitted = _recent_history_seed(
             db, user_id, conv_id, exclude_id=str(current_turn.id)
         )
         assert sum(len(item["content"]) for item in history) <= _SEED_HISTORY_MAX_CHARS
@@ -234,10 +238,11 @@ def test_seed_history_selects_complete_turns_and_preserves_user_correction_when_
             {"role": "user", "content": earlier_u},
             {"role": "assistant", "content": earlier_a},
         ]
-        assert omitted == 1
-        assert len(history) + omitted == len(rows) - 1
+        assert earlier_omitted == 0
+        assert in_turn_omitted == 1
+        assert len(history) + earlier_omitted + in_turn_omitted == len(rows) - 1
 
-        # 再追加一轮短对话，验证较早超预算轮次按整轮裁出、绝不拆出孤立助手回复
+        # P1 复审回归：纠正+超长助手回复后又多聊了一轮无关短轮，剩余预算仍足够时必须保留近场用户纠正原文
         short_u = "另外记得带笔记本。"
         short_a = "好，记着带笔记本。"
         next_turn = ChatMessage(
@@ -272,16 +277,115 @@ def test_seed_history_selects_complete_turns_and_preserves_user_correction_when_
         db.commit()
         db.refresh(next_turn)
 
-        history2, omitted2 = _recent_history_with_omitted(
+        history2, earlier_omitted2, in_turn_omitted2 = _recent_history_seed(
             db, user_id, conv_id, exclude_id=str(next_turn.id)
         )
+        assert sum(len(item["content"]) for item in history2) <= _SEED_HISTORY_MAX_CHARS
+        assert {"role": "user", "content": latest_correction} in history2
         assert history2 == [
+            {"role": "user", "content": earlier_u},
+            {"role": "assistant", "content": earlier_a},
+            {"role": "user", "content": latest_correction},
             {"role": "user", "content": "现在到底是周几几点开会？"},
             {"role": "user", "content": short_u},
             {"role": "assistant", "content": short_a},
         ]
         assert not any(item["content"] == giant_assistant for item in history2)
-        assert omitted2 == 4  # earlier(2) + giant turn(2) 整轮裁出，不留孤立助手回复
+        assert earlier_omitted2 == 0
+        assert in_turn_omitted2 == 1
+        assert len(history2) + earlier_omitted2 + in_turn_omitted2 == 7
+    finally:
+        db.close()
+
+
+def test_seed_history_caps_assistant_only_proactive_care_replies_at_budget(auth_headers):
+    """P2 回归：只有主动关怀回复（触发用户记录均隐藏）时，仍须受 6,000 字预算上限约束并计入省略。"""
+    user_id, _ = auth_headers("c13carecap")
+    conv_id = str(uuid.uuid4())
+    base_ts = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
+
+    db = SessionLocal()
+    try:
+        care1 = "关怀1：" + ("暖" * 2496)
+        care2 = "关怀2：" + ("安" * 2496)
+        care3 = "关怀3：" + ("稳" * 2496)
+        assert len(care1) == len(care2) == len(care3) == 2500
+        rows = [
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conv_id,
+                role="user",
+                content="隐藏触发1",
+                kind="user",
+                hidden=True,
+                created_at=base_ts,
+            ),
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conv_id,
+                role="assistant",
+                content=care1,
+                kind="plain",
+                created_at=base_ts + timedelta(minutes=1),
+            ),
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conv_id,
+                role="user",
+                content="隐藏触发2",
+                kind="user",
+                hidden=True,
+                created_at=base_ts + timedelta(minutes=2),
+            ),
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conv_id,
+                role="assistant",
+                content=care2,
+                kind="plain",
+                created_at=base_ts + timedelta(minutes=3),
+            ),
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conv_id,
+                role="user",
+                content="隐藏触发3",
+                kind="user",
+                hidden=True,
+                created_at=base_ts + timedelta(minutes=4),
+            ),
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conv_id,
+                role="assistant",
+                content=care3,
+                kind="plain",
+                created_at=base_ts + timedelta(minutes=5),
+            ),
+        ]
+        current_turn = ChatMessage(
+            user_id=user_id,
+            conversation_id=conv_id,
+            role="user",
+            content="我刚看到你的消息了。",
+            kind="user",
+            created_at=base_ts + timedelta(minutes=6),
+        )
+        rows.append(current_turn)
+        db.add_all(rows)
+        db.commit()
+        db.refresh(current_turn)
+
+        history, earlier_omitted, in_turn_omitted = _recent_history_seed(
+            db, user_id, conv_id, exclude_id=str(current_turn.id)
+        )
+        assert sum(len(item["content"]) for item in history) == 5000 <= _SEED_HISTORY_MAX_CHARS
+        assert history == [
+            {"role": "assistant", "content": care2},
+            {"role": "assistant", "content": care3},
+        ]
+        assert earlier_omitted == 1
+        assert in_turn_omitted == 0
     finally:
         db.close()
 
@@ -391,6 +495,7 @@ def test_sync_and_stream_external_adapter_forward_identical_history_and_omitted(
             {"role": "assistant", "content": "记住是十一点半。"},
         ],
         "history_omitted": 9,
+        "history_in_turn_omitted": 1,
     }
     agent_ext.call_agent_chat("u-parity", "再确认一下", "conv-1", **shared)
     list(agent_ext.stream_agent_chat("u-parity", "再确认一下", "conv-1", **shared))
@@ -401,6 +506,7 @@ def test_sync_and_stream_external_adapter_forward_identical_history_and_omitted(
     assert sync_payload == stream_payload
     assert stream_payload["history"] == shared["history"]
     assert stream_payload["history_omitted"] == 9
+    assert stream_payload["history_in_turn_omitted"] == 1
 
 
 def test_long_term_recall_kernel_covers_locatable_summary_only_and_unavailable(auth_headers, monkeypatch):
