@@ -36,6 +36,7 @@
 					v-model="statusNote"
 					placeholder="例如：最近一起盯复查和面试进展"
 					maxlength="120"
+					@input="onStatusNoteInput"
 				/>
 				<view class="save" :class="saving ? 'save disabled' : 'save'" @tap="onSaveAgreements">
 					<text class="save-text">{{ saving ? '保存中…' : '保存约定' }}</text>
@@ -147,6 +148,10 @@
 	let assistantFollowups = ref<Array<CommitmentItem>>([])
 	let pendingOutcomes = ref<Array<CommitmentItem>>([])
 	let saving = ref(false)
+	let agreementsRevision: number = 0
+	let statusNoteRevision: number = 0
+	let itemsRequestSeq: number = 0
+	let appliedItemsSeq: number = 0
 
 	let editingId = ref('')
 	let itemKind = ref('user_todo')
@@ -183,6 +188,18 @@
 		return '用户待办'
 	}
 
+	function sameStringList(a: Array<string>, b: Array<string>): boolean {
+		if (a.length != b.length) return false
+		for (let i = 0; i < a.length; i++) {
+			if (a[i] != b[i]) return false
+		}
+		return true
+	}
+
+	function onStatusNoteInput(): void {
+		statusNoteRevision = statusNoteRevision + 1
+	}
+
 	function applyItemsView(v: CommitmentStateView): void {
 		standingPromises.value = v.standingPromises.slice(0)
 		userTodos.value = v.userTodos.slice(0)
@@ -192,21 +209,54 @@
 
 	function applyView(v: CommitmentStateView): void {
 		agreements.value = v.agreements.slice(0)
+		agreementsRevision = agreementsRevision + 1
 		statusNote.value = v.statusNote
+		statusNoteRevision = statusNoteRevision + 1
 		applyItemsView(v)
 	}
 
+	function applyViewIfUnchanged(
+		v: CommitmentStateView,
+		reqItemsSeq: number,
+		reqAgreementsRev: number,
+		reqAgreements: Array<string>,
+		reqStatusNoteRev: number,
+		reqStatusNote: string
+	): void {
+		if (reqItemsSeq >= appliedItemsSeq) {
+			appliedItemsSeq = reqItemsSeq
+			applyItemsView(v)
+		}
+		if (agreementsRevision == reqAgreementsRev && sameStringList(agreements.value, reqAgreements)) {
+			agreements.value = v.agreements.slice(0)
+			agreementsRevision = agreementsRevision + 1
+		}
+		if (statusNoteRevision == reqStatusNoteRev && statusNote.value == reqStatusNote) {
+			statusNote.value = v.statusNote
+			statusNoteRevision = statusNoteRevision + 1
+		}
+	}
+
 	function reload(): void {
+		itemsRequestSeq = itemsRequestSeq + 1
+		const reqItemsSeq = itemsRequestSeq
+		const reqAgreementsRev = agreementsRevision
+		const reqAgreements = agreements.value.slice(0)
+		const reqStatusNoteRev = statusNoteRevision
+		const reqStatusNote = statusNote.value
 		fetchCommitments().then((v: CommitmentStateView | null) => {
 			if (v != null) {
-				applyView(v)
+				applyViewIfUnchanged(v, reqItemsSeq, reqAgreementsRev, reqAgreements, reqStatusNoteRev, reqStatusNote)
 			}
 		})
 	}
 
 	function reloadItems(): void {
+		itemsRequestSeq = itemsRequestSeq + 1
+		const reqItemsSeq = itemsRequestSeq
 		fetchCommitments().then((v: CommitmentStateView | null) => {
-			if (v != null) {
+			if (v != null && reqItemsSeq >= appliedItemsSeq) {
+				appliedItemsSeq = reqItemsSeq
 				applyItemsView(v)
 			}
 		})
@@ -222,6 +272,7 @@
 		const next = agreements.value.slice(0)
 		next.push(txt)
 		agreements.value = next
+		agreementsRevision = agreementsRevision + 1
 		newAgreement.value = ''
 	}
 
@@ -231,15 +282,22 @@
 			if (i != idx) next.push(agreements.value[i])
 		}
 		agreements.value = next
+		agreementsRevision = agreementsRevision + 1
 	}
 
 	function onSaveAgreements(): void {
 		if (saving.value) return
 		saving.value = true
-		saveCommitments(agreements.value, statusNote.value).then((v: CommitmentStateView | null) => {
+		itemsRequestSeq = itemsRequestSeq + 1
+		const reqItemsSeq = itemsRequestSeq
+		const reqAgreementsRev = agreementsRevision
+		const reqAgreements = agreements.value.slice(0)
+		const reqStatusNoteRev = statusNoteRevision
+		const reqStatusNote = statusNote.value
+		saveCommitments(reqAgreements, reqStatusNote).then((v: CommitmentStateView | null) => {
 			saving.value = false
 			if (v == null) return
-			applyView(v)
+			applyViewIfUnchanged(v, reqItemsSeq, reqAgreementsRev, reqAgreements, reqStatusNoteRev, reqStatusNote)
 			uni.showToast({ title: '已保存', icon: 'success' })
 		})
 	}

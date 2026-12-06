@@ -1191,3 +1191,9 @@ ShareSheet（须真机验"保存到相册"）。
   3. **[P2] 超长约定返回 500**（`backend/app/schemas/chat.py`、`docs/openapi.json`）：为 `CommitmentStateUpdateIn`/`CommitmentStatePatchIn` 的 `agreements` 元素增加 `StringConstraints(max_length=80)`，81 字约定在 FastAPI 请求层返回 422，并重导 `docs/openapi.json` 声明 `maxLength: 80`。
   4. **[P2] 计数 > 500 阻断 Agent 请求**（`agent/src/chat_service.py`）：移除 `CommitmentStateInjection` 三个计数上的 `le=500` 上限（保留 `ge=0`），与后端实际未完成条数契约统一。
 - 验证：隔离临时 PostgreSQL 上 `alembic upgrade head`（唯一 head `c09a1b2c3d4e`）、`alembic check` 零漂移、后端定向回归 101 项全过（新增 P1 并发迟到回合 + 单测、81 字 422 与 OpenAPI 断言、>500 计数边界）；离线 Agent 35 项（含 `test_context_commitment_state.py` 2 项 + `test_prompt_dynamic_blocks.py`/`test_prompt_layers_v2.py` 非 LangChain 33 项）通过；客户端草稿保留静态核验通过；`ruff check` 0 错。客户端 HBuilderX 编译与 2 项依赖 LangChain 的 Agent 用例因环境缺组件仍待隔离环境补测。
+
+## 2026-12-06 · C-09 第二轮复审返修（1 P1 + 1 P2）
+
+- **[P1] 消除历史特征匹配的跨日期拼凑误拦**（`backend/app/infra/_unfinished_hook_guards.py`）：移除 `_matches_prior_features` 中将 `known_dates`（含更正后日期）套到旧摘要/对象上的逻辑，严格按每条历史记录实际保存的 `(summary, target, due_date)` 匹配；同时限制 `_matches_previous_schedule` 仅作为无 `previous_dedupe_keys` 的 C-10 旧行回落，并在首次改写时把旧 `previous_due_dates` 绑定原 `(summary, target)` 迁入历史快照。新增单测及隔离 PostgreSQL 并发回归，验证 `12-09 陪阿姨复查` 更正为 `12-10 陪妈妈做心电图` 后，更正前进入的 `12-10 陪阿姨复查` 与 `12-09 陪妈妈做心电图` 独立提醒均保留，而省略日期或旧日期的迟到旧回合仍被拦截。
+- **[P2] 防止加载或保存迟到响应覆盖请求期间的新草稿**（`client/pages/commitments/commitments.uvue`）：为 `agreements` 与 `statusNote` 引入修订号（`agreementsRevision`/`statusNoteRevision`，含 `@input="onStatusNoteInput"`）及请求起始快照比对，并引入 `itemsRequestSeq`/`appliedItemsSeq` 保护事项列表顺序；`reload()` 与 `onSaveAgreements()` 改用 `applyViewIfUnchanged`，仅在对应字段自请求发起后未被继续编辑时回填表单。
+- 验证：隔离临时 PostgreSQL 上 `alembic upgrade head`、`alembic check` 零漂移，后端定向回归 **102 项全过**；离线 Agent 33 项（非 LangChain）与 `ruff check` 0 错；`commitments.uvue` 竞态保护静态核验通过。

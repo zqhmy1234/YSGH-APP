@@ -92,6 +92,12 @@ def _remember_snapshot(
     due_date: date | None,
     dedupe_key: str | None = None,
 ) -> None:
+    # Seed any legacy C-10 previous_due_dates against the pre-edit (summary, target) before mutating.
+    if not row.previous_dedupe_keys and row.previous_due_dates:
+        for legacy_due in row.previous_due_dates:
+            legacy_encoded = _encode_prior_feature(summary, target, legacy_due)
+            if legacy_encoded:
+                _remember_dedupe_key(row, legacy_encoded)
     encoded = _encode_prior_feature(summary, target, due_date)
     if encoded:
         _remember_dedupe_key(row, encoded)
@@ -191,8 +197,8 @@ def _row_to_item(row: ChatUnfinishedHook) -> UnfinishedHookItem:
 
 
 def _matches_previous_schedule(row: ChatUnfinishedHook, cand: HookCandidate) -> bool:
-    """Recognize stale requests using a superseded date without conflating future appointments."""
-    if cand.due_date not in (row.previous_due_dates or ()):
+    """Legacy fallback for C-10 rescheduled rows without per-revision previous_dedupe_keys snapshots."""
+    if row.previous_dedupe_keys or cand.due_date not in (row.previous_due_dates or ()):
         return False
     item = _row_to_item(row).model_copy(
         update={
@@ -204,33 +210,17 @@ def _matches_previous_schedule(row: ChatUnfinishedHook, cand: HookCandidate) -> 
 
 
 def _matches_prior_features(row: ChatUnfinishedHook, cand: HookCandidate) -> bool:
-    """Match a stale candidate against pre-edit hook features (even when date is omitted or wording varies)."""
+    """Match a stale candidate strictly against each saved pre-edit (summary, target, due_date) record."""
     entries = row.previous_dedupe_keys or ()
     if not entries:
         return False
     base = _row_to_item(row)
-    known_dates = {d for d in (row.previous_due_dates or ()) if d is not None}
-    if row.due_date is not None:
-        known_dates.add(row.due_date)
-
     for entry in entries:
         if cand.dedupe_key == entry:
             return True
         prior_item = _prior_entry_to_item(base, entry)
-        if prior_item is None:
-            continue
-        if hooks_are_duplicates(prior_item, cand):
+        if prior_item is not None and hooks_are_duplicates(prior_item, cand):
             return True
-        if cand.due_date is not None and cand.due_date in known_dates:
-            dated = prior_item.model_copy(
-                update={
-                    "due_date": cand.due_date,
-                    "dedupe_key": build_hook_dedupe_key(prior_item.summary, prior_item.target, cand.due_date),
-                }
-            )
-            if hooks_are_duplicates(dated, cand):
-                return True
-
     return False
 
 

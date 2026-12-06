@@ -879,3 +879,168 @@ def test_prior_feature_blocking_handles_omitted_date_paraphrase_and_distinct_ite
         updated_at=edit_time,
     )
     assert _blocked_candidate(legacy_row, undated_paraphrase, stale_turn) is True
+
+    # 7) 回归：原事项 12-09 陪阿姨复查 -> 更正为 12-10 陪妈妈做心电图；
+    #    不得把更正后的日期(12-10)套到旧摘要/对象上，也不得把旧日期(12-09)套到新摘要/对象上
+    rewritten_row = ChatUnfinishedHook(
+        id=str(uuid.uuid4()),
+        user_id=str(uuid.uuid4()),
+        kind="assistant_followup",
+        owner="assistant",
+        status="open",
+        summary="陪妈妈做心电图",
+        target="妈妈",
+        due_date=date(2026, 12, 10),
+        dedupe_key=build_hook_dedupe_key("陪妈妈做心电图", "妈妈", date(2026, 12, 10)),
+        evidence_source="user",
+        evidence_text="用户更正：陪妈妈做心电图",
+        previous_due_dates=[date(2026, 12, 8), orig_due],
+        previous_dedupe_keys=[],
+        match_only=False,
+        user_edited=True,
+        last_turn_at=edit_time,
+        updated_at=edit_time,
+    )
+    _remember_snapshot(
+        rewritten_row,
+        summary="陪阿姨去医院复查",
+        target="阿姨",
+        due_date=orig_due,
+        dedupe_key=orig_key,
+    )
+
+    # 候选日期恰好等于更正后日期(12-10)的独立「陪阿姨复查」不得被误拦
+    aunt_on_new_date = HookCandidate(
+        kind="assistant_followup",
+        owner="assistant",
+        summary="陪阿姨去医院复查",
+        target="阿姨",
+        due_date=date(2026, 12, 10),
+        dedupe_key=build_hook_dedupe_key("陪阿姨去医院复查", "阿姨", date(2026, 12, 10)),
+        evidence_source="user",
+        evidence_text="12月10日陪阿姨去医院复查",
+    )
+    assert _blocked_candidate(rewritten_row, aunt_on_new_date, stale_turn) is False
+
+    # 候选日期恰好等于更正前日期(12-09)的独立「陪妈妈做心电图」也不得被误拦
+    mom_on_old_date = HookCandidate(
+        kind="assistant_followup",
+        owner="assistant",
+        summary="陪妈妈做心电图",
+        target="妈妈",
+        due_date=orig_due,
+        dedupe_key=build_hook_dedupe_key("陪妈妈做心电图", "妈妈", orig_due),
+        evidence_source="user",
+        evidence_text="12月9日陪妈妈做心电图",
+    )
+    assert _blocked_candidate(rewritten_row, mom_on_old_date, stale_turn) is False
+
+    # 历史原日期(12-09 / 12-08)或省略日期的「陪阿姨复查」仍被准确拦截
+    aunt_on_old_date = HookCandidate(
+        kind="assistant_followup",
+        owner="assistant",
+        summary="带阿姨去医院做复查",
+        target="阿姨",
+        due_date=orig_due,
+        dedupe_key=build_hook_dedupe_key("带阿姨去医院做复查", "阿姨", orig_due),
+        evidence_source="user",
+        evidence_text="12月9日带阿姨去医院做复查",
+    )
+    assert _blocked_candidate(rewritten_row, aunt_on_old_date, stale_turn) is True
+    assert _blocked_candidate(rewritten_row, undated_paraphrase, stale_turn) is True
+
+
+def test_corrected_hook_does_not_block_independent_dated_reminder_matching_new_date(
+    client, auth_headers, cleanup_user, monkeypatch
+):
+    from app.db.session import SessionLocal
+    from app.main import app
+    from fastapi.testclient import TestClient
+
+    uid, headers = auth_headers("c09_indep_date")
+
+    pause_aunt_10 = threading.Event()
+    pause_mom_09 = threading.Event()
+    release_all = threading.Event()
+    call_num = {"n": 0}
+    lock = threading.Lock()
+
+    def _controlled_agent(user_id: str, message: str, conversation_id: str, **kw) -> AgentChatResult:
+        with lock:
+            call_num["n"] += 1
+            idx = call_num["n"]
+        if idx == 2:
+            pause_aunt_10.set()
+            assert release_all.wait(timeout=10), "timed out waiting for release_all (aunt 12-10)"
+            return AgentChatResult(text="好，12月10日提醒你陪阿姨复查。", latency_ms=20, raw={})
+        if idx == 3:
+            pause_mom_09.set()
+            assert release_all.wait(timeout=10), "timed out waiting for release_all (mom 12-09)"
+            return AgentChatResult(text="好，12月9日提醒你陪妈妈做心电图。", latency_ms=20, raw={})
+        return AgentChatResult(text="好，12月9日提醒你陪阿姨复查。", latency_ms=20, raw={})
+
+    monkeypatch.setattr("app.api.chat.call_agent_chat", _controlled_agent)
+
+    db = SessionLocal()
+    try:
+        # 1) 原始事项：2026-12-09 陪阿姨复查
+        r1 = client.post(
+            "/api/v1/chat/messages",
+            json={"content": "2026-12-09 提醒我陪阿姨复查"},
+            headers=headers,
+        )
+        assert r1.status_code == 200, r1.text
+        conv_id = r1.json()["data"]["conversation_id"]
+        initial = client.get("/api/v1/chat/commitments", headers=headers).json()["data"]["assistant_followups"]
+        assert len(initial) == 1
+        hook_id = initial[0]["id"]
+        assert initial[0]["due_date"] == "2026-12-09"
+
+        # 2) 更正前进入的两个明确日期独立提醒：12-10 陪阿姨复查、12-09 陪妈妈做心电图
+        def _send_turn(text: str) -> int:
+            with TestClient(app) as tc:
+                resp = tc.post(
+                    "/api/v1/chat/messages",
+                    json={"conversation_id": conv_id, "content": text},
+                    headers=headers,
+                )
+                return resp.status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_aunt_10 = pool.submit(_send_turn, "2026-12-10 提醒我陪阿姨复查")
+            assert pause_aunt_10.wait(timeout=10)
+            fut_mom_09 = pool.submit(_send_turn, "2026-12-09 提醒我陪妈妈做心电图")
+            assert pause_mom_09.wait(timeout=10)
+
+            # 3) 用户将原事项更正为 2026-12-10 陪妈妈做心电图
+            r_fix = client.patch(
+                f"/api/v1/chat/commitments/items/{hook_id}",
+                json={
+                    "summary": "陪妈妈做心电图",
+                    "target": "妈妈",
+                    "due_date": "2026-12-10",
+                },
+                headers=headers,
+            )
+            assert r_fix.status_code == 200, r_fix.text
+
+            # 4) 放行更正前进入的两个独立日期回合
+            release_all.set()
+            assert fut_aunt_10.result(timeout=10) == 200
+            assert fut_mom_09.result(timeout=10) == 200
+
+        after = client.get("/api/v1/chat/commitments", headers=headers).json()["data"]["assistant_followups"]
+        pairs = {(item["due_date"], item["target"], item["summary"]) for item in after}
+        assert any(d == "2026-12-10" and t == "妈妈" and "心电图" in s for d, t, s in pairs), after
+        assert any(d == "2026-12-10" and t == "阿姨" and "复查" in s for d, t, s in pairs), (
+            f"明确约在 12-10 的独立陪阿姨复查不应被更正后日期误拦: {after}"
+        )
+        assert any(d == "2026-12-09" and t == "妈妈" and "心电图" in s for d, t, s in pairs), (
+            f"明确约在 12-09 的独立陪妈妈做心电图不应被更正前日期误拦: {after}"
+        )
+        assert len(after) == 3, after
+    finally:
+        db.rollback()
+        cleanup_user(db, uid)
+        db.commit()
+        db.close()

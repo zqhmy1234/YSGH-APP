@@ -3,14 +3,14 @@
 > **规则**：本文件是「现在我们到哪了」的唯一来源。历史流水不另存台账——过去的取舍只从 `git log` 回看。
 > 历史长文不堆在这里；考古用 `git log`。
 
-**最后更新**：2026-12-04
+**最后更新**：2026-12-06
 **集成分支**：`codex/context-engineering` ｜ **集成基线**：`origin/develop@7750a2df`（实际 HEAD 以 `git rev-parse HEAD` 为准）
 
 ---
 
 ## 正在做什么
 
-**2026-12-04 · C-09 约定状态层**：已合并入 `codex/context-engineering` 并完成 1 项 P1 + 3 项 P2 返修。统一约定状态层（`chat_commitment_states` + `chat_unfinished_hooks` 用户更正权威字段 `user_edited`/`user_edited_at`/`previous_dedupe_keys`/`version`）提供 `/api/v1/chat/commitments` 与 `/items` 可查可改接口及客户端「我们的约定」页面（聊天顶条与设置页双入口）。明确区分 C-11（常驻承诺）、C-12（当下焦点）、C-10（单源未完成事项，`<= 300` 字）与 C-09（用户确认共同约定与状态备注，`<= 400` 字整条投影，去重 C-11 常驻承诺、不复制 C-10 事项正文）。返修已落定：① `previous_dedupe_keys` 保留 `v1|target|summary|date` 更正前特征并在迟到回合按更正前特征近似匹配（覆盖日期省略与措辞变化，零新增迁移）；② 客户端事项增改关仅刷新事项列表（`reloadItems`/`applyItemsView`），保留未保存的双方约定与备注草稿；③ `CommitmentStateUpdateIn`/`CommitmentStatePatchIn` 约束单条约定 `<= 80` 字（超长返回 422 并在 `docs/openapi.json` 声明 `maxLength: 80`）；④ 移除 Agent `CommitmentStateInjection` 的 `le=500` 计数上限与后端对齐。Alembic 唯一 head 保持 `c09a1b2c3d4e`（父迁移 `c10b2c3d4e5f`），隔离临时 PostgreSQL 上 `alembic upgrade head`、`alembic check` 与 101 项后端定向回归全过，离线 Agent Prompt 层 35 项（含计数边界）全过。客户端 HBuilderX CLI 编译/真机、依赖 `langchain_core` 的 2 项 Agent 集成测试及真实模型跨天遵循待隔离环境补测；通知调度（C-13）另计。
+**2026-12-06 · C-09 约定状态层**：已合并入 `codex/context-engineering` 并完成两轮复审返修。统一约定状态层（`chat_commitment_states` + `chat_unfinished_hooks` 用户更正权威字段 `user_edited`/`user_edited_at`/`previous_dedupe_keys`/`version`）提供 `/api/v1/chat/commitments` 与 `/items` 可查可改接口及客户端「我们的约定」页面（聊天顶条与设置页双入口）。明确区分 C-11（常驻承诺）、C-12（当下焦点）、C-10（单源未完成事项，`<= 300` 字）与 C-09（用户确认共同约定与状态备注，`<= 400` 字整条投影，去重 C-11 常驻承诺、不复制 C-10 事项正文）。两轮返修已落定：① `previous_dedupe_keys` 保留 `v1|target|summary|date` 更正前特征并在迟到回合严格按每条历史记录实际保存的 `(summary, target, due_date)` 匹配（覆盖日期省略与措辞变化，且绝不把更正后日期套到旧摘要/对象上，零新增迁移）；② 客户端事项增改关仅刷新事项列表（`reloadItems`/`applyItemsView`），且加载与保存的迟到响应仅在用户自请求发起后未继续编辑对应字段时回填表单（`applyViewIfUnchanged` + 字段修订号与快照比对）；③ `CommitmentStateUpdateIn`/`CommitmentStatePatchIn` 约束单条约定 `<= 80` 字（超长返回 422 并在 `docs/openapi.json` 声明 `maxLength: 80`）；④ 移除 Agent `CommitmentStateInjection` 的 `le=500` 计数上限与后端对齐。Alembic 唯一 head 保持 `c09a1b2c3d4e`（父迁移 `c10b2c3d4e5f`），隔离临时 PostgreSQL 上 `alembic upgrade head`、`alembic check` 与 102 项后端定向回归全过，离线 Agent Prompt 层 33 项（含 C-09 2 项）全过。客户端 HBuilderX CLI 编译/真机、依赖 `langchain_core` 的 2 项 Agent 集成测试及真实模型跨天遵循待隔离环境补测；通知调度（C-13）另计。
 
 **2026-12-04 · OpenAPI 门禁修复**：用固定的后端 Web 框架版本重导契约快照，补齐 FastAPI 为 7 个上传字段生成的 `format: binary`。OpenAPI 字节级校验、本地静态门禁及隔离环境全量门禁通过。GitHub Actions 结果待集成分支触发核验。
 
