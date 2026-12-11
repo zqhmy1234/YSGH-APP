@@ -32,6 +32,14 @@
 **2026-12-11 本地 `yishu` 库备份后重建**：先整库 `pg_dump -Fc` 并实测恢复到临时库
 （2010 users / 743 contents / 33 敏感行 / 57 表全部回来），再重建到 head `e2f3a4b5c6d7`
 （51 表，与 `ysg_merge_test` 一致）。备份：`<工作区>/backups/yishu_20261211_154747.dump`（含 `.sha256`）。
+**重建必须走 `scripts/init_db.py`**（建角色 + schema 属主 + 迁移）：直接 `createdb + alembic`
+会让表属主是 `ysg`，而应用连的是 `yishu_app` ⇒ `permission denied for table users`，
+rag 用例与 api_smoke 全红（12-11 实测踩过，已按权威路径重做）。
+
+**2026-12-11 full_gate 修复**：`scripts/check_verify_ledger.py` 仍指向 `6c97e4d` 已删除的
+`docs/parallel-dev-收尾/26_C-6_239项测试四态台账_20261023.md` ⇒ CI 该 blocking 步骤必然
+`exit 2`。改为两级：台账存在则逐项对拍；台账已删则校验快照自洽（总数/四态/id 数/不重叠），
+保留"防把未执行偷改成已过"的作用。
 
 **2026-12-11 CI 修复**：`agent_gate` 7 个失败已改（鉴权不回落 contextvar、工具计数口径、
 两条用例的完成态措辞、CI 关闭后端检索时两处 fixture 显式开启）；`full_gate` 清理步骤
