@@ -17,12 +17,15 @@
   敏感链路 44 passed、加密模块 sha256 与 11-13 基线一致。详见
   `docs/evidence/backend-step3-observation-expiry-check-20261211.md`。
 - **旧观察结论不沿用**：窗内 6 次 `yishu-api` 重启无记录；11-24 部署了 `releases/ys-7de26ec`，
-  12-10 又整体重启。**12-11 15:50 起在当前部署重起 7×24h 观察**，脚本
+  12-10 又整体重启。**12-11 16:13 起在当前部署重起 7×24h 观察**（worker 对齐后重写基线），脚本
   `scripts/ops/step3_observation_check.py`，基线 `docs/evidence/step3-observation-baseline-20261211.json`，
   口径见 `docs/evidence/step3-observation-restart-20261211.md`。
 - **两个未闭环**：① 密钥/合成密文复核缺 11-13 加密保管包；② 观察窗内 dump 已被 7 天保留删除。
-- **生产漂移**：worker 仍从 `/opt/yishu/backend` 启动，api/agent 已从 `releases/ys-7de26ec/backend` 启动；
-  修复（改 unit + 重启 worker）属生产写操作，**待用户点名授权**。
+- **生产漂移已修复（16:12:48）**：worker 原从 `/opt/yishu/backend` 启动，api/agent 从
+  `releases/ys-7de26ec/backend` 启动；用户点名授权后已把 unit 的 `WorkingDirectory` 对齐到
+  release 树并重启 worker（备份 `yishu-worker.service.pre-align-20261211`），两个进程 cwd 已一致，
+  队列 0/0，健康检查 200。观察起点顺延到 16:13，基线已重写。**agent 仍从 `/opt/yishu/agent/src`
+  启动（11-01 的树），未授权未动。**
 - **迁移红线**：生产 `e7b8c9d0e1f2` 落后仓库 head `e2f3a4b5c6d7` 共 10 个，其中含
   `t32b4c5d6e7f8_drop_profile_sensitive_plaintext_topic` ⇒ **生产禁止直接 `alembic upgrade head`**。
 

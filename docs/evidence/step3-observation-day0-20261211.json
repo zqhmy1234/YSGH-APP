@@ -1,8 +1,8 @@
 {
   "snapshot": {
-    "observed_at_utc": "2026-12-11T07:50:16+00:00",
-    "host_time": "2026-12-11T15:50:16+08:00",
-    "uptime": "up 5 weeks, 4 days, 17 hours, 53 minutes",
+    "observed_at_utc": "2026-12-11T08:13:06+00:00",
+    "host_time": "2026-12-11T16:13:06+08:00",
+    "uptime": "up 5 weeks, 4 days, 18 hours, 16 minutes",
     "services": [
       "active",
       "active",
@@ -21,14 +21,14 @@
     "crontab_sha": "171dc60102212accff4c4e66721e1da6f791c458daefb01243fc71cdca2b68e2",
     "api_working_dir": "/opt/yishu/releases/ys-7de26ec/backend",
     "worker_cwd": [
-      "/opt/yishu/backend"
+      "/opt/yishu/releases/ys-7de26ec/backend"
     ],
     "latest_backup": "/opt/yishu/backups/yishu-2026-12-11.dump",
     "latest_backup_stat": "442395 2026-12-11 03:10:02.273942898 +0800",
     "queue_high": 0,
     "queue_low": 0,
     "disk_root": "/dev/vda3        40G   23G   15G  61% /",
-    "mem": "Mem:           15325        2420        4830          51        8461       12905"
+    "mem": "Mem:           15325        2425        4824          51        8461       12899"
   },
   "checks": [
     {

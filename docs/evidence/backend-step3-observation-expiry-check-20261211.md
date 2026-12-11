@@ -63,6 +63,7 @@ pytest backend/tests/test_profile_sensitive_crypto.py \
 1. **观察窗内有 6 次 `yishu-api` 重启**：11-13 22:41、23:36；11-14 06:35；11-17 23:21:49、23:21:59、23:29:07。全部是 `Stopped→Started`（主动重启，非崩溃），内核无 OOM。`11-14~11-20 工作汇报` 写的是"服务器侧未执行新运维"，**没有对应记录**。
 2. **被观察的部署已不存在**：11-24 部署了 `releases/ys-7de26ec`，迁移前进到 `e7b8c9d0e1f2`；12-10 07:00 三服务又整体重启过一次。
 3. **worker 跑的是旧代码树**：api/agent 的 `WorkingDirectory` 是 `releases/ys-7de26ec/backend`，worker 是 `/opt/yishu/backend`；两树 `diff` 有 287 行差异，新树里的 `memory.py` / `persona.py` / `chat_history.py` 等模块旧树没有。队列当前为 0，worker 存活。
+   **已于 2026-12-11 16:12:48 修复**（用户点名授权）：unit 的 `WorkingDirectory` 对齐到 release 树并重启 worker，两个进程 cwd 均为 `releases/ys-7de26ec/backend`，队列 0/0，健康检查 200；详见 `docs/evidence/step3-observation-restart-20261211.md`。
 4. **生产落后仓库 10 个迁移**：生产 `e7b8c9d0e1f2`，仓库 head `e2f3a4b5c6d7`。这 10 个里包含 `t32b4c5d6e7f8_drop_profile_sensitive_plaintext_topic` ⇒ **生产上不得直接 `alembic upgrade head`**。
 
 ## 六、阻塞项（需要用户提供）

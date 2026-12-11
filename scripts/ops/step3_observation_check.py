@@ -38,6 +38,12 @@ USER_DEFAULT = "root"
 PG_CONTAINER = "yishu-postgres"
 PG_DB = "yishu"
 
+# SQL 单独成常量：一是让 S608（SQL 拼接）静态检查能看出 SQL 本身是写死的，
+# 二是插值只剩容器名/库名两个模块常量，不存在外部输入。
+SQL_MIGRATION = "select version_num from alembic_version;"
+SQL_TABLE_COUNT = "select count(*) from information_schema.tables where table_schema='public';"
+SQL_SENSITIVE_COUNT = "select count(*) from profile_sensitive;"
+
 
 def _run(ssh, cmd: str, timeout: int = 30) -> str:
     _stdin, stdout, stderr = ssh.exec_command(cmd, timeout=timeout)
@@ -64,7 +70,9 @@ def collect(ssh) -> dict:
     """抓一次只读快照。所有命令均为读操作。"""
     psql = f"docker exec {PG_CONTAINER} psql -U postgres -d {PG_DB} -tAc"
     snapshot: dict = {
-        "observed_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        # noqa: UP017 —— 本机巡检跑在 paramiko 所在的解释器上（本机为 Python 3.7），
+        # `datetime.UTC` 是 3.11+ 才有；仓库 lint 的 py311 口径不适用于这个运维脚本。
+        "observed_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),  # noqa: UP017
         "host_time": _run(ssh, "date -Is"),
         "uptime": _run(ssh, "uptime -p"),
         "services": _run(ssh, "systemctl is-active yishu-api yishu-agent yishu-worker cron").splitlines(),
@@ -73,14 +81,9 @@ def collect(ssh) -> dict:
         "health_api": _run(ssh, "curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8011/healthz"),
         "health_agent": _run(ssh, "curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8300/health"),
         "health_backend": _run(ssh, "curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8010/healthz"),
-        "migration": _run(ssh, f"{psql} \"select version_num from alembic_version;\""),
-        "public_tables": _first_int(
-            _run(
-                ssh,
-                f"{psql} \"select count(*) from information_schema.tables where table_schema='public';\"",
-            )
-        ),
-        "sensitive_rows": _first_int(_run(ssh, f"{psql} \"select count(*) from profile_sensitive;\"")),
+        "migration": _run(ssh, f'{psql} "{SQL_MIGRATION}"'),
+        "public_tables": _first_int(_run(ssh, f'{psql} "{SQL_TABLE_COUNT}"')),
+        "sensitive_rows": _first_int(_run(ssh, f'{psql} "{SQL_SENSITIVE_COUNT}"')),
         "crypto_source_sha": _first_token(
             _run(ssh, "sha256sum /opt/yishu/backend/app/services/profile_sensitive_crypto.py 2>/dev/null"),
             "MISSING",
@@ -99,7 +102,10 @@ def collect(ssh) -> dict:
             }
         ),
         "latest_backup": _run(ssh, "ls -1t /opt/yishu/backups/yishu-*.dump 2>/dev/null | head -1"),
-        "latest_backup_stat": _run(ssh, "stat -c '%s %y' $(ls -1t /opt/yishu/backups/yishu-*.dump 2>/dev/null | head -1) 2>/dev/null"),
+        "latest_backup_stat": _run(
+            ssh,
+            "stat -c '%s %y' $(ls -1t /opt/yishu/backups/yishu-*.dump 2>/dev/null | head -1) 2>/dev/null",
+        ),
         "queue_high": _first_int(_run(ssh, "docker exec yishu-redis redis-cli -n 0 LLEN rq:queue:high")),
         "queue_low": _first_int(_run(ssh, "docker exec yishu-redis redis-cli -n 0 LLEN rq:queue:low")),
         "disk_root": _run(ssh, "df -h / | tail -1"),
@@ -169,7 +175,9 @@ def main() -> int:
         return 2
 
     client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    # 只信任本机 known_hosts 里已有的主机指纹；未知主机直接拒绝（不自动信任）。
+    client.load_system_host_keys()
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
     try:
         client.connect(
             args.host,

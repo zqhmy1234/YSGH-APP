@@ -8,8 +8,8 @@
 
 | 项 | 值 |
 |---|---|
-| 起点 | 2026-12-11 15:50 CST（Day 0 基线时间） |
-| 最早届满 | 2026-12-18 15:50 CST（连续 7×24h） |
+| 起点 | 2026-12-11 16:13 CST（worker 代码树对齐后的 Day 0 基线） |
+| 最早届满 | 2026-12-18 16:13 CST（连续 7×24h） |
 | 执行方式 | `scripts/ops/step3_observation_check.py` 每日只读巡检 |
 | 观察对象 | 生产 `8.159.145.112` 的 `yishu-api / yishu-agent / yishu-worker / cron` |
 | 不在本轮范围 | 删旧 `topic` 列、步骤 8、任何生产写操作 |
@@ -27,15 +27,18 @@
 | crypto_source_sha | `515d18c4158d3bcb94ad9be0dd1410aff3a482c2b7a4e4f32cf567e145f73a21` |
 | crontab_sha | `171dc60102212accff4c4e66721e1da6f791c458daefb01243fc71cdca2b68e2` |
 | api_working_dir | `/opt/yishu/releases/ys-7de26ec/backend` |
-| worker_cwd | `/opt/yishu/backend`（**已知偏离**，见下） |
+| worker_cwd | `/opt/yishu/releases/ys-7de26ec/backend`（16:12:48 对齐后） |
 | nrestarts | `0 / 0 / 0` |
 
 ## 三、已知偏离（Day 0 时点）
 
-1. **worker 代码树漂移**：worker 仍从 `/opt/yishu/backend` 启动，api/agent 已从
-   `releases/ys-7de26ec/backend` 启动。修复动作（改 unit + 重启 worker）属于生产写操作，
-   **待用户明确点名授权后执行**；执行后需重写基线（`worker_cwd` 会变）。
-2. **agent 同样从 `/opt/yishu/agent/src` 启动**（11-01 的树），release 里也有 `agent/`。
+1. ~~**worker 代码树漂移**~~ **已修复（2026-12-11 16:12:48，用户点名授权）**：
+   `/etc/systemd/system/yishu-worker.service` 的 `WorkingDirectory` 已改为
+   `/opt/yishu/releases/ys-7de26ec/backend`，unit 备份在
+   `/opt/yishu/backups/yishu-worker.service.pre-align-20261211`；重启后 worker 与
+   scheduler 两个进程的 cwd 均为 release 树，队列 0/0，api/agent 健康检查 200。
+   观察起点因此从 15:50 顺延到 16:13（基线已重写）。
+2. **agent 仍从 `/opt/yishu/agent/src` 启动**（11-01 的树），release 里也有 `agent/`。
    本轮观察先只记录，不在未授权时改动。
 
 ## 四、每日怎么跑
