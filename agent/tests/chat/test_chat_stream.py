@@ -96,11 +96,11 @@ def test_deltas_then_single_final():
     final = events[-1][1]
     assert final["_diag"]["status"] == "passed"
     assert final["_diag"]["streamed"] is True
-    # ⚠️ 计数口径沿用同步版 `_count_tool_messages` / `tool_call_distribution`：
-    # 一次工具调用会同时被「AIMessage.tool_calls」与「ToolMessage」各记一次 ⇒ 值为 2。
-    # 这里**刻意不改**（改了流式/同步两端口径就不一致，跨端点比延迟会失去可比性）。
-    assert final["_diag"]["tool_calls"] == 2
-    assert final["_diag"]["tool_dist"] == {"search_memories": 2}
+    # 计数口径与同步版 `_count_tool_messages` / `tool_call_distribution` 一致：
+    # 2026-12-01 起按 tool_call id 对齐，一次调用只算一次（此前 ToolMessage 与
+    # AIMessage.tool_calls 各记一次 ⇒ 翻倍成 2，是已修的老 bug）。
+    assert final["_diag"]["tool_calls"] == 1
+    assert final["_diag"]["tool_dist"] == {"search_memories": 1}
     assert final["messages"][-1].content == text
 
 
@@ -119,7 +119,9 @@ def test_tool_call_only_chunks_are_not_previewed():
 def test_validation_failure_replaces_preview(monkeypatch):
     """校验不过且可重试 ⇒ 出 `replace`（整段），终态取重试轮，validator_rounds=1。"""
     bad = "hello 我记下了"  # 含英文 ⇒ 命中语言限制（可重试的纯输出形态问题）
-    good = "好的，已经帮你记下了"
+    # 重试稿必须能过第 7 项（禁报"存/记"完成态，2026-11-30 起），
+    # 否则会进入第 3 轮阈值外 ⇒ rounds_exhausted，测不到"重试成功"这条路径。
+    good = "湖边散步听着真舒服。"
     agent = _FakeAgent(
         deltas=[bad],
         messages=[HumanMessage(content="记一下"), AIMessage(content=bad)],
@@ -213,8 +215,9 @@ def test_meta_cards_from_tool_result():
     )
     msgs = [HumanMessage(content="记一下")]
     msgs += _save_pair("c1", "今天在湖边散步很开心", result_json)
-    msgs.append(AIMessage(content="已经帮你记下了"))
-    agent = _FakeAgent(deltas=["已经帮你记下了"], messages=msgs)
+    # 正文需过第 7 项（禁报存/记完成态）；卡片内容取自工具回执，与这句措辞无关。
+    msgs.append(AIMessage(content="湖边散步听着真舒服。"))
+    agent = _FakeAgent(deltas=["湖边散步听着真舒服。"], messages=msgs)
 
     meta = _events(agent)[-1][1]["_meta"]
     assert len(meta["cards"]) == 1
@@ -233,7 +236,7 @@ def test_meta_title_truncated_for_long_content():
     result_json = '{"success": true, "memory_id": "m-2", "category": "事件", "mood": "平静", "topics": []}'
     msgs = [HumanMessage(content="记一下")]
     msgs += _save_pair("c1", long_text, result_json)
-    msgs.append(AIMessage(content="记下了"))
+    msgs.append(AIMessage(content="今天心情不错。"))
     meta = _events(_FakeAgent(messages=msgs))[-1][1]["_meta"]
 
     title = meta["cards"][0]["title"]

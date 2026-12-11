@@ -3,7 +3,7 @@
 > **规则**：本文件是「现在我们到哪了」的唯一来源。历史流水不另存台账——过去的取舍只从 `git log` 回看。
 > 历史长文不堆在这里；考古用 `git log`。
 
-**最后更新**：2026-12-02
+**最后更新**：2026-12-11
 **分支**：`develop` ｜ **HEAD**：以 `git rev-parse HEAD` 为准
 **工作树**：合并远程 force-push 的 163 提交后待提交
 **远端**：`origin/develop` 已被 force-push 改写；本次以合并保留双方历史
@@ -12,7 +12,29 @@
 
 ## 正在做什么
 
-**2026-12-02 合并远程 force-push（最新）**：远程 `develop` 从 `6c2a02d` 长出新历史（`0b86a8c`，163 个提交）并改写历史；本地 8 个提交（RAG 消融、门禁修复、真值转换）与之分叉。已合并并解决 29 个冲突：agent 旧模块按远程重构删除、恢复 `agent/src/storage` 与 `init_test_db` CI 步骤、后端 `services→infra` 迁移、RAG 消融代码自动落到 `domain/search` + `infra/vector_store`；远程已独立修复消息 UUID bug（取远程），本地保留并发双写修复与漂移守卫。待跑全量门禁/CI 后推送。
+**2026-12-11 步骤 3 只读复核 + 观察期重启（最新）**：
+- **复核实测**：四服务健康、cron、备份恢复（本机 PG17 隔离库，54 表 / 迁移号 / 列结构指纹 / 行数全部一致）、
+  敏感链路 44 passed、加密模块 sha256 与 11-13 基线一致。详见
+  `docs/evidence/backend-step3-observation-expiry-check-20261211.md`。
+- **旧观察结论不沿用**：窗内 6 次 `yishu-api` 重启无记录；11-24 部署了 `releases/ys-7de26ec`，
+  12-10 又整体重启。**12-11 15:50 起在当前部署重起 7×24h 观察**，脚本
+  `scripts/ops/step3_observation_check.py`，基线 `docs/evidence/step3-observation-baseline-20261211.json`，
+  口径见 `docs/evidence/step3-observation-restart-20261211.md`。
+- **两个未闭环**：① 密钥/合成密文复核缺 11-13 加密保管包；② 观察窗内 dump 已被 7 天保留删除。
+- **生产漂移**：worker 仍从 `/opt/yishu/backend` 启动，api/agent 已从 `releases/ys-7de26ec/backend` 启动；
+  修复（改 unit + 重启 worker）属生产写操作，**待用户点名授权**。
+- **迁移红线**：生产 `e7b8c9d0e1f2` 落后仓库 head `e2f3a4b5c6d7` 共 10 个，其中含
+  `t32b4c5d6e7f8_drop_profile_sensitive_plaintext_topic` ⇒ **生产禁止直接 `alembic upgrade head`**。
+
+**2026-12-11 本地 `yishu` 库备份后重建**：先整库 `pg_dump -Fc` 并实测恢复到临时库
+（2010 users / 743 contents / 33 敏感行 / 57 表全部回来），再重建到 head `e2f3a4b5c6d7`
+（51 表，与 `ysg_merge_test` 一致）。备份：`<工作区>/backups/yishu_20261211_154747.dump`（含 `.sha256`）。
+
+**2026-12-11 CI 修复**：`agent_gate` 7 个失败已改（鉴权不回落 contextvar、工具计数口径、
+两条用例的完成态措辞、CI 关闭后端检索时两处 fixture 显式开启）；`full_gate` 清理步骤
+`app.services.vector_store` → `app.infra.vector_store`（合并后 services→infra 迁移的漏改）。
+
+**2026-12-02 合并远程 force-push**：远程 `develop` 从 `6c2a02d` 长出新历史（`0b86a8c`，163 个提交）并改写历史；本地 8 个提交（RAG 消融、门禁修复、真值转换）与之分叉。已合并并解决 29 个冲突：agent 旧模块按远程重构删除、恢复 `agent/src/storage` 与 `init_test_db` CI 步骤、后端 `services→infra` 迁移、RAG 消融代码自动落到 `domain/search` + `infra/vector_store`；远程已独立修复消息 UUID bug（取远程），本地保留并发双写修复与漂移守卫。待跑全量门禁/CI 后推送。
 
 **2026-11-25 步骤3观察期已届满（11-20 22:24），复核待执行**：截至本日未见届满复核证据；复核清单见 `docs/步骤3_观察届满复核清单_20261125.md`。在完成密文/hash、API/回响/导出、备份与密钥恢复复核前，**不登记步骤 8、不删除旧 topic 列**。本段只更新状态，不代替实测。
 
