@@ -66,6 +66,7 @@ class Usage(LingquModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    cached_prompt_tokens: int | None = Field(default=None, ge=0)
 
 
 class ModelRequest(LingquModel):
@@ -77,6 +78,9 @@ class ModelRequest(LingquModel):
     # OpenAI-style complete conversation. ``engine`` prefers this when present
     # and only falls back to the [system, user] pair for legacy callers.
     messages: tuple[dict[str, Any], ...] = ()
+    # Server-marked synthetic user-role indices in ``messages`` (validation feedback /
+    # rolling summary) that must not act as turn boundaries during outbound trimming.
+    non_boundary_indices: tuple[int, ...] = ()
     # OpenAI function schemas produced by ``LingquChatModel.bind_tools``.
     tools: tuple[dict[str, Any], ...] = ()
     max_tokens: int = Field(ge=50, le=8192, default=1200)
@@ -132,6 +136,7 @@ class LLMRequest(LingquModel):
     system: str = Field(min_length=1, max_length=8000)
     user: str = Field(min_length=1, max_length=8000)
     messages: tuple[dict[str, Any], ...] = ()
+    non_boundary_indices: tuple[int, ...] = ()
     tools: tuple[str, ...] = ()
     tool_schemas: tuple[dict[str, Any], ...] = ()
     max_chars: int = Field(ge=50, le=8192, default=1200)

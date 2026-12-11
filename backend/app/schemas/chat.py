@@ -8,10 +8,10 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any, Literal
+from datetime import date, datetime
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 # 契约枚举（客户端 TabAi 的渲染分支依据）
 ReplyKind = Literal["bubble", "plain", "cards", "confirm", "typing", "plain+chips"]
@@ -56,12 +56,31 @@ class ChatReplyOut(BaseModel):
     created_at: str
 
 
+class ChatStatePointerOut(BaseModel):
+    """C-12 会话状态指针：当前话题 / 情绪基调 / 尚未回应的事项（缺依据时保留 null/空）。"""
+
+    conversation_id: str | None = Field(None, description="所属会话 ID；无会话时为 null")
+    current_topic: str | None = Field(None, description="当前话题；缺依据时为 null（未知）")
+    emotional_tone: str | None = Field(None, description="情绪基调；无明确用户证据时为 null（不推定）")
+    unanswered_items: list[str] = Field(default_factory=list, description="尚未回应的事项列表")
+    source: Literal["conversation", "empty"] = Field(
+        "empty", description="conversation=已有有效对话更新；empty=新账号或旧账号尚无状态"
+    )
+    version: int = Field(0, description="状态指针单调版本号")
+    last_turn_seq: int = Field(0, description="最后一次生效轮次序号（并发防回退水位）")
+    last_turn_at: str | None = Field(None, description="最后一次生效对话时间（ISO-8601）")
+    updated_at: str | None = Field(None, description="状态指针更新时间（ISO-8601）")
+
+
 class ChatMessageOut(BaseModel):
     """POST /chat/messages 响应。"""
 
     conversation_id: str
     reply: ChatReplyOut
     latency_ms: int = Field(..., description="本后端观测到的端到端耗时（含 agent 单轮）")
+    state_pointer: ChatStatePointerOut | None = Field(
+        None, description="本轮完成后最新的会话状态指针（C-12）"
+    )
 
 
 class ChatHistoryItemOut(BaseModel):
@@ -99,6 +118,9 @@ class ChatHistoryOut(BaseModel):
     )
     limit: int | None = Field(None, description="本次生效的页长；null = 全量模式")
     has_more: bool = Field(False, description="true = 本次窗口之外还有更早的消息")
+    state_pointer: ChatStatePointerOut | None = Field(
+        None, description="本会话当前状态指针（C-12；缺状态时返回 source=empty）"
+    )
 
 
 class ChatConversationOut(BaseModel):
@@ -112,7 +134,128 @@ class ChatConversationOut(BaseModel):
     last_message_at: datetime
     message_count: int
     preview: str = Field("", description="该会话第一条用户消息的前 40 字")
+    state_pointer: ChatStatePointerOut | None = Field(
+        None, description="本会话当前状态指针（C-12）"
+    )
 
 
 class ChatConversationListOut(BaseModel):
     conversations: list[ChatConversationOut]
+
+
+class UnfinishedHookOut(BaseModel):
+    """C-10 未完成钩子账单条视图（公开读取，含归属、日期、对象与证据摘要）。"""
+
+    id: str
+    kind: Literal["user_todo", "assistant_followup", "pending_outcome"]
+    owner: Literal["user", "assistant", "shared"]
+    status: Literal["open", "completed", "cancelled"]
+    summary: str
+    target: str | None = None
+    due_date: str | None = Field(None, description="已落定的本地日期 YYYY-MM-DD；无明确日期时为 null")
+    evidence_source: Literal["user", "assistant", "both"]
+    evidence_text: str
+    mention_count: int = 1
+    user_edited: bool = False
+    version: int = 1
+    close_reason: str | None = None
+    closed_at: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class UnfinishedHookListOut(BaseModel):
+    """C-10 未完成钩子账列表响应（旧账号无记录时诚实返回 source=empty、items=[]）。"""
+
+    source: Literal["ledger", "empty"] = "empty"
+    total_open: int = 0
+    injected_count: int = 0
+    items: list[UnfinishedHookOut] = Field(default_factory=list)
+
+
+class UnfinishedHookCloseIn(BaseModel):
+    """手动关闭未完成钩子（完成或取消）。"""
+
+    status: Literal["completed", "cancelled"] = "completed"
+    reason: str | None = Field(None, max_length=120, description="可选关闭说明")
+
+
+class CommitmentBudgetOut(BaseModel):
+    """C-09 与 C-10 出站预算及实际投影统计。"""
+
+    commitment_max_chars: int = 400
+    commitment_rendered_chars: int = 0
+    commitment_injected_agreements: int = 0
+    hooks_max_chars: int = 300
+    hooks_injected_count: int = 0
+
+
+class CommitmentStateOut(BaseModel):
+    """C-09 约定状态层统一视图（双方约过什么 / 谁答应做什么 / 还有什么悬着）。"""
+
+    source: Literal["user", "derived", "empty"] = "empty"
+    agreements: list[str] = Field(default_factory=list, description="用户确认的双方现行约定（C-09 自持）")
+    standing_promises: list[str] = Field(
+        default_factory=list, description="引用自不变量表（C-11）的长期承诺（只读引用，出站不重复注入）"
+    )
+    status_note: str | None = Field(None, description="用户确认的当前约定状态说明")
+    user_todos: list[UnfinishedHookOut] = Field(
+        default_factory=list, description="用户答应/要做的未完成事项（引用 C-10 真源）"
+    )
+    assistant_followups: list[UnfinishedHookOut] = Field(
+        default_factory=list, description="助手答应跟进/提醒的未完成事项（引用 C-10 真源）"
+    )
+    pending_outcomes: list[UnfinishedHookOut] = Field(
+        default_factory=list, description="悬着未决的事项（引用 C-10 真源）"
+    )
+    closed_items: list[UnfinishedHookOut] = Field(
+        default_factory=list, description="已关闭事项（仅 include_closed=true 时返回，不进模型未完成注入）"
+    )
+    version: int = 0
+    updated_at: str | None = None
+    budget: CommitmentBudgetOut = Field(default_factory=CommitmentBudgetOut)
+
+
+CommitmentAgreementStr = Annotated[str, StringConstraints(max_length=80)]
+
+
+class CommitmentStateUpdateIn(BaseModel):
+    """整体保存用户的双方约定与当前状态说明（PUT）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agreements: list[CommitmentAgreementStr] = Field(default_factory=list, max_length=12)
+    status_note: str | None = Field(None, max_length=120)
+
+
+class CommitmentStatePatchIn(BaseModel):
+    """局部更正用户的双方约定或状态说明（PATCH）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agreements: list[CommitmentAgreementStr] | None = Field(default=None, max_length=12)
+    status_note: str | None = Field(default=None, max_length=120)
+
+
+class CommitmentItemCreateIn(BaseModel):
+    """用户主动新增一条待办/跟进/悬决约定（直接写入 C-10 真源并标记 user_edited=true）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["user_todo", "assistant_followup", "pending_outcome"] = "user_todo"
+    summary: str = Field(..., min_length=1, max_length=64)
+    target: str | None = Field(None, max_length=40)
+    due_date: date | None = None
+
+
+class CommitmentItemPatchIn(BaseModel):
+    """用户更正单条约定事项的内容、归属、日期或状态（优先级高于自动抽取）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["user_todo", "assistant_followup", "pending_outcome"] | None = None
+    summary: str | None = Field(None, min_length=1, max_length=64)
+    target: str | None = Field(None, max_length=40)
+    due_date: date | None = None
+    status: Literal["open", "completed", "cancelled"] | None = None
+    close_reason: str | None = Field(None, max_length=120)

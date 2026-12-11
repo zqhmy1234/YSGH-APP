@@ -35,7 +35,7 @@ def bucket_of(user_id: str) -> int:
     """确定性分桶 0–99。空 user_id 归 0（落到 B 组，便于本地联调）。"""
     if not user_id:
         return 0
-    h = hashlib.sha1(user_id.encode("utf-8", "ignore")).hexdigest()
+    h = hashlib.sha1(user_id.encode("utf-8", "ignore"), usedforsecurity=False).hexdigest()
     return int(h[:8], 16) % 100
 
 

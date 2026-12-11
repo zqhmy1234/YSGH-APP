@@ -22,6 +22,7 @@ from app.api import (  # noqa: E501
     auth,
     capsules,
     chat,
+    chat_commitments,
     chat_history,
     classify,
     contents,
@@ -167,6 +168,7 @@ def create_app() -> FastAPI:
     app.include_router(users.router)  # BB1 GET /api/v1/users/me（当前用户信息·手机号服务端掩码）
     app.include_router(chat.router)  # AG5 AI 对话域（反代 Agent 服务；客户端 TabAi 契约）
     app.include_router(chat_history.router)  # 会话历史分页（与 chat 同前缀，独立模块控体积）
+    app.include_router(chat_commitments.router)  # C-09 约定状态层（用户可查可改，复用 C-10/C-11 真源）
     app.include_router(memory.router)  # B5-02 Agent L3 记忆快照（include_in_schema=False）
     app.include_router(persona.router)  # B7 陪伴关系（三组完整句子 + 人物卡选择）
     app.include_router(agent_profile.router)  # Agent L3：profile digest/persons/echo（include_in_schema=False）

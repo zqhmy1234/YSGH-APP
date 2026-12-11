@@ -1,0 +1,219 @@
+/**
+ * C-09 约定状态层客户端封装：双方约过什么 / 谁答应做什么 / 还有什么悬着。
+ *
+ * 契约对齐 docs/openapi.json：
+ *   GET  /api/v1/chat/commitments
+ *   PUT  /api/v1/chat/commitments
+ *   POST /api/v1/chat/commitments/items
+ *   PUT  /api/v1/chat/commitments/items/{id}
+ *
+ * 约定同 utils/chat_state_api.uts：resolve-only（失败 resolve(null)，不伪造默认数据）；
+ * 登出/切换账号由 session_reset 调用 clearCommitmentsState() 清理内存态并递增代数。
+ */
+import { ref } from 'vue'
+import { get, request, dataObj } from './api'
+import {
+	PATH_CHAT_COMMITMENTS,
+	PATH_CHAT_COMMITMENT_ITEMS,
+	PATH_CHAT_COMMITMENT_ITEM
+} from './contract'
+
+export class CommitmentItem {
+	id: string
+	kind: string
+	owner: string
+	status: string
+	summary: string
+	target: string
+	dueDate: string
+	userEdited: boolean
+
+	constructor(
+		id: string,
+		kind: string,
+		owner: string,
+		status: string,
+		summary: string,
+		target: string,
+		dueDate: string,
+		userEdited: boolean
+	) {
+		this.id = id
+		this.kind = kind
+		this.owner = owner
+		this.status = status
+		this.summary = summary
+		this.target = target
+		this.dueDate = dueDate
+		this.userEdited = userEdited
+	}
+}
+
+export class CommitmentStateView {
+	source: string
+	agreements: Array<string>
+	standingPromises: Array<string>
+	statusNote: string
+	userTodos: Array<CommitmentItem>
+	assistantFollowups: Array<CommitmentItem>
+	pendingOutcomes: Array<CommitmentItem>
+	version: number
+	updatedAt: string
+
+	constructor(
+		source: string,
+		agreements: Array<string>,
+		standingPromises: Array<string>,
+		statusNote: string,
+		userTodos: Array<CommitmentItem>,
+		assistantFollowups: Array<CommitmentItem>,
+		pendingOutcomes: Array<CommitmentItem>,
+		version: number,
+		updatedAt: string
+	) {
+		this.source = source
+		this.agreements = agreements
+		this.standingPromises = standingPromises
+		this.statusNote = statusNote
+		this.userTodos = userTodos
+		this.assistantFollowups = assistantFollowups
+		this.pendingOutcomes = pendingOutcomes
+		this.version = version
+		this.updatedAt = updatedAt
+	}
+}
+
+export let commitmentState = ref<CommitmentStateView | null>(null)
+let _sessionEpoch: number = 0
+
+function parseStrings(arr: Array<any> | null): Array<string> {
+	const out: Array<string> = []
+	if (arr == null) {
+		return out
+	}
+	for (let i = 0; i < arr.length; i++) {
+		const v = arr[i]
+		if (typeof v == 'string') {
+			const s = (v as string).trim()
+			if (s != '') {
+				out.push(s)
+			}
+		}
+	}
+	return out
+}
+
+function parseHookItems(arr: Array<any> | null): Array<CommitmentItem> {
+	const out: Array<CommitmentItem> = []
+	if (arr == null) {
+		return out
+	}
+	for (let i = 0; i < arr.length; i++) {
+		const raw = arr[i] as UTSJSONObject
+		out.push(new CommitmentItem(
+			raw.getString('id') ?? '',
+			raw.getString('kind') ?? 'user_todo',
+			raw.getString('owner') ?? 'user',
+			raw.getString('status') ?? 'open',
+			raw.getString('summary') ?? '',
+			raw.getString('target') ?? '',
+			raw.getString('due_date') ?? '',
+			raw.getBoolean('user_edited') ?? false
+		))
+	}
+	return out
+}
+
+function parseCommitmentState(d: UTSJSONObject | null): CommitmentStateView | null {
+	if (d == null) {
+		return null
+	}
+	return new CommitmentStateView(
+		d.getString('source') ?? 'empty',
+		parseStrings(d.getArray('agreements')),
+		parseStrings(d.getArray('standing_promises')),
+		d.getString('status_note') ?? '',
+		parseHookItems(d.getArray('user_todos')),
+		parseHookItems(d.getArray('assistant_followups')),
+		parseHookItems(d.getArray('pending_outcomes')),
+		d.getNumber('version') ?? 0,
+		d.getString('updated_at') ?? ''
+	)
+}
+
+export function fetchCommitments(): Promise<CommitmentStateView | null> {
+	const reqEpoch = _sessionEpoch
+	return new Promise<CommitmentStateView | null>((resolve) => {
+		get(PATH_CHAT_COMMITMENTS).then((body: UTSJSONObject | null) => {
+			if (reqEpoch != _sessionEpoch || body == null) {
+				resolve(null)
+				return
+			}
+			const parsed = parseCommitmentState(dataObj(body))
+			if (parsed != null) {
+				commitmentState.value = parsed
+			}
+			resolve(parsed)
+		})
+	})
+}
+
+export function saveCommitments(
+	agreements: Array<string>,
+	statusNote: string
+): Promise<CommitmentStateView | null> {
+	const reqEpoch = _sessionEpoch
+	const body: UTSJSONObject = {
+		agreements: agreements,
+		status_note: statusNote.trim() != '' ? statusNote.trim() : null
+	}
+	return new Promise<CommitmentStateView | null>((resolve) => {
+		request(PATH_CHAT_COMMITMENTS, 'PUT', body, 15000).then((res: UTSJSONObject | null) => {
+			if (reqEpoch != _sessionEpoch || res == null) {
+				resolve(null)
+				return
+			}
+			const parsed = parseCommitmentState(dataObj(res))
+			if (parsed != null) {
+				commitmentState.value = parsed
+			}
+			resolve(parsed)
+		})
+	})
+}
+
+export function createCommitmentItem(
+	kind: string,
+	summary: string,
+	target: string,
+	dueDate: string
+): Promise<boolean> {
+	const body: UTSJSONObject = {
+		kind: kind,
+		summary: summary.trim(),
+		target: target.trim() != '' ? target.trim() : null,
+		due_date: dueDate.trim() != '' ? dueDate.trim() : null
+	}
+	return new Promise<boolean>((resolve) => {
+		request(PATH_CHAT_COMMITMENT_ITEMS, 'POST', body, 15000).then((res: UTSJSONObject | null) => {
+			resolve(res != null && dataObj(res) != null)
+		})
+	})
+}
+
+export function updateCommitmentItem(
+	itemId: string,
+	body: UTSJSONObject
+): Promise<boolean> {
+	const path = PATH_CHAT_COMMITMENT_ITEM.replace('{id}', itemId)
+	return new Promise<boolean>((resolve) => {
+		request(path, 'PUT', body, 15000).then((res: UTSJSONObject | null) => {
+			resolve(res != null && dataObj(res) != null)
+		})
+	})
+}
+
+export function clearCommitmentsState(): void {
+	_sessionEpoch = _sessionEpoch + 1
+	commitmentState.value = null
+}

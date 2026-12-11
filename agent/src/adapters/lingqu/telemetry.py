@@ -23,6 +23,7 @@ class CallRecord:
     latency_ms: int
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cached_prompt_tokens: int | None = None
     error_kind: str = ""
     fallback_index: int = 0
 
@@ -51,6 +52,7 @@ class Telemetry:
             latency_ms=max(0, int(latency_ms)),
             prompt_tokens=usage.prompt_tokens if usage else 0,
             completion_tokens=usage.completion_tokens if usage else 0,
+            cached_prompt_tokens=usage.cached_prompt_tokens if usage else None,
             error_kind=error_kind,
             fallback_index=fallback_index,
         )

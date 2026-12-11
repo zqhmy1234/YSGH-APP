@@ -36,17 +36,17 @@ from sqlalchemy.orm import Session
 
 from app.api import make_router
 from app.api.chat_care_helpers import _chat_actor, _guard_care_flags, _resolve_care_crisis_signal
-from app.api.chat_dynamic import environment_payload, memory_snapshot_payload
+from app.api.chat_dynamic import (
+    allocate_turn_ingress,
+    build_turn_context,
+    persist_assistant_reply_with_state,
+    record_chat_reply_state,
+)
 from app.api.chat_helpers import (
     _KEEPALIVE_INTERVAL_S,
     _SSE_INTERNAL_CODE,
     _SSE_INTERNAL_MESSAGE,
     _crisis_reply,
-    _kind_for,
-    _persona_payload,
-    _persona_with_digest,
-    _recent_history,
-    _reply_payload,
     _resolve_conversation_id,
     _sse,
     _to_reply,
@@ -63,15 +63,18 @@ from app.core.errors import (
 from app.db.models import ChatMessage, User
 from app.db.session import SessionLocal, get_db
 from app.domain.guard.empathy import check_empathy
-from app.domain.human import build_response_brief
 
 # persona 域名空间的使用已随 `_persona_with_digest` 一起下沉到 chat_helpers
 # （2026-11-29：chat.py 触到 600 行棘轮，两个纯函数搬走）。
+from app.infra.chat_state import DbChatStateAdapter, get_chat_state_port
 from app.infra.crisis import DbCrisisAdapter, get_crisis_port
 from app.infra.guard import GUARD_PORT
+from app.infra.invariants import DbInvariantsAdapter, get_invariants_port
 from app.infra.memory import DbMemoryAdapter, get_memory_port
 from app.infra.persona import DbPersonaAdapter, get_persona_port
+from app.ports.chat_state import ChatStatePort
 from app.ports.crisis import CrisisPort
+from app.ports.invariants import InvariantsPort
 from app.ports.memory import MemoryPort
 from app.ports.persona import PersonaPort
 from app.schemas.chat import ChatMessageIn, ChatMessageOut, ChatReplyOut
@@ -97,6 +100,8 @@ def post_message(
     crisis: CrisisPort = Depends(get_crisis_port),
     persona_port: PersonaPort = Depends(get_persona_port),
     memory_port: MemoryPort = Depends(get_memory_port),
+    invariants_port: InvariantsPort = Depends(get_invariants_port),
+    chat_state_port: ChatStatePort = Depends(get_chat_state_port),
 ):
     """发一条消息，返回智能体回复（非流式；失败不伪造）。"""
     started = time.monotonic()
@@ -104,7 +109,8 @@ def post_message(
     _guard_care_flags(req, is_carescheduler)
     conversation_id = _resolve_conversation_id(db, str(user.id), req.conversation_id)
 
-    # 1) 先落用户消息（agent 失败也要留痕："问了但没答上"可复盘）
+    # 1) 先落用户消息并分配入站轮次序号与服务器入站时钟（agent 失败也要留痕，并发/重试严格按入站顺序防回退）
+    turn_seq, turn_at = allocate_turn_ingress(db, chat_state_port, str(user.id), conversation_id)
     user_row = ChatMessage(
         user_id=str(user.id),
         conversation_id=conversation_id,
@@ -116,56 +122,58 @@ def post_message(
     )
     db.add(user_row)
     db.commit()
-    # T29: 取数据库真正分配的 chat_messages.id 作 evidence 锚点。commit 后 refresh
-    # 确保 server_default=gen_random_uuid() 的值已回填；绝不交给 LLM 自报。
-    db.refresh(user_row)
+    db.refresh(user_row)  # T29: 取 DB 分配的真实 chat_messages.id 作 evidence 锚点
     message_id = str(user_row.id)
 
     # 1.5) B7-04: T2/T3 在 L3 短路 —— 固定话术、0 次 LLM、不拼角色卡。
-    # 先落用户消息再短路，保证"问了但没进模型"也可复盘；危机事件单独留痕。
     signal = _resolve_care_crisis_signal(req, crisis_rules.scan(req.content))
     if signal.level in ("t2", "t3"):
         reply_row = _crisis_reply(
             db, user_id=str(user.id), conversation_id=conversation_id, signal=signal,
             crisis_port=crisis,
         )
+        state_out = record_chat_reply_state(
+            chat_state_port,
+            user_id=str(user.id),
+            conversation_id=conversation_id,
+            user_message_id=message_id,
+            user_text=req.content,
+            reply_row=reply_row,
+            turn_seq=turn_seq,
+            turn_at=turn_at,
+            hidden=req.hidden,
+            care_observation=req.care_observation,
+        )
         return ApiResponse(
             data=ChatMessageOut(
                 conversation_id=conversation_id,
                 reply=_to_reply(reply_row),
                 latency_ms=int((time.monotonic() - started) * 1000),
+                state_pointer=state_out,
             )
         )
 
-    # 2) 调 agent（**单次尝试**：见 services/external/agent.py 的幂等性说明，不套重试）
-    # D→A 契约（T29/T27）：persona.profile_digest = 600 字画像段；
-    # response_brief.message_id = 本轮真实 user 消息 id（evidence 锚点，非 LLM 自报）。
-    persona = _persona_with_digest(db, str(user.id), _persona_payload(persona_port, str(user.id)))
-    response_brief = build_response_brief(req.content, message_id=message_id).model_dump()
-    # 动态层（2026-11-28）：环境是事实；记忆读不到时显式 unavailable，绝不让 agent 假装记得。
-    environment = environment_payload()
-    try:
-        memory_snapshot = memory_snapshot_payload(memory_port.read(str(user.id)))
-    except Exception:  # noqa: BLE001 —— 记忆读失败不能打断对话
-        logger.exception("记忆快照读取失败 user=%s conv=%s", user.id, conversation_id)
-        memory_snapshot = {"status": "unavailable", "note": "store_unavailable", "recent": []}
+    # 2) 调 agent（单次尝试不套重试）：注入 persona / invariants(C-11) / state_pointer(C-12) / 动态层
+    turn_ctx = build_turn_context(
+        db,
+        user_id=str(user.id),
+        conversation_id=conversation_id,
+        message_id=message_id,
+        content=req.content,
+        persona_port=persona_port,
+        memory_port=memory_port,
+        invariants_port=invariants_port,
+        chat_state_port=chat_state_port,
+    )
     try:
         result = call_agent_chat(
             user_id=str(user.id),
             message=req.content,
             conversation_id=conversation_id,
-            persona=persona,
-            response_brief=response_brief,
-            environment=environment,
-            memory_snapshot=memory_snapshot,
             care_observation=req.care_observation,
             crisis_level=req.crisis_level,
             cadence_tier=req.cadence_tier,
-            # 单会话下这份历史通常用不到（checkpoint 里有）；只在图状态为空时播种，
-            # 作用是 checkpoint 丢了也不失忆（D-026 末段）
-            history=_recent_history(
-                db, str(user.id), conversation_id, exclude_id=message_id
-            ),
+            **turn_ctx,
         )
     except AgentServiceError as exc:
         code = ERR_CHAT_002 if exc.http_status == 504 else ERR_CHAT_001
@@ -214,28 +222,28 @@ def post_message(
         if hard:
             raise ApiError(ERR_CHAT_004, "AI 回复未通过温度检查，已拦截", http=422)
 
-    # 3) 落回复（含结构化附加：cards/chips —— 形态由 `_kind_for` 统一判定）
-    reply_payload = _reply_payload(result.meta)
-    cards = (reply_payload or {}).get("cards") or []
-    chips = (reply_payload or {}).get("chips") or []
-    reply_row = ChatMessage(
+    # 3) 落回复 + 更新状态指针（与流式端点共用同一实现）
+    reply_row, state_out = persist_assistant_reply_with_state(
+        db,
+        chat_state_port,
         user_id=str(user.id),
         conversation_id=conversation_id,
-        role="assistant",
-        content=result.text,
-        kind=_kind_for(result.text, cards, chips),
-        payload=reply_payload,
+        user_message_id=message_id,
+        user_text=req.content,
+        reply_text=result.text,
+        meta=result.meta,
         agent_latency_ms=result.latency_ms,
+        turn_seq=turn_seq,
+        turn_at=turn_at,
+        hidden=req.hidden,
+        care_observation=req.care_observation,
     )
-    db.add(reply_row)
-    db.commit()
-    db.refresh(reply_row)
-
     return ApiResponse(
         data=ChatMessageOut(
             conversation_id=conversation_id,
             reply=_to_reply(reply_row),
             latency_ms=int((time.monotonic() - started) * 1000),
+            state_pointer=state_out,
         )
     )
 
@@ -275,7 +283,8 @@ def post_message_stream(
     conversation_id = _resolve_conversation_id(db, str(user.id), req.conversation_id)
     user_id = str(user.id)
 
-    # 1) 先落用户消息（agent 失败也要留痕——同非流式的第 1 步）
+    # 1) 先落用户消息并分配入站轮次序号与服务器入站时钟（与非流式同口径）
+    turn_seq, turn_at = allocate_turn_ingress(db, DbChatStateAdapter(db), user_id, conversation_id)
     user_row = ChatMessage(
         user_id=user_id,
         conversation_id=conversation_id,
@@ -287,7 +296,6 @@ def post_message_stream(
     )
     db.add(user_row)
     db.commit()
-    # T29: 与非流式同口径 —— 锚点是数据库分配的真实 id，闭包里只读不改写。
     db.refresh(user_row)
     message_id = str(user_row.id)
 
@@ -324,22 +332,21 @@ def post_message_stream(
                 try:
                     _offer(("status", {"stage": "accepted"}))
                     reply_row = _crisis_reply(
-                        session,
-                        user_id=user_id,
-                        conversation_id=conversation_id,
-                        signal=signal,
-                        crisis_port=DbCrisisAdapter(session),
+                        session, user_id=user_id, conversation_id=conversation_id,
+                        signal=signal, crisis_port=DbCrisisAdapter(session),
                     )
-                    _offer(
-                        (
-                            "done",
-                            {
-                                "conversation_id": conversation_id,
-                                "reply": _to_reply(reply_row).model_dump(),
-                                "latency_ms": int((time.monotonic() - started) * 1000),
-                            },
-                        )
+                    state_out = record_chat_reply_state(
+                        DbChatStateAdapter(session), user_id=user_id, conversation_id=conversation_id,
+                        user_message_id=message_id, user_text=req.content, reply_row=reply_row,
+                        turn_seq=turn_seq, turn_at=turn_at, hidden=req.hidden,
+                        care_observation=req.care_observation,
                     )
+                    _offer(("done", {
+                        "conversation_id": conversation_id,
+                        "reply": _to_reply(reply_row).model_dump(),
+                        "latency_ms": int((time.monotonic() - started) * 1000),
+                        "state_pointer": state_out.model_dump() if state_out else None,
+                    }))
                 except Exception:  # noqa: BLE001 —— 安全回复失败如实报错，不伪造
                     logger.exception("危机短话术落库失败 user=%s conv=%s", user_id, conversation_id)
                     session.rollback()
@@ -364,32 +371,26 @@ def post_message_stream(
             session = SessionLocal()
             try:
                 _offer(("status", {"stage": "accepted"}))
-                persona = _persona_with_digest(
-                    session, user_id, _persona_payload(DbPersonaAdapter(session), user_id)
+                chat_state_adapter = DbChatStateAdapter(session)
+                turn_ctx = build_turn_context(
+                    session,
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    content=req.content,
+                    persona_port=DbPersonaAdapter(session),
+                    memory_port=DbMemoryAdapter(session),
+                    invariants_port=DbInvariantsAdapter(session),
+                    chat_state_port=chat_state_adapter,
                 )
-                response_brief = build_response_brief(
-                    req.content, message_id=message_id
-                ).model_dump()
-                environment = environment_payload()
-                try:
-                    memory_snapshot = memory_snapshot_payload(DbMemoryAdapter(session).read(user_id))
-                except Exception:  # noqa: BLE001 —— 记忆读失败不能打断流式对话
-                    logger.exception("流式记忆快照读取失败 user=%s conv=%s", user_id, conversation_id)
-                    memory_snapshot = {"status": "unavailable", "note": "store_unavailable", "recent": []}
                 for kind, payload in stream_agent_chat(
                     user_id=user_id,
                     message=req.content,
                     conversation_id=conversation_id,
-                    persona=persona,
-                    response_brief=response_brief,
-                    environment=environment,
-                    memory_snapshot=memory_snapshot,
                     care_observation=req.care_observation,
                     crisis_level=req.crisis_level,
                     cadence_tier=req.cadence_tier,
-                    history=_recent_history(
-                        session, user_id, conversation_id, exclude_id=message_id
-                    ),
+                    **turn_ctx,
                 ):
                     if kind == "delta":
                         raw_preview += str(payload)
@@ -492,33 +493,28 @@ def post_message_stream(
                     )
                     return
 
-                # 3) 落回复 + 终稿帧（形态与结构化附加的口径同非流式端点）。
-                # 落库**必然先于** done 帧投递（同序保证：客户端收到 done 时数据已持久化）
-                reply_payload = _reply_payload(final_meta)
-                cards = (reply_payload or {}).get("cards") or []
-                chips = (reply_payload or {}).get("chips") or []
-                reply_row = ChatMessage(
+                # 3) 落回复 + 更新状态指针 + 终稿帧（与非流式端点共用同一实现，落库先于 done 帧）
+                reply_row, state_out = persist_assistant_reply_with_state(
+                    session,
+                    chat_state_adapter,
                     user_id=user_id,
                     conversation_id=conversation_id,
-                    role="assistant",
-                    content=final_text,
-                    kind=_kind_for(final_text, cards, chips),
-                    payload=reply_payload,
+                    user_message_id=message_id,
+                    user_text=req.content,
+                    reply_text=final_text,
+                    meta=final_meta,
                     agent_latency_ms=agent_latency_ms,
+                    turn_seq=turn_seq,
+                    turn_at=turn_at,
+                    hidden=req.hidden,
+                    care_observation=req.care_observation,
                 )
-                session.add(reply_row)
-                session.commit()
-                session.refresh(reply_row)
-                _offer(
-                    (
-                        "done",
-                        {
-                            "conversation_id": conversation_id,
-                            "reply": _to_reply(reply_row).model_dump(),
-                            "latency_ms": int((time.monotonic() - started) * 1000),
-                        },
-                    )
-                )
+                _offer(("done", {
+                    "conversation_id": conversation_id,
+                    "reply": _to_reply(reply_row).model_dump(),
+                    "latency_ms": int((time.monotonic() - started) * 1000),
+                    "state_pointer": state_out.model_dump() if state_out else None,
+                }))
             except AgentServiceError as exc:
                 code = ERR_CHAT_002 if exc.http_status == 504 else ERR_CHAT_001
                 logger.warning(

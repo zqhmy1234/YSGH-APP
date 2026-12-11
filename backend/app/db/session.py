@@ -2,7 +2,7 @@
 import sys
 from collections.abc import Generator
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -33,6 +33,12 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 
 class Base(DeclarativeBase):
     """ORM 基类"""
+
+
+def advisory_xact_lock(db: Session, key: int) -> None:
+    """Hold a PostgreSQL advisory lock until the caller's transaction ends."""
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(select(func.pg_advisory_xact_lock(key)))
 
 
 def get_db() -> Generator[Session, None, None]:

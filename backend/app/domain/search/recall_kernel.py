@@ -20,7 +20,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from app.domain.search.pg_fallback import _pg_exact_search
@@ -67,11 +67,27 @@ class _Candidate:
     dense_score: float = 0.0
     sparse_score: float = 0.0
     content_type: str = "text"
+    place: str | None = None
+    event_id: str | None = None
+    event_title: str | None = None
+    time_weight: float = 1.0
+    matched_fields: tuple[str, ...] = ()
 
 
 def _gap_code(channel: str, exc: BaseException) -> str:
     """稳定的 gap code：通道名 + 异常类名，便于门禁断言与日志聚合。"""
     return f"{channel}:{type(exc).__name__}"
+
+
+def _first_evidence_id(evidence: Any) -> str:
+    first = evidence[0] if evidence and isinstance(evidence[0], dict) else None
+    return str(first.get("id") or first.get("content_id") or "") if first else ""
+
+
+def _row_taken_at(valid_from: Any, recorded_at: Any) -> datetime | None:
+    if isinstance(valid_from, date) and not isinstance(valid_from, datetime):
+        return datetime.combine(valid_from, datetime.min.time(), tzinfo=UTC)
+    return valid_from or recorded_at
 
 
 def _as_datetime(value: date | datetime | None, *, end: bool = False) -> datetime | None:
@@ -124,19 +140,10 @@ class RecallKernel:
         clarify = detect_ambiguity(q)
         if clarify:
             return SearchResult(
-                query=q.q,
-                intent="text",
-                hits=[],
-                summaries=[],
-                total=0,
-                has_more=False,
+                query=q.q, intent="text", hits=[], summaries=[], total=0, has_more=False,
                 latency_ms=int((time.perf_counter() - start) * 1000),
-                status="partial",
-                gap=[],
-                gaps=[],
-                clarify=clarify,
-                reason="ambiguous_query",
-                layers=list(q.layers),
+                status="partial", gap=[], gaps=[], clarify=clarify,
+                reason="ambiguous_query", layers=list(q.layers),
             )
 
         queries = [q.q] + normalize_alternates(q.alternates)
@@ -188,12 +195,16 @@ class RecallKernel:
                 ids = [str(r["content_id"]) for r in rows]
                 for row in rows:
                     cid = str(row["content_id"])
+                    raw_fields = row.get("matched_fields")
+                    matched_fields = (
+                        tuple(str(f) for f in raw_fields if f) if isinstance(raw_fields, (list, tuple)) else ()
+                    )
                     self._put_meta(meta, cid, _Candidate(
-                        cid=cid,
-                        text=str(row.get("text") or ""),
-                        channel="keyword",
-                        exact_score=float(row.get("exact_score") or 0.0),
-                        content_type="text",
+                        cid=cid, text=str(row.get("text") or ""), taken_at=row.get("taken_at"),
+                        content_id=cid, channel="keyword", exact_score=float(row.get("exact_score") or 0.0),
+                        content_type=str(row.get("content_type") or "text"), place=row.get("place"),
+                        event_id=row.get("event_id"), event_title=row.get("event_title"),
+                        matched_fields=matched_fields,
                     ))
                 keyword_votes.append((text, ids))
                 channels_ok.add("keyword")
@@ -239,50 +250,52 @@ class RecallKernel:
             # 不改投票名次、也不把两列分数混算。
             return item.rrf_score * (0.70 + 0.30 * tw) + 0.02 * exact + 0.05 * scores.get(item.id, 0.0)
 
-        s_ranked = rerank_within_column(
-            s_fused, lambda item: _scorer(item, rerank_scores_s), limit=q.limit
-        )
-        w_ranked = rerank_within_column(
-            w_fused, lambda item: _scorer(item, rerank_scores_w), limit=q.limit
-        )
+        s_ranked = rerank_within_column(s_fused, lambda item: _scorer(item, rerank_scores_s), limit=q.limit)
+        w_ranked = rerank_within_column(w_fused, lambda item: _scorer(item, rerank_scores_w), limit=q.limit)
 
         hits = self._to_hits(s_ranked, meta, column="S")
         summaries = self._to_hits(w_ranked, meta, column="W")
 
-        # 5) 三态判定：任一通道失败 → partial；原文列真查过且无命中才允许 empty。
+        # 5) 三态判定：任一通道失败 → partial；原文列真查过且无命中才允许 empty；
+        #    仅命中无正文定位线索（如只命中事件标题的无文案照片）或仅命中摘要列 ⇒ partial。
+        has_original_hits = any(
+            h.source_kind == "original" and bool((h.text or h.snippet or "").strip())
+            for h in hits
+        )
         s_was_queried = "dense" in channels_tried or "keyword" in channels_tried
         raw_channels_ok = bool({"dense", "sparse", "keyword"} & channels_ok) or "ledger" in channels_ok
         if gap:
             status = "partial"
         elif not hits and not summaries and s_was_queried and raw_channels_ok:
             status = "empty"
-        elif not hits:
-            # 只有摘要列有命中 ⇒ 不能冒充"原文已证实"
-            status = "partial" if summaries else "empty"
+        elif not has_original_hits:
+            status = "partial" if (hits or summaries) else "empty"
         else:
             status = "grounded"
 
-        reason = {
-            "grounded": "原文列命中",
-            "partial": "部分通道失败或仅摘要列命中，结果不完整",
-            "empty": "原文列已查询且无命中",
-        }[status]
+        if status == "grounded":
+            reason = "原文列命中"
+        elif status == "empty":
+            reason = "原文列已查询且无命中"
+        elif not gap and not has_original_hits and hits and not summaries:
+            reason = "仅命中事件或媒体定位线索，缺少原文"
+        elif not gap and not has_original_hits and hits and summaries:
+            reason = "仅命中摘要或定位线索，缺少原文"
+        elif not gap and not hits and summaries:
+            reason = "仅命中摘要或卡片，缺少原文"
+        elif gap and not hits and not summaries:
+            reason = "检索通道不可用，来源暂不可达"
+        elif gap and not has_original_hits and hits and not summaries:
+            reason = "部分通道失败且仅命中定位线索，缺少原文"
+        elif gap and not has_original_hits and summaries:
+            reason = "部分通道失败且仅摘要列命中，结果不完整"
+        else:
+            reason = "部分通道失败，结果不完整"
 
         return SearchResult(
-            query=q.q,
-            rewritten_query=None,
-            intent="text",
-            hits=hits,
-            summaries=summaries,
-            total=len(hits),
-            has_more=False,
-            latency_ms=int((time.perf_counter() - start) * 1000),
-            degraded=bool(gap),
-            status=status,
-            gap=gap,
-            gaps=list(gap),
-            clarify=None,
-            reason=reason,
+            query=q.q, rewritten_query=None, intent="text", hits=hits, summaries=summaries,
+            total=len(hits), has_more=False, latency_ms=int((time.perf_counter() - start) * 1000),
+            degraded=bool(gap), status=status, gap=gap, gaps=list(gap), clarify=None, reason=reason,
             layers=list(q.layers),
             trace=[{"channels": sorted(channels_ok), "tried": sorted(channels_tried),
                     "alternates": len(queries) - 1, "k": 60}],
@@ -332,38 +345,37 @@ class RecallKernel:
 
     @staticmethod
     def _put_meta(meta: dict[str, _Candidate], cid: str, candidate: _Candidate) -> None:
-        """同 id 多通道命中时保留信息最丰富的一份（不覆盖 evidence）。"""
+        """同 id 多通道命中时合并最丰富的正文与溯源锚点（不覆盖已有 evidence）。"""
         old = meta.get(cid)
         if old is None:
             meta[cid] = candidate
             return
-        if candidate.exact_score > old.exact_score or (not old.text and candidate.text):
-            meta[cid] = _Candidate(
-                cid=cid,
-                text=candidate.text or old.text,
-                summary=candidate.summary or old.summary,
-                taken_at=candidate.taken_at or old.taken_at,
-                evidence_id=candidate.evidence_id or old.evidence_id,
-                entry_id=candidate.entry_id or old.entry_id,
-                content_id=candidate.content_id or old.content_id,
-                channel=old.channel or candidate.channel,
-                exact_score=max(old.exact_score, candidate.exact_score),
-                dense_score=max(old.dense_score, candidate.dense_score),
-                sparse_score=max(old.sparse_score, candidate.sparse_score),
-                content_type=candidate.content_type or old.content_type,
-            )
+        primary, secondary = (candidate, old) if (
+            candidate.exact_score > old.exact_score or (not old.text and bool(candidate.text))
+        ) else (old, candidate)
+        meta[cid] = _Candidate(
+            cid=cid, text=primary.text or secondary.text, summary=primary.summary or secondary.summary,
+            taken_at=old.taken_at or candidate.taken_at,
+            evidence_id=old.evidence_id or candidate.evidence_id,
+            entry_id=old.entry_id or candidate.entry_id,
+            content_id=old.content_id or candidate.content_id,
+            channel=old.channel or candidate.channel,
+            exact_score=max(old.exact_score, candidate.exact_score),
+            dense_score=max(old.dense_score, candidate.dense_score),
+            sparse_score=max(old.sparse_score, candidate.sparse_score),
+            content_type=primary.content_type or secondary.content_type,
+            place=old.place or candidate.place,
+            event_id=old.event_id or candidate.event_id,
+            event_title=old.event_title or candidate.event_title,
+            matched_fields=tuple(dict.fromkeys((*old.matched_fields, *candidate.matched_fields))),
+        )
 
     def _vector_filters(self, q: SearchQuery) -> dict:
         """只传**非时间**硬过滤；时间只 weighting，绝不进 Qdrant payload filter。"""
         filters: dict[str, Any] = {"user_id": str(self._user_id)} if self._user_id else {}
-        if q.content_types:
-            filters["content_types"] = q.content_types
-        if q.place:
-            filters["place"] = q.place
-        if q.tag:
-            filters["tag"] = q.tag
-        if q.person_id:
-            filters["person_id"] = q.person_id
+        for key in ("content_types", "place", "tag", "person_id"):
+            if val := getattr(q, key):
+                filters[key] = val
         return filters
 
     def _vector_votes(
@@ -453,6 +465,7 @@ class RecallKernel:
         stmt = select(MemoryEntry).where(
             MemoryEntry.user_id == str(self._user_id),
             MemoryEntry.valid_to.is_(None),
+            MemoryEntry.sensitivity != "forbidden",
         )
         if sensitivity_observation:
             # T32：观察期未届满，敏感条目不进召回路径；不删列、不改 schema。
@@ -462,6 +475,7 @@ class RecallKernel:
         stmt_c = select(MemoryFactClaim).where(
             MemoryFactClaim.user_id == str(self._user_id),
             MemoryFactClaim.valid_to.is_(None),
+            MemoryFactClaim.status != "rejected",
         )
         claims = list(self._db.execute(stmt_c.limit(CANDIDATE_WINDOW)).scalars())
 
@@ -486,23 +500,17 @@ class RecallKernel:
         w_ids: list[str] = []
         for row in entries:
             eid = str(row.entry_id)
-            evidence = row.evidence or []
-            evidence_id = ""
-            if evidence and isinstance(evidence[0], dict):
-                evidence_id = str(evidence[0].get("id") or "")
             self._put_meta(meta, eid, _Candidate(
                 cid=eid, text=str(row.text or ""), summary=str(row.summary or ""),
-                evidence_id=evidence_id, entry_id=eid, channel="ledger",
+                taken_at=_row_taken_at(row.valid_from, row.recorded_at),
+                evidence_id=_first_evidence_id(row.evidence), entry_id=eid, channel="ledger",
             ))
         for row in claims:
             cid = str(row.claim_id)
-            evidence = row.evidence or []
-            evidence_id = ""
-            if evidence and isinstance(evidence[0], dict):
-                evidence_id = str(evidence[0].get("id") or "")
             self._put_meta(meta, cid, _Candidate(
-                cid=cid, summary=str(row.value or ""), evidence_id=evidence_id,
-                channel="ledger",
+                cid=cid, summary=str(row.value or ""),
+                taken_at=_row_taken_at(row.valid_from, row.recorded_at),
+                evidence_id=_first_evidence_id(row.evidence), channel="ledger",
             ))
 
         for text in queries:
@@ -542,26 +550,31 @@ class RecallKernel:
             text = (candidate.text if candidate else "") or ""
             summary = (candidate.summary if candidate else "") or ""
             body = text if column == "S" else (summary or text)
+            has_verbatim = bool(body.strip())
+            source_kind = ("original" if has_verbatim else "locator") if column == "S" else "summary"
+            trace: dict[str, Any] = {
+                "matched": [candidate.channel] if candidate else [],
+                "rrf": item.rrf_score,
+                "votes": item.votes,
+                "ranks": list(item.ranks),
+            }
+            if candidate and candidate.matched_fields:
+                trace["matched_fields"] = list(candidate.matched_fields)
             hits.append(SearchHit(
                 content_id=(candidate.content_id or item.id) if candidate else item.id,
                 content_type=candidate.content_type if candidate else "text",
-                text=body or None,
+                text=body if has_verbatim else None,
                 taken_at=candidate.taken_at if candidate else None,
-                place=None,
-                event_id=None,
-                event_title=None,
+                place=candidate.place if candidate else None,
+                event_id=candidate.event_id if candidate else None,
+                event_title=candidate.event_title if candidate else None,
                 score=round(item.rrf_score, 8),
-                trace={
-                    "matched": [candidate.channel] if candidate else [],
-                    "rrf": item.rrf_score,
-                    "votes": item.votes,
-                    "ranks": list(item.ranks),
-                },
+                trace=trace,
                 evidence_id=(candidate.evidence_id if candidate else "") or item.id,
                 channel=(candidate.channel if candidate else "") or "ledger",
-                snippet=body[:200],
+                snippet=body[:200] if has_verbatim else "",
                 cite_as=f"{column}{idx}",
-                source_kind="original" if column == "S" else "summary",
+                source_kind=source_kind,
                 entry_id=(candidate.entry_id if candidate else "") or item.id,
                 column=column,
                 rrf_score=item.rrf_score,

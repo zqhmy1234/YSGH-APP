@@ -74,6 +74,7 @@ def stub_backend(monkeypatch):
 
     monkeypatch.setenv("AGENT_BACKEND_BASE_URL", "http://127.0.0.1:8010")
     monkeypatch.setenv("AGENT_BACKEND_TOKEN", "test-token")
+    monkeypatch.setenv("AGENT_BACKEND_SEARCH", "1")
     monkeypatch.setattr(bc.httpx, "Client", StubBackendHTTP)
     StubBackendHTTP.reset()
     mt._DEDUP_CACHE.clear()

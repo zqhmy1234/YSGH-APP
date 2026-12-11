@@ -29,10 +29,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
-from datetime import date
+from datetime import UTC, datetime
 from pathlib import Path
+from uuid import UUID
 
 HERE = Path(__file__).resolve().parent
 RAW = HERE / "data" / "raw"
@@ -71,12 +73,16 @@ def _dump_from_db(user: str) -> list[dict]:
     """从 Postgres 导一次对话（docker exec，不需要本地 psql）。"""
     sql = (
         "SELECT json_agg(t) FROM (SELECT role, content, created_at, agent_latency_ms "
-        f"FROM chat_messages WHERE user_id='{user}' ORDER BY created_at) t;"
+        "FROM chat_messages WHERE user_id=:'user_id' ORDER BY created_at) t;\n"
     )
+    docker = shutil.which("docker")
+    if docker is None:
+        raise SystemExit("找不到 Docker。改用 --transcript/--report 给文件。")
     try:
-        proc = subprocess.run(
-            ["docker", "exec", "yishu-v3-postgres", "psql", "-U", "postgres", "-d", "yishu", "-tAc", sql],
-            capture_output=True, text=True, timeout=60,
+        proc = subprocess.run(  # noqa: S603 - fixed command and a UUID passed as a psql variable
+            [docker, "exec", "-i", "yishu-v3-postgres", "psql", "-X", "-U", "postgres", "-d", "yishu",
+             "-tA", "-v", "ON_ERROR_STOP=1", "-v", f"user_id={user}"],
+            input=sql, capture_output=True, text=True, timeout=60, check=False,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
         raise SystemExit(f"连不上库（{exc}）。改用 --transcript/--report 给文件。") from exc
@@ -112,8 +118,13 @@ def resolve_inputs(args) -> tuple[list[dict], list[dict], dict, Path | None]:
         return msgs, report["turns"], (json.loads(pl.read_text(encoding="utf-8")) if pl.exists() else {}), None
 
     if args.user:
-        msgs = _dump_from_db(args.user)
-        snap = RAW / f"{args.user.split('-')[0]}-{date.today().isoformat()}"
+        try:
+            user = str(UUID(args.user))
+        except ValueError:
+            raise SystemExit("--user 必须是 UUID") from None
+        msgs = _dump_from_db(user)
+        local_date = datetime.now(UTC).astimezone().date()
+        snap = RAW / f"{user[:8]}-{local_date.isoformat()}"
         snap.mkdir(parents=True, exist_ok=True)
         (snap / "messages.json").write_text(json.dumps(msgs, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"对话已快照到 {snap}/messages.json（下次不用再连库）")
@@ -169,7 +180,7 @@ def main() -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8") as fh:
-        for idx, (pair, turn) in enumerate(zip(pairs, turns), start=1):
+        for idx, (pair, turn) in enumerate(zip(pairs, turns, strict=False), start=1):
             if pair["user"].strip() != turn["message"].strip():
                 raise SystemExit(f"第 {idx} 轮用户消息对不上：{pair['user'][:20]!r} vs {turn['message'][:20]!r}")
             case = {

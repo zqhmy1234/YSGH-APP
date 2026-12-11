@@ -22,9 +22,23 @@ from app.domain.persona import (
     PersonaSnapshot,
     PersonaUpdate,
 )
+from app.domain.persona.invariants import (
+    InvariantsBudgetError,
+    InvariantsSnapshot,
+    InvariantsUpdate,
+    PersonAddress,
+)
+from app.infra.invariants import get_invariants_port
 from app.infra.persona import get_persona_port
+from app.ports.invariants import InvariantsPort
 from app.ports.persona import PersonaPort
 from app.schemas.common import ApiResponse
+from app.schemas.invariants import (
+    InvariantsOut,
+    InvariantsPatchIn,
+    InvariantsUpdateIn,
+    PersonAddressItem,
+)
 from app.schemas.persona import (
     PersonaChoiceQuestionOut,
     PersonaOptionsOut,
@@ -121,6 +135,80 @@ def get_persona_for_agent(
 ):
     """L3 read for the agent; the shared service token selects the on-behalf user."""
     return ApiResponse(data=_out(port.snapshot(str(user.id))))
+
+
+def _invariants_out(snapshot: InvariantsSnapshot) -> InvariantsOut:
+    return InvariantsOut(
+        user_id=snapshot.user_id,
+        address_user=snapshot.address_user,
+        address_people=tuple(
+            PersonAddressItem(name=item.name, call_as=item.call_as)
+            for item in snapshot.address_people
+        ),
+        promises=snapshot.promises,
+        taboos=snapshot.taboos,
+        relationship_years=snapshot.relationship_years,
+        version=snapshot.version,
+        updated_at=snapshot.updated_at,
+        source=snapshot.source,
+    )
+
+
+@router.get("/invariants", response_model=ApiResponse[InvariantsOut])
+def get_persona_invariants(
+    port: InvariantsPort = Depends(get_invariants_port),
+    user: User = Depends(get_current_user),
+):
+    """Read merged user-confirmed context invariants; missing row returns empty snapshot."""
+    return ApiResponse(data=_invariants_out(port.snapshot(str(user.id))))
+
+
+@router.put("/invariants", response_model=ApiResponse[InvariantsOut])
+def put_persona_invariants(
+    payload: InvariantsUpdateIn = Body(...),
+    port: InvariantsPort = Depends(get_invariants_port),
+    user: User = Depends(get_current_user),
+):
+    """Replace user-confirmed addressing, promises, taboos, and relationship years."""
+    try:
+        update = InvariantsUpdate(
+            address_user=payload.address_user,
+            address_people=tuple(
+                PersonAddress(name=item.name, call_as=item.call_as) for item in payload.address_people
+            ),
+            promises=tuple(payload.promises),
+            taboos=tuple(payload.taboos),
+            relationship_years=payload.relationship_years,
+        )
+        snapshot = port.update(str(user.id), update)
+    except InvariantsBudgetError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return ApiResponse(data=_invariants_out(snapshot))
+
+
+@router.patch("/invariants", response_model=ApiResponse[InvariantsOut])
+def patch_persona_invariants(
+    payload: InvariantsPatchIn = Body(...),
+    port: InvariantsPort = Depends(get_invariants_port),
+    user: User = Depends(get_current_user),
+):
+    """Partially update supplied user-confirmed invariant fields (e.g. addressing only)."""
+    fields_set = frozenset(payload.model_fields_set)
+    try:
+        update = InvariantsUpdate(
+            address_user=payload.address_user,
+            address_people=tuple(
+                PersonAddress(name=item.name, call_as=item.call_as)
+                for item in (payload.address_people or ())
+            ),
+            promises=tuple(payload.promises or ()),
+            taboos=tuple(payload.taboos or ()),
+            relationship_years=payload.relationship_years,
+        )
+        snapshot = port.update(str(user.id), update, fields_set=fields_set)
+    except InvariantsBudgetError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return ApiResponse(data=_invariants_out(snapshot))
 
 
 __all__ = ["router"]

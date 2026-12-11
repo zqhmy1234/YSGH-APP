@@ -10,8 +10,8 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import case, func, select, tuple_
+from sqlalchemy.orm import Session, aliased
 
 from app.api.rules.crisis import t2_reply, t3_reply
 from app.api.rules.persona import relationship_note
@@ -220,41 +220,144 @@ _SEED_HISTORY_MAX_ITEMS = 40
 _SEED_HISTORY_MAX_CHARS = 6000
 
 
-def _recent_history(
+def _recent_history_seed(
     db: Session, user_id: str, conversation_id: str, *, exclude_id: str
-) -> list[dict]:
-    """取该会话最近若干条消息（时间正序），供 agent 在**图状态为空**时播种。
+) -> tuple[list[dict[str, str]], int, int]:
+    """取冷启动播种历史与两类省略计数：`(history, earlier_omitted, in_turn_omitted)`。
 
     为什么要传：模型看到的历史在 agent 的 checkpoint 里，而业务表是另一份。
     checkpoint 一丢（首轮 agent 挂了、DB 抖动降级成内存、运维清理），
     界面上的历史还在、模型却失忆。业务表这份是最后一道兜底。
 
+    C-13 近场保真修正：
+      · 每条可见用户消息开启新轮，首条助手答复归入该轮。隐藏的用户触发也划开轮次，
+        随后的主动关怀独立成组；触发本身不占可见窗口，也不计入省略数；
+      · 先从最新往回按完整用户轮次装入 6,000 字预算；遇到超预算的用户轮（如用户纠正后跟超长助手回复，
+        无论它是最末轮还是其后又多聊了若干短轮），只要该轮用户原文能放进剩余预算（或是最新单轮），
+        优先逐字保住用户原话/纠正，仅丢弃该轮超长助手回复；
+      · 独立助手消息从最新往回使用剩余预算，无用户轮时独立使用全部预算；
+      · 仅在判空时用 `strip()`，保留原文首行缩进与末尾换行；
+      · 严格区分两类省略计数：`earlier_omitted`（早于首条保留消息，若未保留历史则计全部）与
+        `in_turn_omitted`（在首条保留消息之后因预算未载入的助手回复），
+        两者之和恒等于 `total_visible - len(history)`。
+
     `exclude_id` 是本轮刚落库的那条用户消息——它会被当前请求单独送进去，
     不排除就会在历史里再出现一次。
     """
-    rows = db.execute(
-        select(ChatMessage.role, ChatMessage.content)
+    base_filters = (
+        ChatMessage.user_id == user_id,
+        ChatMessage.conversation_id == conversation_id,
+        ChatMessage.hidden.is_(False),
+        ChatMessage.id != exclude_id,
+        ChatMessage.content.isnot(None),
+        func.length(func.trim(ChatMessage.content)) > 0,
+    )
+    total_visible = int(
+        db.execute(select(func.count()).select_from(ChatMessage).where(*base_filters)).scalar_one() or 0
+    )
+    if total_visible <= 0:
+        return [], 0, 0
+
+    # 在可见窗口之外判定轮次边界。只读取触发消息的 hidden 标志，避免传出隐藏正文。
+    prior_user = aliased(ChatMessage)
+    prior_user_hidden = (
+        select(prior_user.hidden)
         .where(
-            ChatMessage.user_id == user_id,
-            ChatMessage.conversation_id == conversation_id,
-            ChatMessage.hidden.is_(False),
-            ChatMessage.id != exclude_id,
+            prior_user.user_id == user_id,
+            prior_user.conversation_id == conversation_id,
+            prior_user.role == "user",
+            prior_user.id != exclude_id,
+            tuple_(prior_user.created_at, prior_user.id) < tuple_(ChatMessage.created_at, ChatMessage.id),
         )
+        .order_by(prior_user.created_at.desc(), prior_user.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    follows_hidden = case((ChatMessage.role == "assistant", prior_user_hidden), else_=False)
+    rows = db.execute(
+        select(ChatMessage.role, ChatMessage.content, follows_hidden)
+        .where(*base_filters)
         .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
         .limit(_SEED_HISTORY_MAX_ITEMS)
     ).all()
 
-    out: list[dict] = []
-    used = 0
-    for role, content in reversed(rows):          # 取最近 N 条后翻回时间正序
-        text = (content or "").strip()
-        if not text:
+    turns: list[list[dict[str, str]]] = []
+    for role, content, after_hidden in reversed(rows):
+        if not content or not content.strip():
             continue
-        used += len(text)
-        if used > _SEED_HISTORY_MAX_CHARS:
+        item = {"role": role, "content": content}
+        if role == "assistant" and not after_hidden and turns and turns[-1][-1]["role"] == "user":
+            turns[-1].append(item)
+        else:
+            turns.append([item])
+    # 若 40 条窗口把最老一轮的 user 截断在窗外、窗头只剩孤立 assistant（且窗内存在用户轮），整段计入 earlier_omitted。
+    has_user_turn = any(turn[0]["role"] == "user" for turn in turns)
+    if total_visible > sum(len(turn) for turn in turns) and has_user_turn:
+        while len(turns) > 1 and turns[0][0]["role"] != "user":
+            turns.pop(0)
+
+    selected_turns: dict[int, list[dict[str, str]]] = {}
+    used = 0
+    first_eligible = 0
+
+    for idx in range(len(turns) - 1, -1, -1):
+        turn = turns[idx]
+        user_item = turn[0]
+        if user_item["role"] != "user":
+            continue
+        turn_chars = sum(len(item["content"]) for item in turn)
+        if used + turn_chars <= _SEED_HISTORY_MAX_CHARS:
+            selected_turns[idx] = turn
+            used += turn_chars
+            continue
+
+        user_chars = len(user_item["content"])
+        if used + user_chars > _SEED_HISTORY_MAX_CHARS and selected_turns:
+            first_eligible = idx + 1
             break
-        out.append({"role": str(role), "content": text})
-    return out
+        # 最新用户原文完整保留，即使其自身超过预算。
+        selected_turns[idx] = [user_item]
+        used += user_chars
+
+    # 只在可保留的用户窗口内补独立助手消息，避免越过已省略的用户轮。
+    for idx in range(len(turns) - 1, first_eligible - 1, -1):
+        turn = turns[idx]
+        if turn[0]["role"] == "user":
+            continue
+        turn_chars = len(turn[0]["content"])
+        if turn_chars > _SEED_HISTORY_MAX_CHARS:
+            continue
+        if used + turn_chars > _SEED_HISTORY_MAX_CHARS:
+            break
+        selected_turns[idx] = turn
+        used += turn_chars
+
+    selected = [item for idx in sorted(selected_turns) for item in selected_turns[idx]]
+    window_dropped_before = max(0, total_visible - sum(len(t) for t in turns))
+    earliest_selected_idx = min(selected_turns, default=len(turns))
+    earlier_omitted = window_dropped_before + sum(len(turn) for turn in turns[:earliest_selected_idx])
+    in_turn_omitted = max(0, total_visible - len(selected) - earlier_omitted)
+    return selected, earlier_omitted, in_turn_omitted
+
+
+def _recent_history_with_omitted(
+    db: Session, user_id: str, conversation_id: str, *, exclude_id: str
+) -> tuple[list[dict], int]:
+    """向后兼容包装：返回播种历史及总省略条数（earlier_omitted + in_turn_omitted）。"""
+    history, earlier_omitted, in_turn_omitted = _recent_history_seed(
+        db, user_id, conversation_id, exclude_id=exclude_id
+    )
+    return history, earlier_omitted + in_turn_omitted
+
+
+def _recent_history(
+    db: Session, user_id: str, conversation_id: str, *, exclude_id: str
+) -> list[dict]:
+    """向后兼容包装：返回最新优先裁剪后按时间正序排列的历史消息列表。"""
+    history, _ = _recent_history_with_omitted(
+        db, user_id, conversation_id, exclude_id=exclude_id
+    )
+    return history
 
 
 def _assert_owns_conversation(db: Session, user_id: str, conversation_id: str) -> str:

@@ -178,7 +178,7 @@ _event_words_cache: tuple[tuple, dict[str, set[str]]] | None = None
 
 def _load_words() -> dict[str, set[str]]:
     """加载全部词表文件（按文件指纹缓存；文件缺失回退内置）"""
-    global _words_cache
+    global _words_cache  # noqa: PLW0603 - cached process-wide state
     stamp = _files_stamp(_CATEGORY_FILES)
     cached = _words_cache
     if cached is not None and cached[0] == stamp:
@@ -199,7 +199,7 @@ def _load_words() -> dict[str, set[str]]:
 
 def _load_event_words() -> dict[str, set[str]]:
     """加载事件级敏感类别词表（按文件指纹缓存；文件缺失回退内置词）"""
-    global _event_words_cache
+    global _event_words_cache  # noqa: PLW0603 - cached process-wide state
     stamp = _files_stamp(_EVENT_CATEGORY_FILES)
     cached = _event_words_cache
     if cached is not None and cached[0] == stamp:

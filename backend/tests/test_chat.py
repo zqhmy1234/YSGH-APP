@@ -7,6 +7,7 @@
 
 agent 服务在测试中被 monkeypatch（**不外呼网络**），故本文件可在无 agent 进程时跑。
 """
+
 from __future__ import annotations
 
 import uuid
@@ -73,10 +74,7 @@ def test_happy_path_persists_and_matches_contract(client, auth_headers, cleanup_
         db = SessionLocal()
         try:
             rows = db.execute(
-                text(
-                    "SELECT role, kind, agent_latency_ms FROM chat_messages "
-                    "WHERE user_id = :u ORDER BY created_at"
-                ),
+                text("SELECT role, kind, agent_latency_ms FROM chat_messages WHERE user_id = :u ORDER BY created_at"),
                 {"u": user_id},
             ).all()
         finally:
@@ -249,18 +247,23 @@ def test_cards_kind_from_agent_meta(client, auth_headers, cleanup_user, monkeypa
 # 上报的现象：第二天打开继续对话，Agent 不记得昨天。根因是"缺省新建会话"——
 # 每开一次屏就断一次上下文，而界面上历史还在（界面看得到、模型看不到）。
 
+
 def test_absent_conversation_id_always_same_conversation(client, auth_headers, cleanup_user, monkeypatch):
     """不传 conversation_id 的第二次请求，必须落回同一段会话。"""
     user_id, headers = auth_headers("chat_resume")
     _mock_reply(monkeypatch, text="记下了")
     try:
-        first = client.post("/api/v1/chat/messages", json={"content": "第一天：我的猫叫豆豆"}, headers=headers).json()["data"]
-        second = client.post("/api/v1/chat/messages", json={"content": "第二天：我的猫叫什么"}, headers=headers).json()["data"]
+        first = client.post("/api/v1/chat/messages", json={"content": "第一天：我的猫叫豆豆"}, headers=headers).json()[
+            "data"
+        ]
+        second = client.post("/api/v1/chat/messages", json={"content": "第二天：我的猫叫什么"}, headers=headers).json()[
+            "data"
+        ]
         assert second["conversation_id"] == first["conversation_id"], "不传 id 时应落到同一段会话"
 
-        hist = client.get(
-            f"/api/v1/chat/conversations/{first['conversation_id']}/messages", headers=headers
-        ).json()["data"]["messages"]
+        hist = client.get(f"/api/v1/chat/conversations/{first['conversation_id']}/messages", headers=headers).json()[
+            "data"
+        ]["messages"]
         assert [m["text"] for m in hist] == ["第一天：我的猫叫豆豆", "记下了", "第二天：我的猫叫什么", "记下了"]
     finally:
         from app.db.session import SessionLocal
@@ -327,7 +330,7 @@ def test_conversations_list_single_and_preview(client, auth_headers, cleanup_use
         assert len(convs) == 1, "单会话模型下不该出现第二段"
         assert convs[0]["conversation_id"] == a["conversation_id"]
         assert convs[0]["preview"] == "会话的第一句"
-        assert convs[0]["message_count"] == 4      # 两问两答
+        assert convs[0]["message_count"] == 4  # 两问两答
     finally:
         from app.db.session import SessionLocal
 

@@ -13,11 +13,11 @@ benchmark（如 `research/guard_benchmark/`，来自 PR `#6` 同批的 eval 分�
 import sys
 from pathlib import Path
 
+import pytest
+
 _REPO_ROOT = str(Path(__file__).resolve().parents[1])
 if _REPO_ROOT not in sys.path:
     sys.path.append(_REPO_ROOT)
-
-import pytest
 
 
 @pytest.fixture(autouse=True)

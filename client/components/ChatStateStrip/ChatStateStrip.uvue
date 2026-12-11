@@ -1,0 +1,113 @@
+<template>
+	<!-- C-12 会话状态指针条 + C-09 约定状态层入口：位于 AI 对话页顶部。
+	     缺依据时诚实展示「未知」/「无」，不虚构默认值；底部常驻可点入口进入「我们的约定」查看或更正。 -->
+	<view class="state-strip">
+		<view v-if="visible" class="state-rows">
+			<view class="state-row">
+				<text class="state-label">当前话题</text>
+				<text class="state-value">{{ topicText }}</text>
+			</view>
+			<view class="state-row">
+				<text class="state-label">情绪基调</text>
+				<text class="state-value">{{ toneText }}</text>
+			</view>
+			<view class="state-row">
+				<text class="state-label">待回应</text>
+				<text class="state-value">{{ unansweredText }}</text>
+			</view>
+		</view>
+		<view class="commitment-entry" @tap="openCommitments">
+			<text class="commitment-entry-text">我们的约定 · 查看或更正</text>
+			<text class="commitment-entry-arrow">›</text>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { computed } from 'vue'
+	import { chatStatePointer } from '@/utils/chat_state_api'
+
+	const visible = computed((): boolean => {
+		const p = chatStatePointer.value
+		return p != null && p.source == 'conversation'
+	})
+	const topicText = computed((): string => {
+		const p = chatStatePointer.value
+		if (p == null || p.currentTopic == '') {
+			return '未知'
+		}
+		return p.currentTopic
+	})
+	const toneText = computed((): string => {
+		const p = chatStatePointer.value
+		if (p == null || p.emotionalTone == '') {
+			return '未知'
+		}
+		return p.emotionalTone
+	})
+	const unansweredText = computed((): string => {
+		const p = chatStatePointer.value
+		if (p == null || p.unansweredItems.length == 0) {
+			return '无'
+		}
+		return p.unansweredItems.join('；')
+	})
+
+	function openCommitments(): void {
+		uni.navigateTo({ url: '/pages/commitments/commitments' })
+	}
+</script>
+
+<style>
+	.state-strip {
+		margin-top: var(--d-lattice-p8, 15.4rpx);
+		margin-left: var(--d-card_margin_x, 38.5rpx);
+		margin-right: var(--d-card_margin_x, 38.5rpx);
+		padding-top: var(--d-lattice-p8, 15.4rpx);
+		padding-bottom: var(--d-lattice-p8, 15.4rpx);
+		padding-left: var(--d-lattice-p12, 23.1rpx);
+		padding-right: var(--d-lattice-p12, 23.1rpx);
+		border-radius: var(--d-lattice-p10, 19.2rpx);
+		background-color: var(--c-paper-200, #F6EFE3);
+		flex-direction: column;
+	}
+	.state-row {
+		flex-direction: row;
+		align-items: flex-start;
+		margin-top: var(--d-lattice-p2, 3.8rpx);
+	}
+	.state-label {
+		width: var(--d-lattice-p64, 123.1rpx);
+		font-family: "Sarasa Gothic SC", sans-serif;
+		font-size: var(--d-card_radius_small, 23.1rpx);
+		color: var(--c-ink-500, #8A7A6A);
+		flex-shrink: 0;
+	}
+	.state-value {
+		flex: 1;
+		font-family: "Sarasa Gothic SC", sans-serif;
+		font-size: var(--d-card_radius_small, 23.1rpx);
+		color: var(--c-ink-900, #3A2E25);
+	}
+	.state-rows {
+		display: flex;
+		flex-direction: column;
+		margin-bottom: var(--d-lattice-p4, 7.7rpx);
+	}
+	.commitment-entry {
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-top: var(--d-lattice-p2, 3.8rpx);
+	}
+	.commitment-entry-text {
+		font-family: "Sarasa Gothic SC", sans-serif;
+		font-size: var(--d-card_radius_small, 23.1rpx);
+		color: var(--c-ink-700, #6B5B4D);
+	}
+	.commitment-entry-arrow {
+		font-size: var(--d-card_radius_small, 26rpx);
+		color: var(--c-ink-500, #8A7A6A);
+	}
+</style>

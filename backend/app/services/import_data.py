@@ -29,7 +29,13 @@ from app.db.models import (
     MemoryEntry,
     Person,
     ProfileSensitive,
+    UserContextInvariants,
     UserProfile,
+)
+from app.domain.persona.invariants import (
+    InvariantsUpdate,
+    PersonAddress,
+    apply_invariants_update,
 )
 from app.ports.ports_extra import (
     IMPORT_SCHEMA_VERSION,
@@ -147,6 +153,36 @@ def _import_sensitive(db: Session, user_id: str, rows: list[dict]) -> int:
     return inserted
 
 
+def _import_invariants(db: Session, user_id: str, raw: Any) -> int:
+    """不变量表：已存在则跳过（幂等）；taboos 经模型 setter 重新加密，不信任外部密文。"""
+    if not isinstance(raw, dict) or not raw:
+        return 0
+    existing = db.execute(
+        select(UserContextInvariants).where(UserContextInvariants.user_id == user_id)
+    ).scalar_one_or_none()
+    if existing is not None:
+        return 0
+    people: list[PersonAddress] = []
+    for item in raw.get("address_people") or ():
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        call_as = str(item.get("call_as") or "").strip()
+        if name and call_as:
+            people.append(PersonAddress(name=name, call_as=call_as))
+    update = InvariantsUpdate(
+        address_user=raw.get("address_user"),
+        address_people=tuple(people),
+        promises=tuple(str(x) for x in (raw.get("promises") or ()) if str(x or "").strip()),
+        taboos=tuple(str(x) for x in (raw.get("taboos") or ()) if str(x or "").strip()),
+        relationship_years=raw.get("relationship_years"),
+    )
+    row = UserContextInvariants(user_id=user_id)
+    apply_invariants_update(row, update)
+    db.add(row)
+    return 1
+
+
 def _import_corrections(db: Session, user_id: str, rows: list[dict]) -> int:
     inserted = 0
     for row in rows:
@@ -225,6 +261,7 @@ def import_export_payload(db: Session, user_id: str, payload: dict) -> dict[str,
         counts["events"] = _import_events(db, user_id, payload["events"])
         counts["profile"] = _import_profile(db, user_id, payload["profile"])
         counts["sensitive"] = _import_sensitive(db, user_id, payload["profile"].get("sensitive"))
+        counts["invariants"] = _import_invariants(db, user_id, payload["profile"].get("invariants"))
         counts["corrections"] = _import_corrections(db, user_id, payload["corrections"])
         counts["memory"] = _import_memory(db, user_id, payload["memory"])
         counts["persons"] = _import_persons(db, user_id, payload["persons"])

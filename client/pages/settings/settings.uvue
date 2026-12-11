@@ -19,6 +19,11 @@
 				<text class="n4_144">她怎么陪你</text> <!-- 文字 -->
 				<image class="n4_145" src="/static/icons/i4_145.svg" /> <!-- icon: 箭头 -->
 			</view>
+			<view class="n4_140" @tap="goCommitments"> <!-- 行-我们的约定（C-09） -->
+				<image class="n4_141" src="/static/icons/i4_141.svg" /> <!-- icon: 图标 -->
+				<text class="n4_144">我们的约定</text> <!-- 文字 -->
+				<image class="n4_145" src="/static/icons/i4_145.svg" /> <!-- icon: 箭头 -->
+			</view>
 			<!-- 2026-10-15（台账 §4.20 ㉖ · 用户拍板"做绑定码流程"）：微信绑定行。
 			     F6「微信入口」要先把用户微信 openid 与账号关联，而 openid 只存在企微侧 ——
 			     故流程为「App 领码 → 用户在微信里发码 → 服务端回调建绑定」。本行复用
@@ -68,6 +73,10 @@
 
 	function goPersona(): void {
 		uni.navigateTo({ url: '/pages/persona/persona' })
+	}
+
+	function goCommitments(): void {
+		uni.navigateTo({ url: '/pages/commitments/commitments' })
 	}
 
 	// ── 微信绑定（2026-10-15 · 台账 §4.20 ㉖）──────────────────────────────────

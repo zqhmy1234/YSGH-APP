@@ -61,6 +61,10 @@ def call_agent_chat(
     conversation_id: str,
     *,
     persona: dict | None = None,
+    invariants: dict | None = None,
+    state_pointer: dict | None = None,
+    commitment_state: dict | None = None,
+    unfinished_hooks: dict | None = None,
     response_brief: dict | None = None,
     environment: dict | None = None,
     memory_snapshot: dict | None = None,
@@ -68,6 +72,8 @@ def call_agent_chat(
     crisis_level: str | None = None,
     cadence_tier: str | None = None,
     history: list[dict] | None = None,
+    history_omitted: int = 0,
+    history_in_turn_omitted: int = 0,
 ) -> AgentChatResult:
     """调 agent 服务跑一轮对话，返回其回复文本。
 
@@ -96,6 +102,14 @@ def call_agent_chat(
     }
     if persona:
         payload["persona"] = persona
+    if invariants is not None:
+        payload["invariants"] = invariants
+    if state_pointer is not None:
+        payload["state_pointer"] = state_pointer
+    if commitment_state is not None:
+        payload["commitment_state"] = commitment_state
+    if unfinished_hooks is not None:
+        payload["unfinished_hooks"] = unfinished_hooks
     if response_brief:
         payload["response_brief"] = response_brief
     # 动态层（2026-11-28）：缺省不发送，旧调用方 payload 逐字不变。
@@ -105,6 +119,10 @@ def call_agent_chat(
         payload["memory_snapshot"] = memory_snapshot
     if history:
         payload["history"] = history
+    if history_omitted > 0:
+        payload["history_omitted"] = history_omitted
+    if history_in_turn_omitted > 0:
+        payload["history_in_turn_omitted"] = history_in_turn_omitted
     # 第 6 项：五层传递链第 2 层（backend → agent payload）。缺省不发送旧调用方的字段，
     # 保证普通对话与改造前逐字一致；内部代发才带 true / t1 / normal 等。
     if care_observation:
@@ -191,6 +209,10 @@ def stream_agent_chat(
     conversation_id: str,
     *,
     persona: dict | None = None,
+    invariants: dict | None = None,
+    state_pointer: dict | None = None,
+    commitment_state: dict | None = None,
+    unfinished_hooks: dict | None = None,
     response_brief: dict | None = None,
     environment: dict | None = None,
     memory_snapshot: dict | None = None,
@@ -198,6 +220,8 @@ def stream_agent_chat(
     crisis_level: str | None = None,
     cadence_tier: str | None = None,
     history: list[dict] | None = None,
+    history_omitted: int = 0,
+    history_in_turn_omitted: int = 0,
 ) -> Iterator[tuple[str, object]]:
     """调 agent 服务的**流式**接口，逐条产出 `(kind, payload)`。
 
@@ -221,6 +245,14 @@ def stream_agent_chat(
     }
     if persona:
         payload["persona"] = persona
+    if invariants is not None:
+        payload["invariants"] = invariants
+    if state_pointer is not None:
+        payload["state_pointer"] = state_pointer
+    if commitment_state is not None:
+        payload["commitment_state"] = commitment_state
+    if unfinished_hooks is not None:
+        payload["unfinished_hooks"] = unfinished_hooks
     if response_brief:
         payload["response_brief"] = response_brief
     # 与非流式同口径：动态层缺省不发送，旧调用方 payload 逐字不变。
@@ -228,6 +260,12 @@ def stream_agent_chat(
         payload["environment"] = environment
     if memory_snapshot:
         payload["memory_snapshot"] = memory_snapshot
+    if history:
+        payload["history"] = history
+    if history_omitted > 0:
+        payload["history_omitted"] = history_omitted
+    if history_in_turn_omitted > 0:
+        payload["history_in_turn_omitted"] = history_in_turn_omitted
     # 与非流式同口径：普通对话不带这三个键（旧行为零变化）。
     if care_observation:
         payload["care_observation"] = True

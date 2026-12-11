@@ -22,6 +22,8 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, AnyMessage
 
+from yishu.turn_markers import current_turn_start, is_validation_feedback, validation_feedback_metadata
+
 logger = logging.getLogger(__name__)
 
 # 重试所需的最小剩余预算（秒）：低于它就不值得再跑一轮——
@@ -106,6 +108,31 @@ def _rewrite_reply_only(user_text: str, reply_text: str, issue: str) -> str | No
     """
     from langchain_core.messages import HumanMessage, SystemMessage
 
+    from agents.prompt_layers import (
+        render_commitment_state_block,
+        render_invariants_block,
+        render_state_pointer_block,
+        render_unfinished_hooks_block,
+    )
+    from yishu.context import request_context
+
+    system_text = _REWRITE_SYSTEM
+    ctx = request_context.get()
+    inv_block = render_invariants_block(ctx.get("invariants")) if ctx else ""
+    if inv_block:
+        system_text = f"{system_text}\n\n{inv_block}"
+    state_block = render_state_pointer_block(ctx.get("state_pointer")) if ctx else ""
+    if state_block:
+        system_text = f"{system_text}\n\n{state_block}"
+    commit_block = (
+        render_commitment_state_block(ctx.get("commitment_state"), invariants=ctx.get("invariants")) if ctx else ""
+    )
+    if commit_block:
+        system_text = f"{system_text}\n\n{commit_block}"
+    hooks_block = render_unfinished_hooks_block(ctx.get("unfinished_hooks")) if ctx else ""
+    if hooks_block:
+        system_text = f"{system_text}\n\n{hooks_block}"
+
     prompt = (
         f"对方刚才说的是：{user_text[:600]}\n\n"
         f"你原本的回复：{reply_text[:600]}\n\n"
@@ -114,7 +141,7 @@ def _rewrite_reply_only(user_text: str, reply_text: str, issue: str) -> str | No
         '不要给建议清单，不要评判，不要说"记好了/已保存"。只输出改写后的正文。'
     )
     text = _invoke_with_budget(
-        [SystemMessage(content=_REWRITE_SYSTEM), HumanMessage(content=prompt)],
+        [SystemMessage(content=system_text), HumanMessage(content=prompt)],
         _EMPATHY_REWRITE_BUDGET_S,
     )
     return text[:_EMPATHY_REWRITE_CHARS] if text else None
@@ -273,7 +300,7 @@ class OutputValidator:
         names: list[str] = []
         for m in reversed(messages):
             if getattr(m, "type", "") == "human":
-                if "[校验反馈]" in str(getattr(m, "content", "")):
+                if is_validation_feedback(m):
                     continue
                 break
             for call in getattr(m, "tool_calls", None) or []:
@@ -285,7 +312,7 @@ class OutputValidator:
     def _delete_payloads(self, messages: list[AnyMessage]) -> list[dict]:
         """本轮删除类工具的返回体（ToolMessage.content 就是 JSON 原文）。"""
         out: list[dict] = []
-        for m in messages:
+        for m in messages[current_turn_start(messages) :]:
             if getattr(m, "type", "") != "tool":
                 continue
             if str(getattr(m, "name", "")) not in self._DELETE_TOOLS:
@@ -348,10 +375,10 @@ class OutputValidator:
         reply = ai_reply or ""
         if not any(w in reply for w in self._COMPLETION_WORDS):
             return ""
-        # 只看本轮（末尾往前，遇到真正的用户消息即停；反馈消息跳过）
+        # 只看本轮（末尾往前，遇到真正的用户消息即停；服务端标记的反馈消息跳过）
         for m in reversed(messages):
             if getattr(m, "type", "") == "human":
-                if "[校验反馈]" in str(getattr(m, "content", "")):
+                if is_validation_feedback(m):
                     continue
                 break
             if getattr(m, "type", "") == "tool" and any(
@@ -581,8 +608,8 @@ def _salvage_partial_reply(agent, config) -> tuple[str, list] | tuple[None, None
     return None, None
 
 
-def _history_seed() -> list:
-    """从本轮上下文取 backend 传来的历史，转成 LangChain 消息（仅文本）。
+def _history_seed() -> tuple[list[AnyMessage], int]:
+    """返回播种消息，以及没有消息可播种时早于本轮的省略数。
 
     为什么需要它：模型看到的历史主要在 checkpointer 里。checkpoint 一丢
     （首轮 agent 挂了、DB 抖动降级、运维清理），界面上的历史还在，
@@ -593,26 +620,72 @@ def _history_seed() -> list:
         from yishu.context import request_context
 
         ctx = request_context.get()
-        raw = getattr(ctx, "extra", {}).get("history") if ctx else None
+        extra = getattr(ctx, "extra", {}) if ctx else {}
+        raw = extra.get("history")
+        raw_omitted = extra.get("history_omitted", 0)
+        raw_in_turn_omitted = extra.get("history_in_turn_omitted", 0)
     except Exception:  # noqa: BLE001 —— 取不到历史不能影响主流程
-        return []
+        return [], 0
     if not isinstance(raw, list):
-        return []
+        raw = []
     from langchain_core.messages import AIMessage, HumanMessage
 
-    out: list = []
-    for item in raw[-40:]:  # 最多 40 条，再长就交给压缩那套处理
+    omitted = (
+        raw_omitted
+        if isinstance(raw_omitted, int) and not isinstance(raw_omitted, bool) and raw_omitted > 0
+        else 0
+    )
+    in_turn_omitted = (
+        raw_in_turn_omitted
+        if isinstance(raw_in_turn_omitted, int)
+        and not isinstance(raw_in_turn_omitted, bool)
+        and raw_in_turn_omitted > 0
+        else 0
+    )
+    sliced = raw[-40:]
+    dropped = max(0, len(raw) - len(sliced))
+    if dropped > 0:
+        while (
+            len(sliced) > 1
+            and isinstance(sliced[0], dict)
+            and str(sliced[0].get("role") or "").strip() == "assistant"
+        ):
+            sliced = sliced[1:]
+            dropped += 1
+    omitted += dropped
+    out: list[AnyMessage] = []
+    for item in sliced:  # 最多 40 条，再长就交给压缩那套处理
         if not isinstance(item, dict):
             continue
-        text = str(item.get("content") or "").strip()
-        if not text:
+        raw_content = item.get("content")
+        text = raw_content if isinstance(raw_content, str) else str(raw_content or "")
+        if not text.strip():
             continue
         role = str(item.get("role") or "").strip()
-        out.append(AIMessage(content=text) if role == "assistant" else HumanMessage(content=text))
-    return out
+        meta: dict[str, int] = {"history_window_omitted": omitted} if (not out and omitted > 0) else {}
+        out.append(
+            AIMessage(content=text, response_metadata=meta)
+            if role == "assistant"
+            else HumanMessage(content=text, response_metadata=meta)
+        )
+    if out and in_turn_omitted > 0:
+        last = out[-1]
+        last_meta = {**getattr(last, "response_metadata", {}), "history_in_turn_omitted": in_turn_omitted}
+        out[-1] = (
+            AIMessage(content=last.content, response_metadata=last_meta)
+            if getattr(last, "type", "") == "ai"
+            else HumanMessage(content=last.content, response_metadata=last_meta)
+        )
+    return out, 0 if out else omitted + in_turn_omitted
 
 
-def _input_messages(current_agent, config, input_content: str) -> list:
+def _input_messages(
+    current_agent,
+    config,
+    input_content: str,
+    *,
+    response_metadata: dict[str, Any] | None = None,
+) -> list:
     """本轮送进图的消息：图里已有历史就只送这一句，图是空的才播种。
 
     守卫很关键：播种只允许发生在**状态为空**时。否则每轮都会把历史再插一遍，
@@ -620,20 +693,24 @@ def _input_messages(current_agent, config, input_content: str) -> list:
     """
     from langchain_core.messages import HumanMessage
 
-    seed = _history_seed()
-    if not seed:
-        return [HumanMessage(content=input_content)]
+    msg = HumanMessage(content=input_content, response_metadata=dict(response_metadata or {}))
+    seed, omitted_without_seed = _history_seed()
+    if not seed and not omitted_without_seed:
+        return [msg]
     try:
         state = current_agent.get_state(config)
         existing = (getattr(state, "values", None) or {}).get("messages") or []
     except Exception:  # noqa: BLE001 —— 读不到状态就不播种，宁可不补也不重复
-        return [HumanMessage(content=input_content)]
+        return [msg]
     if existing:
-        return [HumanMessage(content=input_content)]
+        return [msg]
+    if omitted_without_seed:
+        msg.response_metadata["history_window_omitted"] = omitted_without_seed
+        return [msg]
     from yishu.observability import log_event
 
     log_event("context_history_seeded", round=len(seed), note="checkpoint 为空，用业务表历史播种")
-    return [*seed, HumanMessage(content=input_content)]
+    return [*seed, msg]
 
 
 def _budget_summary() -> dict:
@@ -763,23 +840,23 @@ def run_agent_with_validation(
             tools_enabled=use_tools,
         )
 
-        # 构造输入：第2轮起附带校验反馈
+        # 构造输入：第2轮起附带校验反馈（写服务端标记，不靠正文匹配）
         if feedback:
             input_content = (
                 f"{query}\n\n"
                 f"[校验反馈] 上一次回复存在以下问题：{feedback}。"
                 f"请修正这些问题后重新回复用户，不要提及校验过程。"
             )
+            input_metadata = validation_feedback_metadata()
         else:
             input_content = query
+            input_metadata = None
 
         # 调用 Agent（耗时/token/工具数在此归因）
         try:
             with timed("agent_invoke", log_ok=False, round=round_num) as t:
-                result = current_agent.invoke(
-                    {"messages": _input_messages(current_agent, config, input_content)},
-                    config,
-                )
+                msgs_in = _input_messages(current_agent, config, input_content, response_metadata=input_metadata)
+                result = current_agent.invoke({"messages": msgs_in}, config)
         except GraphRecursionError as exc:
             # 兜底而不是让它冒成 500（2026-10-05）：撞 recursion_limit 时对话里
             # **通常已经有可用的 AI 回复**（工具链跑了几轮，回复在最后一条
@@ -879,7 +956,7 @@ def run_agent_with_validation(
                     # 用改写结果替换最后一条 AI 消息（下游按 messages 取文本）
                     try:
                         last_msg.content = rewritten
-                    except Exception:  # noqa: BLE001 —— 消息不可变时退回复制
+                    except Exception:  # noqa: S110 - retry with a copy for immutable messages
                         pass
                     log_event(
                         "empathy_rewrite_ok",
@@ -1421,7 +1498,10 @@ def stream_agent_with_validation(
         f"{query}\n\n[校验反馈] 上一次回复存在以下问题：{issues}。请修正这些问题后重新回复用户，不要提及校验过程。"
     )
     log_event("stream_retry_round_start", round=2, has_feedback=True)
-    result2 = retry_agent.invoke({"messages": [HumanMessage(content=input_content)]}, config)
+    result2 = retry_agent.invoke(
+        {"messages": [HumanMessage(content=input_content, response_metadata=validation_feedback_metadata())]},
+        config,
+    )
     messages2 = list(result2.get("messages") or [])
     _accumulate_round(messages2)
     text2 = _last_ai_text(messages2)

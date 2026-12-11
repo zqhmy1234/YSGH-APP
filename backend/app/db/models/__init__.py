@@ -15,7 +15,9 @@ from app.db.models.auth import Device, SmsCode, User
 from app.db.models.capsule import Capsule
 from app.db.models.care import CareFallbackCooldown, CareSignal
 from app.db.models.chat import ChatMessage
+from app.db.models.chat_state import ChatStatePointer
 from app.db.models.collection_link import CollectionMemoryLink
+from app.db.models.commitment_state import ChatCommitmentState
 from app.db.models.content import Content, CorrectionLog
 from app.db.models.crisis import CrisisEvent
 from app.db.models.echo import EchoHistory
@@ -23,6 +25,7 @@ from app.db.models.echo_pref import EchoExclusion, EchoPreference
 from app.db.models.event import Event, EventEditLog, EventItem
 from app.db.models.finetune import FinetuneJob
 from app.db.models.geo import GeoCache
+from app.db.models.invariants import UserContextInvariants
 from app.db.models.memory import (
     MemoryBatch,
     MemoryChangeLog,
@@ -46,6 +49,7 @@ from app.db.models.profile import (
 )
 from app.db.models.sync import DeletedLog, OfflineQueue, SyncFieldVersion, SyncState
 from app.db.models.trust import AuditLog, ConsentGrant, VaultEntry
+from app.db.models.unfinished_hook import ChatUnfinishedHook
 from app.db.models.upload import UploadChunk, UploadTask
 from app.db.models.wechat import UserWechatBinding, WechatMessage
 
@@ -53,7 +57,10 @@ __all__ = [
     "Capsule",
     "CareFallbackCooldown",
     "CareSignal",
+    "ChatCommitmentState",
     "ChatMessage",
+    "ChatStatePointer",
+    "ChatUnfinishedHook",
     "CollectionMemoryLink",
     "Content",
     "ContentPerson",
@@ -82,6 +89,7 @@ __all__ = [
     "OfflineQueue",
     "Person",
     "UserAIPersona",
+    "UserContextInvariants",
     "ProfileAnnotationPool",
     "ProfileDimensionHistory",
     "ProfileDimensionPending",

@@ -4,12 +4,14 @@
 # （.github/workflows/ci.yml 的 pip-cache 步骤，restore-keys 兜底最近缓存）；
 # 改依赖后 pip 仅增量重下变更包，不因单行变更全量重下。
 
-# --- Web 框架 ---
-fastapi>=0.115
-uvicorn[standard]>=0.30
-pydantic>=2.8
-pydantic-settings>=2.4
-python-multipart>=0.0.18  # CVE-2024-53981 需 >=0.0.18（2026-08-26 决策升版）
+# --- Web 框架（精确锁版本，避免本地与 CI 的 OpenAPI 快照因依赖升级漂移）---
+# FastAPI 的 UploadFile schema 由框架生成。升级后用 scripts/gen_openapi.py 重导并核对差异。
+fastapi==0.165.1
+starlette==1.7.0
+uvicorn[standard]==0.55.0
+pydantic==2.14.4
+pydantic-settings==2.16.4
+python-multipart==0.0.34  # CVE-2024-53981 需 >=0.0.18（2026-08-26 决策升版）
 
 # --- 数据库 ---
 sqlalchemy>=2.0

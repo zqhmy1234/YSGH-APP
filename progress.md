@@ -1047,3 +1047,176 @@ ShareSheet（须真机验"保存到相册"）。
 **验**：`scripts/e2e/run_15_turns.py`（已扩到 20 轮）→ **20/20 通过，18/18 工具、7/7 技能全部被触发**；`agent/scripts/verify_tools.py` 18 个工具逐个真调，无异常。
 
 **修**：① 技能目录此前只渲染「名称+用途」，从没提 `read_skill` —— 渐进披露缺了下半截，实测 18 轮 0 次技能读取；② `search_favorites`/`list_recent_events` 把"空结果"记成 `success=false`，模型会当成服务坏了；③ recall-events 缺"空结果就停"规则，实测一轮连调 6 个工具撞递归上限、整轮回复作废。
+
+---
+
+## 2026-12-02 · Lingqu system prompt 出站回归
+
+- 适配器将完整 system prompt 放入消息数组，保留工具调用和回执顺序。上游错误诊断保留 system 角色并遮蔽正文。
+- 三种出站场景修前均失败。修后 Lingqu、上下文回填与 Prompt 定向离线测试共 87 项通过，2 项 live 未运行。子代理独立复审 35 项通过。
+- Windows 初始化移除已归档文档的必需检查。缺少现行 `STATE.md` 时退出 1，补齐后通过。
+- 全量门禁及提交状态见 `STATE.md`。
+
+---
+
+## 2026-12-02 · C-03 滑窗历史省略提示
+
+- 复现 LangChain 默认中间件状态覆盖滑窗 reducer。主 Agent 和无工具重试改用同一状态定义，滑窗把累计省略量随 checkpoint 保存，系统提示在预算校验时生成。
+- 出站回归覆盖首次与多次截断、同步与流式、旧 checkpoint 恢复、无工具重试、清空状态和并行工具回执配对。自审后定向离线回归 167 项通过，2 项 live 未运行。四个改动 Python 文件定向 Ruff 通过。
+- 本轮全量门禁及业务表首次回填的余项见 `STATE.md`。
+
+---
+
+## 2026-12-02 · C-06 输入 token 预算
+
+- 模型出站前对 system prompt、工具定义、历史与工具回执分项估算并记录总量。Lingqu 按模型窗口预留输出空间。可用 `AGENT_CONTEXT_INPUT_TOKENS` 为两条 Chat Completions 路径设上限。
+- 超限时只从模型请求移除较早的整轮历史，并保留省略提示、当前轮和工具回执配对。固定输入仍超限时记录告警。
+- 自审核对正常出站、超限保留、工具计量与直连入口。Agent 定向回归 177 项通过，2 项 live 未运行。
+
+---
+
+## 2026-12-02 · C-05 缓存探针与门禁盘点
+
+- Lingqu 识别常见的缓存命中字段。CLI 对同一模型和路由发送两条共享合成前缀的请求，报告两次命中 token 与输入 token。
+- 模拟出站和缺失凭证路径已验证。定向回归 182 项通过，2 项 live 未运行。当前机器缺少模型凭证，实际命中与重排效果待测。
+- 全仓 Ruff 存量 186 项，涉及后端、研究与脚本目录。已修复本轮文件中两条公开常量的误报，仓库全量清理待集成。
+
+---
+
+## 2026-12-02 · Context 集成
+
+- 集成分支吸收 `origin/develop@0b86a8cb`，从 `codex/context-compaction@6116d7e0` 移植滚动摘要、召回去重、网页预览及回放测试。
+- 主 Agent、无工具重试和压缩中间件共用状态定义。清空会话或摘要游标离开窗口时清理旧摘要。
+- 定向组合回归 249 项通过。2 项 PostgreSQL 重连测试、2 项 live 和 1 项仅 POSIX 文件权限断言待对应环境验证。
+
+## 2026-12-02 · PR #8 门禁修复
+
+- 按 GitHub Actions 日志复跑了全仓与 Agent 的两套 Ruff 检查。修复导入、格式、测试收集与脚本参数传递问题。Artifact 文件创建时即采用 POSIX 0600 权限。
+- 本地全仓 Ruff、Agent Ruff、格式和语法检查通过。对话评测逻辑运行 43 项测试通过。
+- Fast Gate 在 GitHub Actions 通过。Agent Gate 进入测试后发现 Web 入口的身份兜底问题。调整身份来源并补强回归，缺少用户 ID 时固定返回 400，包括已有上下文的情况。
+- 隔离 PostgreSQL 的 Agent 测试在启用服务令牌时 542 项通过、6 项跳过。后端全量复跑发现同键双写可撞唯一索引，按条目 ID 在事务内串行化，补验 125 项通过。
+- GitHub Agent Gate 通过 545 项测试与镜像构建。Full Gate 复现并发问题并报出 Qdrant 清理导入失败，已更新测试脚本和工作流中的导入路径。
+- 提前复跑后续 VERIFY 步骤时发现台账原文在文档清理中被删除。从原提交恢复了门禁读取的 239 项台账，原四态与快照一致。
+- PR 遇到新一轮 develop 冲突后同步 `7750a2df`。保留对话压缩和出站预算，接入上游的 Agent 门禁、双写冲突重读及 RAG 路由。
+- B9 真值报告生成后，按实际报告结构从 `truth` 读取来源字段。保留字段校验和现有误召回门禁口径。
+
+## 2026-12-02 · C-04 旧工具回执降级
+
+- 历史回执按真实用户轮次投影为一行，保留工具结果状态和引用。checkpoint 持有原始回执，当前轮沿用召回去重与网页预览视图。
+- 独立复审通过。隔离 PostgreSQL 复跑 Agent 套件，562 项通过、6 项跳过。完整人物 UUID、64/65 字符网页调用 ID、次轮保存 30,000 字网页全文、畸形回执续聊和两项 checkpoint 重开回放均通过。Agent Ruff lint、格式及语法检查通过。
+- 两个多轮离线样本的回执占会话消息估算 token 比例为 93.2% → 29.5%、95.3% → 25.7%。占完整请求估算 token 比例为 44.6% → 2.4%、54.2% → 2.0%。复跑见 `agent/tests/agentv3/test_tool_history.py` 和 `agent/tests/chat/test_tool_context_sizes.py` 的多轮测试。
+- `./init.ps1` 和 `python scripts/review_agent.py --full` 通过。后端 pytest 2,328 项通过、7 项跳过、22 项取消选择，覆盖率 83.87%。API 冒烟及研究验证通过。RAG 分组因缺 Hugging Face 缓存未纳入，客户端编译因缺 HBuilderX CLI 按门禁规则降级放行。
+
+## 2026-12-03 · C-07 三档输入预算
+
+- 快进集成 `71ee45d2` 和 `fb1a3328`。两条出站路径共用 warning、error、blocking 配置，保留当前轮、工具配对与 checkpoint 原文。
+- 独立复审复跑 Agent 572 项通过、6 项跳过，Ruff lint、格式和语法检查通过。开启调试日志的阻断回归通过。500 个合成请求的出站消息与 C-06 相同。流式校验重试被本地阻断，工具仅执行一次。
+- 集成后 `./init.ps1` 与 `python scripts/review_agent.py --full` 通过。后端 pytest 2,328 项通过、7 项跳过、22 项取消选择，覆盖率 83.87%。API 冒烟和研究验证通过。RAG 分组未纳入本地覆盖率，缺 HBuilderX CLI 时客户端编译按门禁规则降级放行。
+
+## 2026-12-03 · C-01 分级压缩候选
+
+- `codex/context-c01` 基于 `7705bf3d`。模型视图先投影 C-04 回执，超出历史预算时只摘录最近六轮之前的长篇助手最终回复，仍超限才尝试滚动摘要。摘要材料取自 checkpoint 原文。摘要失败或结果比摘录视图更大时继续使用已可用的视图。
+- 固定 120 轮的末轮完整输入估算 token 为原文 221,340、起始提交 20,891、候选 17,010，动态历史分别为 209,138、8,689、4,808。候选达到原文的 7.69%，相对起始提交下降 18.58%。累计聊天和摘要输入估算 token 为 4,434,165 → 4,613,170，上升 4.04%。两版各调用摘要 2 次，均执行 80 次工具调用并保留 80 条原始回执。
+- 20 轮离线对照的 21 次工具、关键模拟写入与原始网页回执逐轮一致。离线 provider 按预设序列选择工具。真实模型行为验收等待隔离测试环境和 Infisical dev 连接。
+- 回放脚本为 `agent/scripts/replay_context_compaction.py`。用 Agent Python 从仓库根目录执行脚本，`PYTHONPATH` 指向待测检出的 `agent/src`。子命令 `volume --mode raw` 测量原文，`volume` 和 `behavior` 分别在起始提交与候选上运行。
+- 执行侧在隔离 PostgreSQL 上跑完 Agent 全量套件，574 项通过、6 项跳过。Ruff lint、格式、语法及 `./init.ps1` 检查通过。
+
+## 2026-12-03 · C-08 摘要自检候选
+
+- 从 C-01 候选 `fc964f47` 开发。通过基本体量检查的新摘要可以在入 checkpoint 前核对旧约束、承诺和否定决策。原文与证据引句须分别出现在被替换的材料和压缩后的可见对话中。
+- 自检出错或发现缺失时保留上一份已存摘要及其游标。校验调用隐藏于流式输出，运行日志记录判定状态。阶段一和阶段二沿用 C-01。
+- `AGENT_HISTORY_SUMMARY_CHECK=0` 为默认值。真实模型与人工抽检的一致性仍待隔离环境实测。
+- 隔离 PostgreSQL 的 Agent 套件 584 项通过、6 项跳过，其中 10 项为自检回归。Ruff lint、格式、Python 语法及 `./init.ps1` 通过。Lingqu 和直连均通过离线出站核对，关闭开关时 C-01 的 120 轮及 20 轮回放结果一致。
+- 新工作树接入本地 BGE-M3 缓存后，3 个初次失败的后端用例均通过定向复验。重新运行 `python scripts/review_agent.py --full` 通过，后端 2,328 项通过、7 项跳过、22 项取消选择，覆盖率 83.86%，API 冒烟与研究验证通过。客户端编译因缺 HBuilderX CLI 降级放行。
+- C-04 两个历史回执回归样本仍为 29.5% 和 25.7%。仓库全量门禁通过。后端 pytest 2,328 项通过、7 项跳过、22 项取消选择，覆盖率 83.87%。API 冒烟和研究验证通过，RAG 分组未纳入本地覆盖率，客户端编译因缺 HBuilderX CLI 降级放行。
+
+## 2026-12-03 · Context 分支收拢与集成复验
+
+- 将 C-01 `fc964f47` 和 C-08 `8becdcb3` 快进纳入 `codex/context-engineering`。确认 C-01、C-07、C-08 三个执行分支的提交均在集成历史后退役其本地分支名，原工作树保留在各自提交。
+- 集成后 `./init.ps1`、10 项摘要自检回归及 `python scripts/review_agent.py --full` 通过。后端 2,328 项通过、7 项跳过、22 项取消选择，覆盖率 83.87%。API 冒烟及研究验证通过。缺 HBuilderX CLI 时客户端编译按门禁规则降级放行。
+- 首轮全量复验遇到等长词表文件两次写入共用时间戳的间歇失败。两项热更新测试现显式推进时间戳，词表模块定向复验 34 项通过。
+- 后续 Context 任务及真实环境验收余项见 `STATE.md`。
+
+## 2026-12-03 · C-02 结构化摘要集成复验
+
+- C-02 从 `7cdf7620` 开发，候选 `8302a358` 纳入 `codex/context-engineering`。新滚动摘要按五个固定字段渲染，完整出站块上限为 1,200 字。结构、长度或调用失败时维持上一份有效摘要及游标，最近六轮与工具调用配对沿用既有边界。
+- 隔离 PostgreSQL 上独立复跑 90 项定向回归和 Agent 全量 597 项通过、6 项跳过。直连适配器重开旧纯文本 checkpoint 后保留全文及游标，拒绝重复字段，最新纠正优先，随后开启 C-08 核对新摘要。固定否定原因追问只从摘要取到最新原因。真实模型回答仍待实测。
+- 固定 120 轮回放完成 2 次摘要更新，末轮完整输入为 17,469 估算 token，占原文 221,340 的 7.89%。累计输入为 4,608,181，较 C-01 同组少 0.11%。20 轮完成 9 次摘要更新，21 次工具及模拟写入与 C-01 逐项一致，累计输入增加 0.52%。两组均使用离线模型桩。
+- `./init.ps1`、Agent Ruff lint、格式与语法检查、仓库 `python scripts/review_agent.py --full` 通过。隔离全量门禁的后端合并覆盖率为 84.05%，RAG 22 项通过，API 冒烟及研究验证通过。客户端编译因缺 HBuilderX CLI 降级放行。
+
+## 2026-12-04 · C-12 二修复审修复
+
+- 从 `85dcd2c3` 继续。在 PostgreSQL 序列采样后暂停较早请求，再发起同会话的新请求。两种回复完成顺序均由较新轮次保留状态。真实序列故障与恢复用例通过，故障期间同步和流式聊天均返回正常回复。
+- 对照验证第三人称、转述、用户自述、否定和转折。答复逐项匹配，火车票已答时停车位仍待答，待确认、带主题收悉和复述均保留原事项。
+- 从 `backend` 运行 `python -m pytest tests/chat/test_context_state_pointer.py tests/test_chat.py tests/test_chat_stream.py -q`，隔离 PostgreSQL 聊天定向 54 项通过。独立复审状态见 `STATE.md`。
+- `./init.ps1` 和 `python scripts/review_agent.py --full` 通过。后端 2,368 项通过、7 项跳过、22 项未选入，覆盖率 84.43%。API 冒烟及研究验证通过。客户端编译因缺 HBuilderX CLI 降级放行。
+
+## 2026-12-04 · C-11 / C-12 集成收口
+
+- `codex/context-engineering` 从独立复审通过的 C-11 `e8a1e543` 快进纳入 C-12 `d6284299`，保留两项的复审提交。隔离库升级后 `alembic current` 与 `alembic heads` 均为唯一 head `c12a3b4c5d6e`，父迁移为 `c11b3c4d5e6f`。
+- C-10 从本次收口提交串行接手。当前状态和验收余项见 `STATE.md`。
+
+## 2026-12-04 · C-10 未完成钩子账候选
+
+- 在 `codex/context-c10`（起点 `4f821a65562efb383d6ece557e4f83e3feaa8522`）新增跨天未完成钩子账本（L1 域 `backend/app/domain/chat/unfinished_hooks.py` + `_hook_parsing.py` + `_hook_lexicons.py`，L2 端口 `app/ports/unfinished_hooks.py`，L0 ORM `chat_unfinished_hooks` 与迁移 `c10a1b2c3d4e`，`DbUnfinishedHookAdapter` 事务级 `pg_advisory_xact_lock` + 部分唯一索引防并发重复），并在同步/流式对话、Agent prompt 层（`unfinished_hooks_rules`/`unfinished_hooks`、`data` 权威，完整出站块严格 `<= 300` 字整条投影）、无工具重试与共情改写路径统一接线；同步补齐 `GET /api/v1/chat/hooks`、`POST /api/v1/chat/hooks/{hook_id}/close`、注销清理与 `docs/openapi.json`。
+- 隔离 PostgreSQL（临时容器，验后拆除）验证三路迁移（空库→head、C-12 旧库保留历史数据→head、降级 `c12a3b4c5d6e`→重升 head）与 `alembic check` 通过，唯一 head `c10a1b2c3d4e`。
+- 隔离 PostgreSQL 定向回归：后端 82 项（C-10/C-12/C-11/同步与流式聊天/导入边界）通过，Agent 33 项（C-10/C-12/C-11/动态块注册，含 Lingqu 与直连压缩/预算裁剪/重试/改写/双用户隔离）通过，Agent Ruff lint 与 format check 全通过。
+- 仓库全量门禁 `python scripts/review_agent.py --full` 通过：后端 2,376 项通过、7 项跳过、22 项未选入，覆盖率 84.52%，API 冒烟与研究 18 项场景通过；客户端编译缺 HBuilderX CLI 按门禁规则降级放行。真实模型跨天遵循效果待隔离环境补测，通知调度与 C-09 单列。
+
+## 2026-12-04 · C-10 返修定向复审
+
+- 按事项记录入站顺序。隔离 PostgreSQL 验证两条独立并发事项都能入账，旧请求无法覆盖较新的同一事项。明确取消先于首次建档时，拦住对应旧请求并保留其他事项，后续明确重提可以重新入账。
+- 复验疑问和假设不改账、在预约日之后明确完成可关闭、按原预约日改期和助手只接受其中一项的场景。独立定向 93 项及额外探针通过，命令入口为 `backend/tests/chat/test_context_unfinished_hooks.py`、`backend/tests/chat/test_context_state_pointer.py`、`backend/tests/persona/test_context_invariants.py`、`backend/tests/test_chat.py`、`backend/tests/test_chat_stream.py` 和 `backend/tests/test_import_boundary.py`。
+- 唯一迁移 head 为 `c10b2c3d4e5f`。空库初始化、含真实旧结构事项的 C-10 库升级及 `alembic check` 通过。本轮未跑全量门禁。
+
+## 2026-12-04 · OpenAPI 门禁修复
+
+- 对照 `96b70d12` 已提交的契约与 FastAPI 0.165.1 的生成结果，确认差异为 7 个 multipart 上传字段新增 `format: binary`。重导快照并固定后端 Web 框架依赖，CI 快速门禁使用相同的 Pydantic 依赖版本。
+- `./init.ps1`、`python scripts/gen_openapi.py --check` 和 `python scripts/review_agent.py --full --skip-tests` 通过。客户端编译因缺 HBuilderX CLI 按门禁规则降级放行。
+- 在临时 PostgreSQL、Redis 和 Qdrant 上运行 `python scripts/review_agent.py --full` 通过。后端主套件 2,387 项通过、7 项跳过，覆盖率 84.71%。API 冒烟及研究验证通过。主套件未选入的 RAG 分组用 `python -m pytest backend/tests -m rag -q --tb=short` 单独补跑，22 项全部通过。
+
+## 2026-12-04 · C-09 约定状态层候选
+
+- 在 `codex/context-c09`（起点 `96b70d12a7986da9bcab94626634e71a874efb6a`）实现统一约定状态层：新增 L0 模型 `chat_commitment_states` 与迁移 `c09a1b2c3d4e`（`down_revision = c10b2c3d4e5f`，同时为 `chat_unfinished_hooks` 增加 `previous_dedupe_keys`/`user_edited`/`user_edited_at`/`version`），L1 纯域 `backend/app/domain/chat/commitment_state.py`（出站整条投影 `<= 400` 字，自动去重 C-11 常驻承诺，仅引用 C-10 未完成计数避免重复注入），L2 端口 `app/ports/commitment_state.py` 及 `DbCommitmentStateAdapter`（事务级 `pg_advisory_xact_lock` + PG `clock_timestamp()` + 单调版本号），并在 `DbUnfinishedHookAdapter` 中确保用户通过 C-09 发起的新增/更正/关闭压过晚到自动回复或旧历史。
+- 新增 `GET/PUT/PATCH /api/v1/chat/commitments`、`POST /api/v1/chat/commitments/items`、`PUT/PATCH /api/v1/chat/commitments/items/{item_id}` 与注销清理，重新导出 `docs/openapi.json`；同步与流式对话共用 `build_turn_context` 装配每轮 `commitment_state` 并经 `agent/src/agents/prompt_layers.py`（`commitment_state_rules` 优先级 26 / `commitment_state` 优先级 27、`data` 权威）与 `output_validator.py` 注入。
+- 客户端新增 `client/pages/commitments/commitments.uvue`（「我们的约定」）、`client/utils/commitments_api.uts` 与 `client/utils/contract.uts` 路径常量，在 AI 对话顶条 `ChatStateStrip.uvue` 与 `pages/settings/settings.uvue` 提供双入口，并在 `session_reset.uts` 登出/切号时清理本地缓存。
+- 隔离 PostgreSQL 迁移验证通过：唯一 head `c09a1b2c3d4e`，空库 `scripts/init_db.py` + `alembic check` 零漂移，从 `c10b2c3d4e5f` 升级保留既有钩子行（`user_edited=False, version=1`），降级再升级幂等且 `alembic check` 通过。
+- 隔离 PostgreSQL 后端定向回归 97 项全过（C-09/C-10/C-12/C-11/同步与流式聊天/导入边界），离线 Agent Prompt 层 34 项全过，Ruff 检查 0 错。客户端 HBuilderX 编译与真机验收、依赖 `langchain_core` 的 Agent 运行时测试及真实模型跨天遵循待隔离环境补测。
+
+## 2026-12-04 · C-09 集成合并与审核返修（1 P1 + 3 P2）
+
+- 将 `codex/context-c09`（`c02cda3f`）合并至 `codex/context-engineering`（`729ff16e`，仅解 `STATE.md` / `feature_list.json` / `progress.md` 文档冲突），随后单列纯返修提交修复全部 4 项审核意见：
+  1. **[P1] 迟到旧回合重建已更正事项**（`backend/app/infra/unfinished_hooks.py`）：在既有 `previous_dedupe_keys`（`ARRAY(String(128))`，无需新迁移）内记录 `v1|<target>|<summary>|<due_date>` 更正前特征（上限 119 字符）并兼容旧未哈希键；`_blocked_candidate` 通过 `_matches_prior_features` 按更正前特征比对迟到回合，拦截省略日期与措辞变化的同义描述，同时保留独立事项、未来新预约及更正后新回合。
+  2. **[P2] 更新事项清空未保存草稿**（`client/pages/commitments/commitments.uvue`）：拆分 `applyItemsView` 与 `reloadItems`，新增/更正/关闭事项回调仅刷新事项列表，不覆盖用户未保存的 `agreements`、`statusNote` 与输入中草稿。
+  3. **[P2] 超长约定返回 500**（`backend/app/schemas/chat.py`、`docs/openapi.json`）：为 `CommitmentStateUpdateIn`/`CommitmentStatePatchIn` 的 `agreements` 元素增加 `StringConstraints(max_length=80)`，81 字约定在 FastAPI 请求层返回 422，并重导 `docs/openapi.json` 声明 `maxLength: 80`。
+  4. **[P2] 计数 > 500 阻断 Agent 请求**（`agent/src/chat_service.py`）：移除 `CommitmentStateInjection` 三个计数上的 `le=500` 上限（保留 `ge=0`），与后端实际未完成条数契约统一。
+- 验证：隔离临时 PostgreSQL 上 `alembic upgrade head`（唯一 head `c09a1b2c3d4e`）、`alembic check` 零漂移、后端定向回归 101 项全过（新增 P1 并发迟到回合 + 单测、81 字 422 与 OpenAPI 断言、>500 计数边界）；离线 Agent 35 项（含 `test_context_commitment_state.py` 2 项 + `test_prompt_dynamic_blocks.py`/`test_prompt_layers_v2.py` 非 LangChain 33 项）通过；客户端草稿保留静态核验通过；`ruff check` 0 错。客户端 HBuilderX 编译与 2 项依赖 LangChain 的 Agent 用例因环境缺组件仍待隔离环境补测。
+
+## 2026-12-06 · C-09 第二轮复审返修（1 P1 + 1 P2）
+
+- **[P1] 消除历史特征匹配的跨日期拼凑误拦**（`backend/app/infra/_unfinished_hook_guards.py`）：移除 `_matches_prior_features` 中将 `known_dates`（含更正后日期）套到旧摘要/对象上的逻辑，严格按每条历史记录实际保存的 `(summary, target, due_date)` 匹配；同时限制 `_matches_previous_schedule` 仅作为无 `previous_dedupe_keys` 的 C-10 旧行回落，并在首次改写时把旧 `previous_due_dates` 绑定原 `(summary, target)` 迁入历史快照。新增单测及隔离 PostgreSQL 并发回归，验证 `12-09 陪阿姨复查` 更正为 `12-10 陪妈妈做心电图` 后，更正前进入的 `12-10 陪阿姨复查` 与 `12-09 陪妈妈做心电图` 独立提醒均保留，而省略日期或旧日期的迟到旧回合仍被拦截。
+- **[P2] 防止加载或保存迟到响应覆盖请求期间的新草稿**（`client/pages/commitments/commitments.uvue`）：为 `agreements` 与 `statusNote` 引入修订号（`agreementsRevision`/`statusNoteRevision`，含 `@input="onStatusNoteInput"`）及请求起始快照比对，并引入 `itemsRequestSeq`/`appliedItemsSeq` 保护事项列表顺序；`reload()` 与 `onSaveAgreements()` 改用 `applyViewIfUnchanged`，仅在对应字段自请求发起后未被继续编辑时回填表单。
+- 验证：隔离临时 PostgreSQL 上 `alembic upgrade head`、`alembic check` 零漂移，后端定向回归 **102 项全过**；离线 Agent 33 项（非 LangChain）与 `ruff check` 0 错；`commitments.uvue` 竞态保护静态核验通过。
+
+## 2026-12-06 · C-09 第三轮复审返修（1 P1 + 1 P2）
+
+- **[P1] 首次加载期间新增约定保存不再删除已有约定**（`client/pages/commitments/commitments.uvue`）：新增 `loaded` 标志，首次 `GET` 成功返回前禁用保存按钮并在 `onSaveAgreements()` 中直接拦回（避免发出仅含本地新增项的 `PUT`）；首次 `GET` 成功返回时，若加载期间用户已新增约定草稿，经 `mergePreloadAgreements(v.agreements, agreements.value)` 将草稿合并至服务端已有约定之后（去重且上限 12 条），既保留已有约定又不丢草稿；首次加载完成后继续保持用户主动删改的权威与迟到响应保护。
+- **[P2] 兼容初版 C-09 混合旧格式历史中的改期日期**（`backend/app/infra/_unfinished_hook_guards.py`）：对仅有非 `v1|` 旧去重键的历史行，按未覆盖的 `previous_due_dates`（严格排除当前更正后 `row.due_date`）与旧键特征匹配，同时在 `_legacy_key_parts` 中剥离被旧键排序打散的对象字以保证无日期/措辞变化同样可命中；再次更正该行时自动把未覆盖旧日期固化为 `v1|` 快照。在 `backend/tests/chat/test_context_commitment_state.py` 新增隔离 PostgreSQL 回归覆盖 12-08→12-09 改期再更正为 12-10 另一事项的混合格式（拦截 12-08/12-09/无日期旧回合，保留 12-10 与 12-08 独立预约，以及二次更正后继续拦截 12-08）。
+- 验证：隔离临时 PostgreSQL 上 `alembic upgrade head`、`alembic check` 零漂移，后端定向回归 **103 项全过**；离线 Agent 33 项、`ruff check` 0 错及客户端加载/合并守卫静态核验均通过。
+
+## 2026-12-06 · C-09 旧日期与首次加载边界修复
+
+- 用初版 C-09 代码生成多次改期、更正的历史记录。仅在旧日期归属可确定时，将其与对应事项一并保存。独立复验确认先进入、在更正后才落库的独立提醒可以入账，有确切日期的历史提醒仍会拦截。已能判明归属的旧日期在后续提及、手动确认、修改状态及关闭时保留。
+- 首次加载失败可原地重试。加载成功前保留新约定输入和备注，添加、保存等待服务端已有约定成功读回。已有 12 条时提示上限并保留输入。用页面函数复验了正常加载、失败后重试、重复点击、满额和保存期间继续编辑。
+- 隔离临时 PostgreSQL 上定向后端 107 项通过，Alembic 一致性检查通过。Agent 提示词 35 项、Ruff 和 OpenAPI 快照校验通过。本轮按要求未跑全量门禁。HBuilderX CLI 缺失，客户端编译和真机待验。
+
+## 2026-12-06 · C-13 历史播种边界返修
+
+- 在 `f7712af3` 复现单条 6,000 字和两条各 3,000 字的独立关怀回复占满预算并挤掉用户纠正。返修后先按新到旧保留用户轮，独立助手回复使用剩余预算，出站按原时间排序。
+- 在 `f7712af3` 复现后端只传省略计数时 Agent 未渲染省略提示。历史全省略时，空 checkpoint 将省略总数记在本轮用户消息上。已有 checkpoint 继续使用已保存的计数。
+- 隔离 PostgreSQL 后端定向回归 138 项通过。离线 Agent 定向回归 55 项通过，包含实际 LangGraph 和模拟网关出站，确认冷启动提示只出现一次且下轮从 checkpoint 恢复。OpenAPI 快照、Alembic 一致性与改动文件的 Ruff 检查通过。
+
+## 2026-12-11 · C-13 未答消息后的主动关怀与空历史 checkpoint 复验
+
+- P1 在 `1229a4dd` 上复现。4,450 字未答用户消息后出现隐藏触发与 1,530 字关怀时，原实现丢失前面的 40 字纠正和 4 字确认。修复后这三条可见历史按原序保留，仅计一条窗口内省略。1,506 字关怀恰好填满剩余预算时四条均保留；没有隐藏触发的 1,530 字普通答复仍随最近用户轮保留。隔离 PostgreSQL 上 C-13 后端测试 15 项通过。
+- P2 复跑审核提供的 3 个 HTTP 探针和 10 项 Agent 回归。使用实际 LangGraph checkpoint 和模拟模型出口，核对同步转流式、流式转同步的首轮提示次数与下轮原计数，另验零省略时不出现提示。

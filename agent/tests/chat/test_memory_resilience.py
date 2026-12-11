@@ -390,7 +390,7 @@ def test_tool_error_message_never_carries_exception_text():
     leaky_dsn = f"postgresql+psycopg://user:{pw}@10.0.0.5:5432/yishu"
 
     def handler(_req):
-        raise RuntimeError(f"connection to {leaky_dsn} failed: SELECT * FROM memories")
+        raise RuntimeError(f"connection to {leaky_dsn} failed: SELECT * FROM memories")  # noqa: S608 - synthetic exception text
 
     # `@wrap_tool_call` 装饰后是 middleware 对象，本体在 `wrap_tool_call` 属性上。
     middleware = handle_tool_errors

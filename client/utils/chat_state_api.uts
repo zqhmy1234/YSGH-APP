@@ -1,0 +1,167 @@
+/**
+ * C-12 会话状态指针客户端封装：当前话题 / 情绪基调 / 尚未回应的事项。
+ *
+ * 契约对齐 docs/openapi.json：
+ *   GET /api/v1/chat/state
+ *   GET /api/v1/chat/conversations/{id}/state
+ *
+ * 约定同 utils/chat_api.uts：resolve-only（失败 resolve(null)，不伪造默认状态）；
+ * 响应状态通过模块级 ref 暴露给 ChatStateStrip 组件，登出时由 session_reset 清空。
+ */
+import { ref } from 'vue'
+import { get, dataObj } from './api'
+import { PATH_CHAT_STATE, PATH_CHAT_CONVERSATION_STATE } from './contract'
+
+/** C-12 状态指针视图对象（缺依据字段保持空串/空数组，UI 展示「未知」/「无」）。 */
+export class ChatStatePointer {
+	conversationId: string
+	currentTopic: string
+	emotionalTone: string
+	unansweredItems: Array<string>
+	source: string
+	version: number
+	lastTurnSeq: number
+	updatedAt: string
+
+	constructor(
+		conversationId: string,
+		currentTopic: string,
+		emotionalTone: string,
+		unansweredItems: Array<string>,
+		source: string,
+		version: number,
+		lastTurnSeq: number,
+		updatedAt: string
+	) {
+		this.conversationId = conversationId
+		this.currentTopic = currentTopic
+		this.emotionalTone = emotionalTone
+		this.unansweredItems = unansweredItems
+		this.source = source
+		this.version = version
+		this.lastTurnSeq = lastTurnSeq
+		this.updatedAt = updatedAt
+	}
+}
+
+/** 当前会话状态指针（模块级响应式状态；TabAi 刷新、ChatStateStrip 渲染）。 */
+export let chatStatePointer = ref<ChatStatePointer | null>(null)
+
+// 会话代数与单调写回守卫：登出/切换账号递增 _sessionEpoch，同会话拒绝低版本或乱序迟到响应。
+let _sessionEpoch: number = 0
+let _activeConversationId: string = ''
+let _requestSeq: number = 0
+let _lastAppliedSeq: number = 0
+
+function parseItems(arr: Array<any> | null): Array<string> {
+	const out: Array<string> = []
+	if (arr == null) {
+		return out
+	}
+	for (let i = 0; i < arr.length; i++) {
+		const v = arr[i]
+		if (typeof v == 'string') {
+			const s = (v as string).trim()
+			if (s != '') {
+				out.push(s)
+			}
+		}
+	}
+	return out
+}
+
+function parseStatePointer(d: UTSJSONObject | null): ChatStatePointer | null {
+	if (d == null) {
+		return null
+	}
+	const version = d.getNumber('version') ?? 0
+	const lastTurnSeq = d.getNumber('last_turn_seq') ?? 0
+	return new ChatStatePointer(
+		d.getString('conversation_id') ?? '',
+		d.getString('current_topic') ?? '',
+		d.getString('emotional_tone') ?? '',
+		parseItems(d.getArray('unanswered_items')),
+		d.getString('source') ?? 'empty',
+		version,
+		lastTurnSeq,
+		d.getString('updated_at') ?? ''
+	)
+}
+
+function isStaleForCurrent(parsed: ChatStatePointer, reqSeq: number): boolean {
+	const cur = chatStatePointer.value
+	if (cur == null) {
+		return false
+	}
+	if (cur.conversationId != '' && parsed.conversationId != '' && cur.conversationId != parsed.conversationId) {
+		return false
+	}
+	if (parsed.version < cur.version) {
+		return true
+	}
+	if (parsed.version == cur.version) {
+		if (parsed.lastTurnSeq < cur.lastTurnSeq) {
+			return true
+		}
+		if (parsed.lastTurnSeq == cur.lastTurnSeq && reqSeq < _lastAppliedSeq) {
+			return true
+		}
+	}
+	return false
+}
+
+/** 拉取当前会话状态指针；空 conversationId 时回落主会话端点 GET /api/v1/chat/state。 */
+export function fetchChatState(conversationId: string): Promise<ChatStatePointer | null> {
+	const reqEpoch = _sessionEpoch
+	const reqSeq = _requestSeq + 1
+	_requestSeq = reqSeq
+	if (conversationId != '') {
+		_activeConversationId = conversationId
+	}
+	const path = conversationId != ''
+		? PATH_CHAT_CONVERSATION_STATE.replace('{id}', conversationId)
+		: PATH_CHAT_STATE
+	return new Promise<ChatStatePointer | null>((resolve) => {
+		get(path).then((body: UTSJSONObject | null) => {
+			if (reqEpoch != _sessionEpoch) {
+				resolve(null)
+				return
+			}
+			if (body == null) {
+				resolve(null)
+				return
+			}
+			const parsed = parseStatePointer(dataObj(body))
+			if (parsed == null) {
+				resolve(null)
+				return
+			}
+			if (conversationId != '' && parsed.conversationId != '' && parsed.conversationId != conversationId) {
+				resolve(null)
+				return
+			}
+			if (_activeConversationId != '' && parsed.conversationId != _activeConversationId) {
+				resolve(null)
+				return
+			}
+			if (isStaleForCurrent(parsed, reqSeq)) {
+				resolve(null)
+				return
+			}
+			if (_activeConversationId == '' && parsed.conversationId != '') {
+				_activeConversationId = parsed.conversationId
+			}
+			chatStatePointer.value = parsed
+			_lastAppliedSeq = reqSeq
+			resolve(parsed)
+		})
+	})
+}
+
+/** 清理内存态状态指针（登出 / 切换账号时由 session_reset 调用，防跨账号残留与迟到响应写回）。 */
+export function clearChatState(): void {
+	_sessionEpoch = _sessionEpoch + 1
+	_activeConversationId = ''
+	_lastAppliedSeq = 0
+	chatStatePointer.value = null
+}

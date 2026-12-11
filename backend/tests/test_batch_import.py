@@ -66,9 +66,14 @@ def test_existing_cgid_counts_as_skipped():
     def fake_create(req, db, memory, user):
         return SimpleNamespace(data={"id": "existing-0" if req.client_generated_id == "cg-0" else "c-new"})
 
-    with patch("app.api.contents.create_content", side_effect=fake_create), \
-         patch("app.api.contents.find_alive_content_by_cgid", side_effect=lambda db, uid, cgid: existing if cgid == "cg-0" else None), \
-         patch("app.services.events.aggregate.aggregate_user", return_value={"status": "ok"}):
+    with (
+        patch("app.api.contents.create_content", side_effect=fake_create),
+        patch(
+            "app.api.contents.find_alive_content_by_cgid",
+            side_effect=lambda db, uid, cgid: existing if cgid == "cg-0" else None,
+        ),
+        patch("app.services.events.aggregate.aggregate_user", return_value={"status": "ok"}),
+    ):
         out = batch_import_contents(_req(2), SimpleNamespace(), SimpleNamespace(), _user())
 
     assert out.data.skipped == 1 and out.data.created == 1

@@ -61,8 +61,8 @@ jobs:
         #      并 `ruff --fix` 清掉了那 154 处。**0.16.8 与 0.17.0 现已双双全绿**，
         #      故本行可直接升 0.17.0（已实测），只是为与开发机保持一致暂留 0.16.8。
         #   **升级 ruff 时仍须先本地跑 `ruff check .` 看有无新增命中，再改这里的版本号。**
-        #   与下方 full-gate 的同一行**必须保持一致**（两处一起改）。
-        run: pip install ruff==0.16.8 pydantic pydantic-settings
+        #   与下方 full-gate 的 ruff 版本、以及 backend/requirements.txt 的 pydantic 版本**必须保持一致**。
+        run: pip install ruff==0.16.8 pydantic==2.14.4 pydantic-settings==2.16.4
 
       - name: Run static gate (syntax/lint/secrets/todos, no tests)
         run: python scripts/review_agent.py --full --skip-tests
@@ -357,11 +357,11 @@ jobs:
           p = pathlib.Path('.cowork-temp/b9-truth50.json')
           if not p.exists():
               print('::error::B9 报告未产出'); sys.exit(1)
-          d = json.loads(p.read_text(encoding='utf-8'))
-          missing = [k for k in ('command','generated_at','env') if k not in d]
+          truth = json.loads(p.read_text(encoding='utf-8')).get('truth', {})
+          missing = [k for k in ('command','generated_at','env') if k not in truth]
           if missing:
               print(f'::error::B9 报告缺口径自证字段: {missing}'); sys.exit(1)
-          print(f"::notice::B9 报告口径齐全 command={d['command']} generated_at={d['generated_at']}")
+          print(f"::notice::B9 报告口径齐全 command={truth['command']} generated_at={truth['generated_at']}")
           PYEOF
 
       - name: Run RAG integration tests (pytest -m rag)
@@ -380,7 +380,7 @@ jobs:
         run: >-
           python -c
           "import sys; sys.path.insert(0, 'backend');
-          from app.services.vector_store import cleanup_test_collections;
+          from app.infra.vector_store import cleanup_test_collections;
           print('removed:', cleanup_test_collections())"
 
       - name: Report failure details to annotation (diagnostic)

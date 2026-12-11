@@ -73,14 +73,14 @@ def _create_engine_with_retry():
 
 
 def get_engine():
-    global _engine
+    global _engine  # noqa: PLW0603 - cached process-wide state
     if _engine is None:
         _engine = _create_engine_with_retry()
     return _engine
 
 
 def get_sessionmaker():
-    global _SessionLocal
+    global _SessionLocal  # noqa: PLW0603 - cached process-wide state
     if _SessionLocal is None:
         _SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=get_engine())
     return _SessionLocal

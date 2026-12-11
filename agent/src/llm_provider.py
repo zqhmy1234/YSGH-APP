@@ -47,8 +47,8 @@ PUBLIC_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 #     **必须配合各自的专属 Base URL 使用**，不可与通用 API Key/Base URL 混用（混用会返回本鉴权错误）」
 #   Token Plan 的 OpenAI 兼容端点：https://token-plan.<region>.maas.aliyuncs.com/compatible-mode/v1
 # 实测印证：用 sk-sp- key 打公共端点 → 401 invalid_api_key（正是"混用"这条）。
-TOKEN_PLAN_KEY_PREFIX = "sk-sp-"
-TOKEN_PLAN_BASE_URL = "https://token-plan.{region}.maas.aliyuncs.com/compatible-mode/v1"
+TOKEN_PLAN_KEY_PREFIX = "sk-sp-"  # noqa: S105 - public key prefix
+TOKEN_PLAN_BASE_URL = "https://token-plan.{region}.maas.aliyuncs.com/compatible-mode/v1"  # noqa: S105 - public URL
 
 
 class LlmConfigError(RuntimeError):
@@ -248,14 +248,14 @@ def build_chat_model(settings: LlmSettings | None = None, streaming: bool = True
     """
     settings = settings or load_llm_settings()
     try:
-        from langchain_openai import ChatOpenAI
+        from yishu.direct_chat_model import BudgetedChatOpenAI
     except ImportError as exc:  # pragma: no cover - 环境缺依赖时的显式提示
         raise ImportError("缺少 langchain-openai —— 请先安装 agent 服务依赖（见 agent/pyproject.toml）") from exc
 
     logger.info("模型接入：%s", settings.describe())
     # enable_thinking 是百炼专有参数（extra_body），只对 DashScope 发；
     # 发给 DeepSeek 等供应商轻则被忽略、重则 400（非标准字段不被容忍）。
-    return ChatOpenAI(
+    return BudgetedChatOpenAI(
         model=settings.model,
         api_key=settings.api_key,
         base_url=settings.base_url,

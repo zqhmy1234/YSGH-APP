@@ -11,12 +11,15 @@ import re
 import time
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
 
 from langchain.tools import tool
+from langgraph.prebuilt import InjectedState
 
+from agents.fidelity import classify_recall_fidelity
 from clients.backend_client import BackendError, BackendUnavailable, get_backend_client
 from tools.tag_rules import coerce_str_list, validate_collection_tags, validate_memory_tags
+from tools.web_context import resolve_fetched_page
 from yishu import degradation
 from yishu.context import new_context, request_context
 from yishu.db_errors import APIError
@@ -650,6 +653,7 @@ def _hit_to_memory(hit: dict[str, Any], *, is_summary: bool) -> dict[str, Any]:
     item = hit if isinstance(hit, dict) else {}
     text = str(item.get("text") or "")
     snippet = str(item.get("snippet") or "")
+    default_kind = "summary" if is_summary else ("original" if (text.strip() or snippet.strip()) else "locator")
     return {
         "id": str(item.get("entry_id") or item.get("content_id") or ""),
         "entry_id": str(item.get("entry_id") or ""),
@@ -660,9 +664,13 @@ def _hit_to_memory(hit: dict[str, Any], *, is_summary: bool) -> dict[str, Any]:
         "evidence_id": str(item.get("evidence_id") or ""),
         "cite_as": str(item.get("cite_as") or ""),
         "column": str(item.get("column") or ("W" if is_summary else "S")),
-        "source_kind": str(item.get("source_kind") or ("summary" if is_summary else "original")),
+        "source_kind": str(item.get("source_kind") or default_kind),
         "channel": str(item.get("channel") or ""),
         "content_id": str(item.get("content_id") or ""),
+        "content_type": str(item.get("content_type") or ""),
+        "event_id": str(item.get("event_id") or ""),
+        "event_title": str(item.get("event_title") or ""),
+        "place": item.get("place"),
         "score": item.get("score"),
         "rrf_score": item.get("rrf_score"),
         "rrf_rank": item.get("rrf_rank"),
@@ -751,6 +759,7 @@ def _degraded_search(
         {
             "success": False,
             "status": "unavailable",
+            "fidelity_state": "source_unavailable",
             "degraded": True,
             "mode": "local_ilike_fallback",
             "reason": reason,
@@ -1114,19 +1123,21 @@ def search_memories(
     gap = list(data.get("gap") or [])
     if not gap and data.get("gaps"):
         gap = list(data.get("gaps") or [])
-    hint = ""
-    if status == "partial":
-        hint = "只召回到了部分记忆（有通道缺口），说「记得不太全」就行。"
-    elif data.get("clarify"):
-        hint = f"查询较模糊，请先向用户澄清：{data.get('clarify')}"
-    elif status == "empty":
-        hint = "已确认没有匹配记忆，可以如实告诉用户。"
+    fidelity_state, hint = classify_recall_fidelity(
+        status=status,
+        hits=hits,
+        summaries=summaries,
+        gap=gap,
+        clarify=data.get("clarify"),
+        degraded=bool(data.get("degraded")),
+    )
 
     from yishu.observability import log_event
 
     log_event(
         "recall_kernel_ok",
         status=status,
+        fidelity_state=fidelity_state,
         hits=len(hits),
         summaries=len(summaries),
         alternates=len(payload["alternates"]),
@@ -1136,6 +1147,7 @@ def search_memories(
         {
             "success": True,
             "status": status,
+            "fidelity_state": fidelity_state,
             "count": len(memories),
             "memories": memories,
             "hits": hits,
@@ -1483,7 +1495,7 @@ def delete_memory(entry_id: str, superseded_by: str | None = None) -> str:
 
 @tool
 def save_knowledge_collection(
-    content: str,
+    content: str = "",
     content_type: str = "文章",
     title: str | None = None,
     author: str | None = None,
@@ -1492,6 +1504,8 @@ def save_knowledge_collection(
     image_url: str | None = None,
     mood: str | None = None,
     content_format: str | None = None,
+    source_call_id: str | None = None,
+    web_history: Annotated[list[Any] | None, InjectedState("messages")] = None,
 ) -> str:
     """收藏一条外部信息（文章、帖子、观点、数据、图片）。
     存的是网址或文章正文时，先 `read_skill('manage-collection')`——里面有正文长度上限
@@ -1499,7 +1513,8 @@ def save_knowledge_collection(
     什么时候用：内容来自外部，不是对方自己的经历。
 
     Args:
-        content: 正文，必填。
+        content: 用户直接提供的完整正文。与 source_call_id 二选一。
+        source_call_id: fetch_url_content(preview_only=true) 返回的编号，用同一会话中的原文入库。
         content_type: 文章、帖子、观点、数据、图片、其他，默认文章。
         title / author / source / image_url: 可选。
         topics: 主题一至两个，可选。mood: 情绪，可选。
@@ -1510,6 +1525,17 @@ def save_knowledge_collection(
     注意：收藏进的是本应用自己存的那一份，App 时间线里看不到——
     不要跟用户说「已经出现在你的时间线里」。同一条重复调用会产生多条，没有自动去重。
     """
+    if source_call_id is not None:
+        if content.strip():
+            return json.dumps({"success": False, "message": "正文和网页编号请只传一项。"}, ensure_ascii=False)
+        page = resolve_fetched_page(web_history or (), source_call_id)
+        if page is None:
+            return json.dumps({"success": False, "message": "找不到这次抓取的正文，请重新抓取。"}, ensure_ascii=False)
+        content = page["text_content"]
+        source = source or page.get("url")
+        title = title or page.get("title")
+    elif not content.strip():
+        return json.dumps({"success": False, "message": "请提供要收藏的正文或网页编号。"}, ensure_ascii=False)
     client = _get_client()
 
     # 参数宽松化（2026-10-05）：同 save_memory，模型会把数组传成 JSON 字符串
