@@ -474,6 +474,46 @@ def test_seed_history_prioritizes_user_correction_over_proactive_care(auth_heade
         db.close()
 
 
+@pytest.mark.parametrize(
+    ("hidden_trigger", "reply_size", "keep_correction", "keep_reply", "omitted"),
+    [
+        (True, 1530, True, False, (0, 1)),
+        (True, 1506, True, True, (0, 0)),  # 40 + 4 + 4450 + 1506 = 6000
+        (False, 1530, False, True, (2, 0)),  # 同样长度的正常答复仍归入最近用户轮
+    ],
+)
+def test_seed_history_after_unanswered_user(
+    auth_headers, hidden_trigger, reply_size, keep_correction, keep_reply, omitted
+):
+    user_id, _ = auth_headers("c13pending")
+    conversation = str(uuid.uuid4())
+    correction = "更正一下，原来那个体检时间取消了。我要改到下周五，上午九点，地点还是原来的医院。"
+    pending = "近况" + "文" * 4448
+    reply = "答" * reply_size
+    rows = [("user", correction, False), ("assistant", "记下了。", False), ("user", pending, False)]
+    if hidden_trigger:
+        rows.append(("user", "定时关怀触发", True))
+    rows.extend([("assistant", reply, False), ("user", "几点体检？", False)])
+    start = datetime(2026, 12, 2, tzinfo=UTC)
+    with SessionLocal() as db:
+        messages = [
+            ChatMessage(user_id=user_id, conversation_id=conversation, role=role, content=content,
+                        hidden=hidden, created_at=start + timedelta(seconds=i))
+            for i, (role, content, hidden) in enumerate(rows)
+        ]
+        db.add_all(messages)
+        db.flush()
+        history, earlier, in_window = _recent_history_seed(
+            db, user_id, conversation, exclude_id=messages[-1].id
+        )
+    expected = [("user", correction), ("assistant", "记下了。")] if keep_correction else []
+    expected.append(("user", pending))
+    if keep_reply:
+        expected.append(("assistant", reply))
+    assert [(item["role"], item["content"]) for item in history] == expected
+    assert (earlier, in_window) == omitted
+
+
 def test_seed_history_and_chat_api_preserve_indentation_and_trailing_newlines(
     client, auth_headers, profile_crypto_keys, monkeypatch
 ):

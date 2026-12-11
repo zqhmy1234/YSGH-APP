@@ -10,8 +10,8 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import case, func, select, tuple_
+from sqlalchemy.orm import Session, aliased
 
 from app.api.rules.crisis import t2_reply, t3_reply
 from app.api.rules.persona import relationship_note
@@ -230,9 +230,8 @@ def _recent_history_seed(
     界面上的历史还在、模型却失忆。业务表这份是最后一道兜底。
 
     C-13 近场保真修正：
-      · 按时间正序划轮：每条 `user` 开启新一轮，紧随其后的首条 `assistant` 归属该轮；
-        无前置可见 `user` 的独立助手消息（如触发消息被 hidden 的主动关怀回复）各自独立成组，
-        避免多条关怀回复合并为一组而绕过 6,000 字上限；
+      · 每条可见用户消息开启新轮，首条助手答复归入该轮。隐藏的用户触发也划开轮次，
+        随后的主动关怀独立成组；触发本身不占可见窗口，也不计入省略数；
       · 先从最新往回按完整用户轮次装入 6,000 字预算；遇到超预算的用户轮（如用户纠正后跟超长助手回复，
         无论它是最末轮还是其后又多聊了若干短轮），只要该轮用户原文能放进剩余预算（或是最新单轮），
         优先逐字保住用户原话/纠正，仅丢弃该轮超长助手回复；
@@ -259,32 +258,41 @@ def _recent_history_seed(
     if total_visible <= 0:
         return [], 0, 0
 
+    # 在可见窗口之外判定轮次边界。只读取触发消息的 hidden 标志，避免传出隐藏正文。
+    prior_user = aliased(ChatMessage)
+    prior_user_hidden = (
+        select(prior_user.hidden)
+        .where(
+            prior_user.user_id == user_id,
+            prior_user.conversation_id == conversation_id,
+            prior_user.role == "user",
+            prior_user.id != exclude_id,
+            tuple_(prior_user.created_at, prior_user.id) < tuple_(ChatMessage.created_at, ChatMessage.id),
+        )
+        .order_by(prior_user.created_at.desc(), prior_user.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    follows_hidden = case((ChatMessage.role == "assistant", prior_user_hidden), else_=False)
     rows = db.execute(
-        select(ChatMessage.role, ChatMessage.content)
+        select(ChatMessage.role, ChatMessage.content, follows_hidden)
         .where(*base_filters)
         .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
         .limit(_SEED_HISTORY_MAX_ITEMS)
     ).all()
 
-    chronological: list[dict[str, str]] = []
-    for role, content in reversed(rows):
+    turns: list[list[dict[str, str]]] = []
+    for role, content, after_hidden in reversed(rows):
         if not content or not content.strip():
             continue
-        chronological.append({"role": str(role), "content": str(content)})
-    if not chronological:
-        return [], total_visible, 0
-
-    # 按时间正序划轮：user 起新轮，紧随其后的首条 assistant 归属该轮；
-    # 其余无前置 user 的独立 assistant（主动关怀回复等）各自成组以便单独受 6,000 字预算约束。
-    turns: list[list[dict[str, str]]] = []
-    for item in chronological:
-        if item["role"] == "user" or not turns or turns[-1][-1]["role"] != "user":
-            turns.append([item])
-        else:
+        item = {"role": role, "content": content}
+        if role == "assistant" and not after_hidden and turns and turns[-1][-1]["role"] == "user":
             turns[-1].append(item)
+        else:
+            turns.append([item])
     # 若 40 条窗口把最老一轮的 user 截断在窗外、窗头只剩孤立 assistant（且窗内存在用户轮），整段计入 earlier_omitted。
     has_user_turn = any(turn[0]["role"] == "user" for turn in turns)
-    if total_visible > len(chronological) and has_user_turn:
+    if total_visible > sum(len(turn) for turn in turns) and has_user_turn:
         while len(turns) > 1 and turns[0][0]["role"] != "user":
             turns.pop(0)
 
