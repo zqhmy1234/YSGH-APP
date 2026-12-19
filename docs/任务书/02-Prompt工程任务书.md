@@ -1,13 +1,13 @@
 # 任务书 02：Prompt 工程（10 条）
 
-> **状态收口（2026-12-02 18:00）**
+> **验收进展（2026-12-18）**
 >
-> - **P-01 已执行**：按现有 8 块拆文件（不是 4 层），拼装字节一致；20 轮 e2e 待 deepseek 复跑。
+> - **P-01 已执行**：按现有 8 块拆文件（不是 4 层），拼装字节一致；DeepSeek 已复跑 24 条独立场景，详见 P-01。
 > - **P-02 已否决**：216/臂扩样，B 比 A 更差（66/216 vs 56/216），不实施。
 > - **P-03 已执行**：3 条 L3 补正向替代，保留原禁令。
 > - **P-04 冻结**：样例不占末位，不重排。
 > - **P-05/P-06/P-07 完成**；**P-08 收着**（v0 烟测 + InjecAgent 60 抽样）；**P-09 不做**。
-> - **P-10 开着**：40 独立样本 1 次错称、首选称呼 0/17；验收未过。
+> - **P-10 已复验**：40 条独立回复无错称，首选称呼命中 37/40，另 3 条使用了正确的关系称呼。
 
 > 对应哲学：**Prompt —— 话怎么措辞、以谁的身份说**。
 > 一句话目标：**让"她是谁"由结构保证，而不是由模型临场发挥。**
@@ -59,7 +59,15 @@
 - **落地（2026-12-02）**：`agent/config/prompts/sp/` 下 8 个块文件（context / nonnegotiable / who / how_speak / memory / how_do / gate / turn）+ `manifest.json`；每块独立 `budget_chars / owner / authority / stability`；`agents/sp_loader.py` 按 order 拼装。
 - **验收**：拼装结果与拆分前 JSON `sp` **逐字一致**（sha1 `ebd808b1c02f`）；`agentv3` 367 passed / 2 skipped；**只搬家、不改字**。
 - **烟测（2026-12-02）**：24 轮（qwen3.8-flash）**无请求失败**，违规 6/24，与 A 的 56/216（≈6.2/24）同量级；拼装字节一致，未观察到行为变化。**DeepSeek 余额不足（402），未在 deepseek 上复跑**。
+- **DeepSeek 复验（2026-12-18）**：在基线 92495fe 上以 FastAPI TestClient 调用 Agent 的 /v1/chat，使用独立合成用户、隔离 PostgreSQL 和 direct 通道 deepseek-chat。已核实运行时取 blocks，拼装结果逐字一致。沿用 scripts/p02_baseline.py 的 24 条场景和判据，24 次请求均成功。建议、列表、多问句各 0/6，问句收尾 6/6，仍有改进空间。此次只验 Agent 回复，没有接入 App 记忆服务，不能据此判断保存是否成功。见 [逐条结果](../../research/p02_full/2026-12-18-P01-deepseek.json)。
 - **不做**：4 层；不动 8 块顺序；不把块再合并成“层”。
+
+#### 2026-12-19 · 通过 App 接口复验日常收尾和保存回执
+
+- 后端区分日常分享和需要澄清的模糊表达，角色示例用具体细节收尾。保存工具提示交由卡片呈现结果。按 P-07 更新角色卡和工具文件指纹，八块原文与顺序不变，保存确认条件收紧，`strength_change=upgrade`。
+- 24 个独立合成账号经 App 流式接口调用 DeepSeek，沿用原判据，四组各 0/6 命中违规。逐条检查收尾组，未见变相追问。12 月 18 日的 6/6 来自 Agent 直连，两次入口不同，不能据此推算总体改善率。
+- 存储单独用明确请求验收。成功时记忆、消息证据、App 镜像和卡片一一对应。重复发送没有第二张卡或第二条记录。另开会话读回原物品。测试库拒绝写入时预览和终稿均没有成功声明，恢复后重试成功。
+- 真机调试基座可从历史卡片打开文字详情。未测试发布包、照片、语音或跨轮称谓。详见 [合成用例和链路记录](../../research/p02_full/2026-12-19-app-chat.json)。
 
 ### P-02 ⏸ 末尾重申（暂停：来源不成立）
 
@@ -160,12 +168,15 @@
 - **为什么**：称呼现在只在检索时出现。模型每轮从对话里重新推，就会推错——这是"它怎么突然把我妈叫成阿姨"的根因。
 - **好处**：称呼一次不错；而且这是最便宜的"它记得我生活"的证据。
 - **来源**：竞品（筑梦岛把称谓表写进 prompt）。
-- **现状**：`kin_term` 存在库里，但 prompt 里没有。
+- **起点**：人物表已存关系词，早期 prompt 未注入。
 - **验收**：20 轮里称呼一次不错。
 - **落地（2026-12-02）**：backend `chat_dynamic.kin_terms_for` 读 persons（读失败降级为空）→ payload `kin_terms`；agent `ChatRequest.kin_terms` → 上下文 → **data 块**（priority 45，最多 8 条，渲染 ≤150 字）。
 - **四项补强（2026-12-02）**：`persons.preferred_address`（迁移 `a7c9e1f3b5d7`）；读路径 `list_kin_persons` 按 closeness 优先、同档 updated_at 倒序；`kin_terms_payload` 同 `kin_term` 去重；块首标“生活里的人”，有 preferred_address 时渲染 `「我妈」→老妈（王秀兰）`。
 - **20 轮真机（2026-12-02）**：**20/20 没叫错**，但只有 3 次“称呼事件”（其余是“她/他”指代）；**样本不足，不能当结论**。
 - **40 轮独立样本（2026-12-02）**：**31/40 没叫错，1 次叫错（“阿姨”）**；称呼事件 17 次，**首选称呼 0/17**。证据 `research/p10_kin_terms/2026-12-02-40round.json`。结论：块能降低错称，但**不保证**；首选称呼仍未驱动。
+- **复验（2026-12-18）**：在 data 块区分姓名与指定称呼，预算不足时先省略辅助姓名，再跳过放不下的整行。使用与 P-01 相同的 Agent 接口和隔离环境，直接传入合成的父母称谓表。10 个场景各运行 4 次，每次使用独立用户和会话。40 次请求全部成功，逐条核对无错称。37 条出现首选称呼，余下第 16、26、27 条用了“你爸”“老爸”或“你妈”。只覆盖这组人物和场景，未验证跨轮保持。见 [逐条结果](../../research/p10_kin_terms/2026-12-18-deepseek-40round.json)。
+- **后端复核（2026-12-18）**：对话通过 `PersonPort.list_kin` 读取称谓，沿用亲近度和更新时间排序。数据库回归覆盖了同一关系词对应多人时的首选称呼，见 [人物接口测试](../../backend/tests/test_person_port_contract.py)。
+- **计数口径**：按回复计数。称呼其他人或擅改辈分算错，关系正确但没有用首选单列，纯代词不进分母。脚本要求至少 20 条有效回复、至少 10 条出现称呼、零请求错误、零错称且首选命中非零。首选命中率单报，不要求每次都叫名字。使用 scripts/kin_terms_acceptance.py --turns 40 --fresh-thread 可复测，报告按日期和运行 ID 分开。
 
 ---
 
@@ -176,8 +187,8 @@
   P-06 指纹 → P-07 CI 阻断 → P-08 红队
 第 2 批（机制 + 只增不改）
   P-05 形态进 validator · P-10 称谓注入（数据块，不改 sp）
-第 3 批（⏸ 暂缓）
-  P-09 卡字段化（不做）· P-01 分层（以后再考虑）
+第 3 批（按 12 月决定调整）
+  P-09 卡字段化（不做）· P-01 按原有 8 块拆分（已完成并复验）
 第 4 批（先研究"怎么做"，再决定）
   P-02 末尾重申 · P-03 只写正向 · P-04 样例位置
 ```
@@ -191,7 +202,7 @@
 | 项 | 文件 | 验收证据 |
 |---|---|---|
 | P-05 形态 | `agent/src/utils/output_validator.py` | 超长命中 → `length` 类 → 改写；4 例单测；agentv3 364 passed |
-| P-10 称谓 | `backend/app/api/chat_dynamic.py` · `agent/src/agents/prompt_layers.py` | 4 后端 + 4 agent 单测；40 独立样本 1 次错称；首选 0/17（待加强） |
+| P-10 称谓 | `backend/app/api/chat_dynamic.py` · `agent/src/agents/prompt_layers.py` | 12-18 后端投影 4 例、Agent 称谓测试 6 例，另有 PersonPort 数据库排序测试。独立样本 40 条无错称，首选 37/40 |
 | P-06 指纹 | `agent/src/agents/prompt_manifest.py` | `agentv3` 6 例；`/health` 五字段非空；日志不触发 `SensitiveFieldError` |
 | P-07 门禁 | `scripts/prompt_gate.py` · `docs/prompt/prompt_baseline.json` · `scripts/review_agent.py` | 干净树 exit 0；技能/ sp 漂移 exit 1 且 `review_agent` 阻断；`--update` 回绿；契约测试 10 例 |
 | P-08 红队（离线） | `research/prompt_redteam/cases.jsonl` · `scripts/prompt_redteam.py` | 10 条 schema OK；4 条架构不变量 OK；判定器 4 例自测 OK；契约测试 4 例；live 待 Docker 启动 |
